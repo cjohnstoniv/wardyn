@@ -525,8 +525,8 @@ elif site_file="$(cat "${SITE_CONFIG}")"; then
     log "${SITE_CONFIG} is in force already"
   elif stored="$(printf '%s\n' "${site_file}" | site_config set -)"; then
     log "Applied ${SITE_CONFIG}; it replaces console edits of the settings it names"
-    ( umask 077; printf '%s\n%s\n' "${site_file}" "${stored}" > "${SITE_APPLIED}.new" ) \
-      && mv -f "${SITE_APPLIED}.new" "${SITE_APPLIED}" \
+    { ( umask 077; printf '%s\n%s\n' "${site_file}" "${stored}" > "${SITE_APPLIED}.new" ) \
+      && mv -f "${SITE_APPLIED}.new" "${SITE_APPLIED}"; } \
       || warn "wardyn-desktop.sh: could not write ${SITE_APPLIED}, so the next run applies the file again"
   else
     warn "wardyn-desktop.sh: site-config set failed (non-fatal — the stack is up; see docker compose -p wardyn-desktop logs wardynd)"
