@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # forward-port-arrive.sh --dest REF [--arrive-dir DIR] TAG BASE HEAD
-#   Checks a first-parent merge HEAD of a v0.10.N or v0.11.N tag into BASE (its first parent):
+#   Checks a first-parent merge HEAD of a v0.N.P tag into BASE (its first parent):
 #   every patch line the tag adds, and every line it removes, must arrive in HEAD.
 #   For each file the tag changed since the merge base MB of BASE and the tag, a line's
 #   count at the tag minus its count at MB is d, and its count at HEAD minus its count at
@@ -31,7 +31,7 @@
 #   scripts/forward-port-check.d.
 #
 # forward-port-arrive.sh --tag-merges BASE PR_HEAD
-#   Prints `<merge><TAB><tag>` for each first-parent merge in BASE..PR_HEAD of a v0.10.N or v0.11.N tag,
+#   Prints `<merge><TAB><tag>` for each first-parent merge in BASE..PR_HEAD of a v0.N.P tag,
 #   then `# end <n>`; on any git failure it prints nothing and exits 2.
 set -euo pipefail
 export GIT_LITERAL_PATHSPECS=1 LC_ALL=C
@@ -60,8 +60,8 @@ if [ "${1:-}" = --tag-merges ]; then
   merges="$(git rev-list --first-parent --merges "$2..$3")" || die "git rev-list $2..$3 failed"
   n=0
   for m in $merges; do
-    tags="$(git tag --list 'v0.1[01].*' --points-at "$m^2")" || die "git tag --list --points-at $m^2 failed"
-    t="$({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$tags" || true; } | head -1)"
+    tags="$(git tag --list 'v0.*' --points-at "$m^2")" || die "git tag --list --points-at $m^2 failed"
+    t="$({ grep -xE 'v0\.[0-9]+\.[0-9]+' <<<"$tags" || true; } | head -1)"
     [ -n "$t" ] || continue
     printf '%s\t%s\n' "$m" "$t" >>"$buf"; n=$((n + 1))
   done
