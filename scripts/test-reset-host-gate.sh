@@ -52,7 +52,7 @@ run_case() {
     kill() { return 0; }
     ps() { echo "${args}"; }
     make() { echo "make $*" >> "${calllog}"; }
-    docker() { :; }
+    docker() { case "$*" in *" config") echo "name: compose" ;; esac; }
 
     # shellcheck source=/dev/null
     . "${FUNCS}"
@@ -103,7 +103,7 @@ run_other() {
     make() { echo "make $*" >> "${calllog}"; }
     docker() {
       echo "docker $*" >> "${calllog}"
-      case "$*" in "volume inspect "*) ! grep -q ' down -v' "${calllog}"; return ;; esac
+      case "$*" in *" config") echo "name: compose" ;; esac
     }
     # shellcheck source=/dev/null
     . "${FUNCS}"
@@ -154,7 +154,7 @@ run_late() {
     docker() {
       echo "docker $*" >> "${calllog}"
       case "$*" in
-        "volume inspect "*) ! grep -q ' down -v' "${calllog}"; return ;;
+        *" config") echo "name: compose" ;;
         *" down -v"*) [ "${when}" != down ] || echo 999999 > "${run}/host-wardynd.pid" ;;
       esac
     }
@@ -187,11 +187,18 @@ run_failed() {
   (
     set -euo pipefail
     HOME="${WORK}/home-${name}"
+    # there CALL: what the removal CALL names is still listed, as it was not made yet or fails.
+    there() { ! grep -qxF "docker $1" "${calllog}" || grep -qE -- "${pattern}" <<<"$1"; }
     docker() {
       echo "docker $*" >> "${calllog}"
       case "$*" in
-        "volume inspect "*) [ "${kept}" = 1 ] || ! grep -q ' down -v' "${calllog}"; return ;;
-        "ps -a "*) echo c-own ;;
+        *" config") echo "name: compose" ;;
+        "volume ls "*) if [ "${kept}" = 1 ] || ! grep -q ' down -v' "${calllog}"; then echo compose_postgres_data; fi ;;
+        "ps -a "*"--filter "*) echo c-own ;;
+        "ps -a "*)
+          if there 'rm -f c-own'; then echo c-own,run; fi
+          if there 'rm -f -v wardyn-test-pg'; then echo pg,wardyn-test-pg; fi ;;
+        "image ls "*) if there 'rmi wardyn/wardynd:local'; then echo wardyn/wardynd:local; fi ;;
       esac
       ! grep -qE -- "${pattern}" <<<"$*"
     }
@@ -207,7 +214,7 @@ run_failed() {
   echo "ok  ${name}"
 }
 run_failed "a-failed-compose-down-is-reported"   ' down -v'      1 "compose down failed"
-run_failed "a-volume-left-behind-is-reported"    'nothing-fails' 1 "_postgres_data is still there"
+run_failed "a-volume-left-behind-is-reported"    'nothing-fails' 1 "could not remove these volumes, with the data in them: compose_postgres_data"
 run_failed "a-sandbox-left-behind-is-reported"   '^rm -f c-own'  0 "sandbox containers"
 run_failed "a-test-postgres-left-is-reported"    '^rm -f -v'     0 "wardyn-test-pg"
 run_failed "an-image-left-behind-is-reported"    '^rmi '         0 "wardyn/wardynd:local"

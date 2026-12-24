@@ -12,6 +12,35 @@
 # file): REPO_ROOT, ENV_FILE, COMPOSE_FILE, compose(), _confirm(),
 # _confirm_host_stop(), cmd_up(), plus log/warn/die from scripts/lib/common.sh.
 
+# _unanswered WHAT — before anything is removed, a question docker did not answer stops the reset: "no answer" is not "absent".
+_unanswered() { die "docker did not answer (\`$1\` failed), so what a reset would remove is not known. Nothing was removed; run it again once that works."; }
+
+# _docker_present container|network|volume|image NAME… — prints the NAMEs (or full IDs) that exist, from one listing.
+# Non-zero when the listing failed: then nothing is known, and no caller may take a NAME as absent. An `inspect` cannot
+# tell the two apart: it fails for both.
+_docker_present() {
+  _dp_kind=$1; shift
+  case "${_dp_kind}" in
+    container) _dp_all="$(docker ps -a --no-trunc --format '{{.ID}},{{.Names}}')" || return 1 ;;
+    network)   _dp_all="$(docker network ls --no-trunc --format '{{.ID}},{{.Name}}')" || return 1 ;;
+    volume)    _dp_all="$(docker volume ls -q)" || return 1 ;;
+    image)     _dp_all="$(docker image ls --format '{{.Repository}}:{{.Tag}}')" || return 1 ;;
+    *)         return 1 ;;
+  esac
+  _dp_all=",$(printf '%s' "${_dp_all}" | tr '\n' ','),"
+  for _dp_n in "$@"; do
+    case "${_dp_all}" in *",${_dp_n},"*) printf '%s ' "${_dp_n}" ;; esac
+  done
+}
+
+# _compose_project — the project name compose gives this stack, which its volume names start with. Never guessed.
+_compose_project() {
+  _cp_all="$(compose config 2>/dev/null)" || _unanswered "docker compose config"
+  _cp_name="$(printf '%s\n' "${_cp_all}" | awk '/^name:/{print $2}' | tr -d "\"'")"
+  [ -n "${_cp_name}" ] || _unanswered "docker compose config"
+  echo "${_cp_name}"
+}
+
 # _capture_hint — the site-config/secrets half of what a volume wipe destroys,
 # plus the command that captures it. Shared by BOTH reset paths: this warning
 # used to exist only on reset-all, so plain `make reset` named "Postgres and
@@ -28,7 +57,8 @@
 # echo it in rather than let a bare `docker compose` hit the default socket.
 _capture_hint() {
   printf '  site-config + secrets (upstream proxy, artifact mirrors, SCM hosts) go too — they live in the Postgres volume.\n'
-  if [ -n "$(compose ps -q --status running wardynd 2>/dev/null)" ]; then
+  _ch_up="$(compose ps -q --status running wardynd 2>/dev/null)" || _unanswered "docker compose ps"
+  if [ -n "${_ch_up}" ]; then
     printf '  Capture first if this host needs them back:\n'
     printf '    %sdocker compose -f %s exec -T wardynd wardyn site-config get > corp-baseline.json\n' \
       "${DOCKER_HOST:+DOCKER_HOST=${DOCKER_HOST} }" "${COMPOSE_FILE#"${REPO_ROOT}/"}"
@@ -65,6 +95,7 @@ cmd_reset() {
   warn "reset REMOVES the compose volumes: Postgres (ALL runs + the append-only audit log) and recordings."
   warn "This is irreversible. Plain \`make compose-down\` keeps them; use that if you only want to stop the stack."
   _capture_hint
+  _rs_proj="$(_compose_project)" || exit 1
   _host_seen="$(_host_state)"
   if [ "${_host_seen}" != none ]; then
     warn "A host-mode wardynd keeps its data in this same compose Postgres unless its WARDYN_PG_DSN names another: the wipe takes its runs, secrets and audit log too, even while it runs."
@@ -91,6 +122,10 @@ cmd_reset() {
   [ "$(_host_state)" = "${_host_seen}" ] \
     || die "reset: a host-mode wardynd started or stopped while this waited for your answer. Nothing was removed; run it again."
   compose down -v --remove-orphans
+  # compose exits 0 when it leaves a volume another container still uses.
+  _rs_left="$(_docker_present volume "${_rs_proj}_postgres_data" "${_rs_proj}_audit" "${WARDYN_NS:-wardyn}-recordings")" \
+    || die "reset is INCOMPLETE: docker did not answer whether the volumes are gone, so nothing was started. Run it again."
+  [ -z "${_rs_left}" ] || die "reset is INCOMPLETE: still there, with the data in it: ${_rs_left}(another container uses it?). Nothing was started; clear that, then run it again."
   log "Volumes removed — bringing up a fresh, empty Wardyn"
   cmd_up
 }
@@ -124,12 +159,118 @@ _ra_incomplete() {
   - $1"
 }
 
-# _ra_any_left container|network ID… — true when one of them still exists. wardynd may remove its own sandboxes at the
-# same moment, and `docker rm` then fails on one that is gone.
-_ra_any_left() {
-  _al_kind=$1; shift
-  for _al_id in "$@"; do docker "${_al_kind}" inspect "${_al_id}" >/dev/null 2>&1 && return 0; done
-  return 1
+# _ra_gone KIND WHAT NAME… — after a removal: a step left undone unless a listing that worked shows every NAME gone.
+# The removal's own exit is no proof: wardynd may remove its sandboxes at the same moment, and `docker rm` then fails.
+_ra_gone() {
+  _rg_kind=$1; _rg_what=$2; shift 2
+  if _rg_left="$(_docker_present "${_rg_kind}" "$@")"; then
+    [ -z "${_rg_left}" ] || _ra_incomplete "could not remove these ${_rg_what}: ${_rg_left}"
+  else
+    _ra_incomplete "docker did not answer whether these are gone, ${_rg_what}: $*"
+  fi
+}
+
+# _ra_inventory — what this reset-all would remove, read-only, into the _ra_* names below and, for a comparison,
+# _ra_facts. Taken before the question and again after the answer.
+_ra_inventory() {
+  _ra_proj="$(_compose_project)" || exit 1
+  _ra_container_ids=$(compose ps -aq 2>/dev/null) || _unanswered "docker compose ps"
+  _ra_containers=$(printf '%s\n' "${_ra_container_ids}" | grep -c . || true)
+
+  # Enable every profile the file declares (sso, groundtruth, build-only, …) so
+  # profile-gated volumes like tetragon_export are seen AND torn down too.
+  _ra_profiles=""
+  _ra_profile_names=$(compose config --profiles 2>/dev/null) || _unanswered "docker compose config --profiles"
+  for _ra_p in ${_ra_profile_names}; do
+    _ra_profiles="${_ra_profiles} --profile ${_ra_p}"
+  done
+
+  # Resolve the EXACT docker volume names this compose file owns (explicit
+  # `name:` when set, else <project>_<logical>) — the same set `down -v`
+  # removes. A project-label filter is NOT safe here: the label is just the
+  # directory name ("compose"), which this repo's pre-rename eras (warden-*/
+  # writ-*) share, and reset-all must never claim volumes that aren't its own.
+  # The set is STATIC — docker-compose.yaml's top-level `volumes:` declares
+  # exactly these six, unconditionally, regardless of which profiles are
+  # active — so it is hardcoded here instead of derived via
+  # `compose config --format json | jq`. That derivation used to make jq a
+  # HARD dependency for an accurate manifest: absent jq (or `config` failing),
+  # _ra_volnames silently resolved empty, every volume line below rendered
+  # [absent], and the site-config/secrets [destroy] warning was suppressed
+  # entirely — while `down -v` a few lines down still wiped them for real (a
+  # false-negative consent prompt, not just a cosmetic gap). Only `recordings`
+  # carries an explicit `name:` in docker-compose.yaml (namespaced by
+  # WARDYN_NS, not the project); the other five follow compose's default
+  # <project>_<logical> naming.
+  _ra_volnames="${_ra_proj}_postgres_data ${_ra_proj}_audit ${_ra_proj}_registry_data ${_ra_proj}_groundtruth_token ${_ra_proj}_tetragon_export ${WARDYN_NS:-wardyn}-recordings"
+  # shellcheck disable=SC2086 — word-split names by construction
+  _ra_volumes="$(_docker_present volume ${_ra_volnames})" || _unanswered "docker volume ls"
+
+  # The control-plane network name is DERIVED, never literal: docker-compose.yaml
+  # names it ${WARDYN_NS:-wardyn}-internal (and hands wardynd the same value as
+  # WARDYN_INTERNAL_NETWORK), and up.sh's own docker runs use that same form. A
+  # hardcoded "wardyn-internal" here meant a namespaced install (WARDYN_NS=wardyn2)
+  # reported and REMOVED the DEFAULT install's network — a foreign stack's — while
+  # never touching its own.
+  _ra_netname="${WARDYN_NS:-wardyn}-internal"
+  _ra_net=0; _ra_net_attached=0
+  _ra_net_name="$(_docker_present network "${_ra_netname}")" || _unanswered "docker network ls"
+  if [ -n "${_ra_net_name}" ]; then
+    _ra_net=1
+    _ra_net_attached=$(docker network inspect -f '{{len .Containers}}' "${_ra_netname}") || _unanswered "docker network inspect ${_ra_netname}"
+  fi
+
+  # Per-run sandbox containers + their per-run internal networks: wardynd
+  # launches these dynamically via the docker runner (internal/runner/docker/
+  # naming.go), NOT as part of this compose project — `compose down`
+  # (below) only tears down services declared in docker-compose.yaml, so a run
+  # mid-flight when reset-all fires leaves these live and unlisted. Once -v
+  # drops the Postgres volume a few lines down there is no run row left to
+  # reconcile against either, so they become unreapable garbage. labelManaged tags
+  # every wardynd-owned object and every per-run internal network is named
+  # wardyn-int-<runID>, but another stack on this daemon (WARDYN_NS, a CI job, a
+  # laptop runnerd) tags its own the same way. Since 0.9.4 each object also names its
+  # deployment (the control-plane network, ${_ra_netname}): a different name is left
+  # alone and listed [keep]. An object with no such label predates that and is reaped
+  # as before.
+  _ra_boxes=$(docker ps -a --no-trunc --filter "label=wardyn.managed=true" --format '{{.ID}} {{.Label "wardyn.deployment"}}') \
+    || _unanswered "docker ps -a"
+  _ra_boxnets=$(docker network ls --no-trunc --filter "name=^wardyn-int-" --format '{{.ID}} {{.Label "wardyn.deployment"}}') \
+    || _unanswered "docker network ls"
+  _ra_sandbox_ids=$(printf '%s\n' "${_ra_boxes}" | awk -v d="${_ra_netname}" 'NF == 1 || $2 == d { print $1 }')
+  _ra_sandbox_containers=$(printf '%s\n' "${_ra_sandbox_ids}" | grep -c . || true)
+  _ra_sandbox_net_ids=$(printf '%s\n' "${_ra_boxnets}" | awk -v d="${_ra_netname}" 'NF == 1 || $2 == d { print $1 }')
+  _ra_sandbox_nets=$(printf '%s\n' "${_ra_sandbox_net_ids}" | grep -c . || true)
+  _ra_foreign=$(printf '%s\n' "${_ra_boxes}" "${_ra_boxnets}" | awk -v d="${_ra_netname}" 'NF == 2 && $2 != d { n++ } END { print n + 0 }')
+
+  _ra_testpg="$(_docker_present container wardyn-test-pg)" || _unanswered "docker ps -a"
+  [ -n "${_ra_testpg}" ] && _ra_testpg=1 || _ra_testpg=0
+
+  # ~/.wardyn: split into install files (ours to delete) vs preserved (not ours)
+  _ra_install=""; _ra_preserved=""
+  if [ -d "${_ra_rundir}" ]; then
+    for _ra_e in "${_ra_rundir}"/* "${_ra_rundir}"/.[!.]*; do
+      [ -e "${_ra_e}" ] || continue
+      case "$(basename "${_ra_e}")" in
+        host-wardynd.pid|host-wardynd.log|claude-creds|claude-subscription.json)
+          _ra_install="${_ra_install}$(basename "${_ra_e}") " ;;
+        *)
+          _ra_preserved="${_ra_preserved}$(basename "${_ra_e}") " ;;
+      esac
+    done
+  fi
+
+  _ra_env_present=0
+  [ -f "${ENV_FILE}" ] && _ra_env_present=1
+
+  # shellcheck disable=SC2086 — word-split names by construction
+  _ra_images_present="$(_docker_present image ${_ra_images})" || _unanswered "docker image ls"
+
+  # Only what reset-all removes: another stack's objects, or how many containers a network has, may change meanwhile.
+  # Sorted: the order of a listing says nothing.
+  _ra_facts="$(printf '%s\n' "project ${_ra_proj}" "volumes ${_ra_volumes}" "network ${_ra_net}" "test-pg ${_ra_testpg}" \
+    "files ${_ra_install}" "env ${_ra_env_present}" "images ${_ra_images_present}" \
+    "${_ra_container_ids}" "${_ra_sandbox_ids}" "${_ra_sandbox_net_ids}" | sort)"
 }
 
 cmd_reset_all() {
@@ -163,100 +304,8 @@ cmd_reset_all() {
     4) _ra_host_keep="PID ${_ra_host_pid} is the host-mode wardynd of another checkout (${HOST_WARDYND_CWD})" ;;
   esac
 
-  _ra_proj=$(compose config 2>/dev/null | awk '/^name:/{print $2; exit}')
-  [ -n "${_ra_proj}" ] || _ra_proj=compose
-  _ra_containers=$(compose ps -aq 2>/dev/null | grep -c . || true)
-
-  # Enable every profile the file declares (sso, groundtruth, build-only, …) so
-  # profile-gated volumes like tetragon_export are seen AND torn down too.
-  _ra_profiles=""
-  for _ra_p in $(compose config --profiles 2>/dev/null); do
-    _ra_profiles="${_ra_profiles} --profile ${_ra_p}"
-  done
-
-  # Resolve the EXACT docker volume names this compose file owns (explicit
-  # `name:` when set, else <project>_<logical>) — the same set `down -v`
-  # removes. A project-label filter is NOT safe here: the label is just the
-  # directory name ("compose"), which this repo's pre-rename eras (warden-*/
-  # writ-*) share, and reset-all must never claim volumes that aren't its own.
-  # The set is STATIC — docker-compose.yaml's top-level `volumes:` declares
-  # exactly these six, unconditionally, regardless of which profiles are
-  # active — so it is hardcoded here instead of derived via
-  # `compose config --format json | jq`. That derivation used to make jq a
-  # HARD dependency for an accurate manifest: absent jq (or `config` failing),
-  # _ra_volnames silently resolved empty, every volume line below rendered
-  # [absent], and the site-config/secrets [destroy] warning was suppressed
-  # entirely — while `down -v` a few lines down still wiped them for real (a
-  # false-negative consent prompt, not just a cosmetic gap). Only `recordings`
-  # carries an explicit `name:` in docker-compose.yaml (namespaced by
-  # WARDYN_NS, not the project); the other five follow compose's default
-  # <project>_<logical> naming.
-  _ra_volnames="${_ra_proj}_postgres_data ${_ra_proj}_audit ${_ra_proj}_registry_data ${_ra_proj}_groundtruth_token ${_ra_proj}_tetragon_export ${WARDYN_NS:-wardyn}-recordings"
-  _ra_volumes=""
-  for _ra_v in ${_ra_volnames}; do
-    docker volume inspect "${_ra_v}" >/dev/null 2>&1 && _ra_volumes="${_ra_volumes}${_ra_v} "
-  done
-
-  # The control-plane network name is DERIVED, never literal: docker-compose.yaml
-  # names it ${WARDYN_NS:-wardyn}-internal (and hands wardynd the same value as
-  # WARDYN_INTERNAL_NETWORK), and up.sh's own docker runs use that same form. A
-  # hardcoded "wardyn-internal" here meant a namespaced install (WARDYN_NS=wardyn2)
-  # reported and REMOVED the DEFAULT install's network — a foreign stack's — while
-  # never touching its own.
-  _ra_netname="${WARDYN_NS:-wardyn}-internal"
-  _ra_net=0; _ra_net_attached=0
-  if docker network inspect "${_ra_netname}" >/dev/null 2>&1; then
-    _ra_net=1
-    _ra_net_attached=$(docker network inspect -f '{{len .Containers}}' "${_ra_netname}" 2>/dev/null || echo 0)
-  fi
-
-  # Per-run sandbox containers + their per-run internal networks: wardynd
-  # launches these dynamically via the docker runner (internal/runner/docker/
-  # naming.go), NOT as part of this compose project — `compose down`
-  # (below) only tears down services declared in docker-compose.yaml, so a run
-  # mid-flight when reset-all fires leaves these live and unlisted. Once -v
-  # drops the Postgres volume a few lines down there is no run row left to
-  # reconcile against either, so they become unreapable garbage. labelManaged tags
-  # every wardynd-owned object and every per-run internal network is named
-  # wardyn-int-<runID>, but another stack on this daemon (WARDYN_NS, a CI job, a
-  # laptop runnerd) tags its own the same way. Since 0.9.4 each object also names its
-  # deployment (the control-plane network, ${_ra_netname}): a different name is left
-  # alone and listed [keep]. An object with no such label predates that and is reaped
-  # as before.
-  _ra_sandbox_ids=$(docker ps -a --filter "label=wardyn.managed=true" --format '{{.ID}} {{.Label "wardyn.deployment"}}' 2>/dev/null \
-    | awk -v d="${_ra_netname}" 'NF == 1 || $2 == d { print $1 }' || true)
-  _ra_sandbox_containers=$(printf '%s\n' "${_ra_sandbox_ids}" | grep -c . || true)
-  _ra_sandbox_net_ids=$(docker network ls --filter "name=^wardyn-int-" --format '{{.ID}} {{.Label "wardyn.deployment"}}' 2>/dev/null \
-    | awk -v d="${_ra_netname}" 'NF == 1 || $2 == d { print $1 }' || true)
-  _ra_sandbox_nets=$(printf '%s\n' "${_ra_sandbox_net_ids}" | grep -c . || true)
-  _ra_foreign=$({ docker ps -a --filter "label=wardyn.managed=true" --format '{{.ID}} {{.Label "wardyn.deployment"}}' 2>/dev/null
-                  docker network ls --filter "name=^wardyn-int-" --format '{{.ID}} {{.Label "wardyn.deployment"}}' 2>/dev/null; } \
-    | awk -v d="${_ra_netname}" 'NF == 2 && $2 != d { n++ } END { print n + 0 }' || true)
-
-  _ra_testpg=0
-  docker inspect wardyn-test-pg >/dev/null 2>&1 && _ra_testpg=1
-
-  # ~/.wardyn: split into install files (ours to delete) vs preserved (not ours)
-  _ra_install=""; _ra_preserved=""
-  if [ -d "${_ra_rundir}" ]; then
-    for _ra_e in "${_ra_rundir}"/* "${_ra_rundir}"/.[!.]*; do
-      [ -e "${_ra_e}" ] || continue
-      case "$(basename "${_ra_e}")" in
-        host-wardynd.pid|host-wardynd.log|claude-creds|claude-subscription.json)
-          _ra_install="${_ra_install}$(basename "${_ra_e}") " ;;
-        *)
-          _ra_preserved="${_ra_preserved}$(basename "${_ra_e}") " ;;
-      esac
-    done
-  fi
-
-  _ra_env_present=0
-  [ -f "${ENV_FILE}" ] && _ra_env_present=1
-
-  _ra_images_present=""
-  for _ra_img in ${_ra_images}; do
-    docker image inspect "${_ra_img}" >/dev/null 2>&1 && _ra_images_present="${_ra_images_present}${_ra_img} "
-  done
+  _ra_inventory
+  _ra_seen="${_ra_facts}"
 
   # ── manifest ─────────────────────────────────────────────────────────
   log "reset-all — full undo of local Wardyn setup (daemon: ${DOCKER_HOST:-default socket}). Manifest:"
@@ -317,6 +366,9 @@ cmd_reset_all() {
 
   [ "$(_host_state)" = "${_ra_host_seen}" ] \
     || die "reset-all: a host-mode wardynd started or stopped while this waited for your answer. Nothing was removed; run it again."
+  _ra_inventory
+  [ "${_ra_facts}" = "${_ra_seen}" ] \
+    || die "reset-all: what it would remove changed while this waited for your answer. Nothing was removed; run it again to see the new list."
   _ra_undone=""
 
   [ "${_ra_host_live}" = 1 ] && make -C "${REPO_ROOT}" stop-host
@@ -328,34 +380,45 @@ cmd_reset_all() {
   # with an attached container refuses `network rm`.
   if [ -n "${_ra_sandbox_ids}" ]; then
     # shellcheck disable=SC2086 — word-split container ids by construction
-    docker rm -f ${_ra_sandbox_ids} >/dev/null 2>&1 || ! _ra_any_left container ${_ra_sandbox_ids} \
-      || _ra_incomplete "could not remove some per-run sandbox containers (label wardyn.managed=true)"
+    docker rm -f ${_ra_sandbox_ids} >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    _ra_gone container "per-run sandbox containers (label wardyn.managed=true)" ${_ra_sandbox_ids}
   fi
   if [ -n "${_ra_sandbox_net_ids}" ]; then
     # shellcheck disable=SC2086 — word-split network ids by construction
-    docker network rm ${_ra_sandbox_net_ids} >/dev/null 2>&1 || ! _ra_any_left network ${_ra_sandbox_net_ids} \
-      || _ra_incomplete "some per-run internal networks (wardyn-int-*) still have attached containers — left in place"
+    docker network rm ${_ra_sandbox_net_ids} >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    _ra_gone network "per-run internal networks (wardyn-int-*; containers still attached?)" ${_ra_sandbox_net_ids}
   fi
 
   # shellcheck disable=SC2086 — _ra_profiles is a flat flag list by construction
   compose ${_ra_profiles} down -v --remove-orphans \
     || _ra_incomplete "compose down failed (its error is above): containers and volumes of project '${_ra_proj}' may remain"
+  if _ra_left=$(compose ps -aq 2>/dev/null); then
+    [ -z "${_ra_left}" ] || _ra_incomplete "containers of project '${_ra_proj}' are still there"
+  else
+    _ra_incomplete "docker did not answer whether the containers of project '${_ra_proj}' are gone"
+  fi
   # compose exits 0 when it leaves a volume another container still uses.
-  for _ra_v in ${_ra_volumes}; do
-    ! docker volume inspect "${_ra_v}" >/dev/null 2>&1 || _ra_incomplete "volume ${_ra_v} is still there, with the data in it"
-  done
+  # shellcheck disable=SC2086 — word-split names by construction
+  [ -z "${_ra_volumes}" ] || _ra_gone volume "volumes, with the data in them" ${_ra_volumes}
 
   # run-host.sh creates this network OUTSIDE compose ownership (the source of
   # setup.sh's "incorrect label" recovery dance) — remove it when nothing is
   # attached so the next setup recreates it cleanly; a busy network is left alone.
-  if docker network inspect "${_ra_netname}" >/dev/null 2>&1; then
-    docker network rm "${_ra_netname}" >/dev/null 2>&1 \
-      || warn "${_ra_netname} still has attached containers — left in place"
+  if [ "${_ra_net}" = 1 ]; then
+    docker network rm "${_ra_netname}" >/dev/null 2>&1 || true
+    if _ra_left="$(_docker_present network "${_ra_netname}")"; then
+      [ -z "${_ra_left}" ] || warn "${_ra_netname} still has attached containers — left in place"
+    else
+      _ra_incomplete "docker did not answer whether the network ${_ra_netname} is gone"
+    fi
   fi
 
   # -v: also drop the anonymous pgdata volume docker auto-created for it
   if [ "${_ra_testpg}" = 1 ]; then
-    docker rm -f -v wardyn-test-pg >/dev/null 2>&1 || _ra_incomplete "could not remove the container wardyn-test-pg"
+    docker rm -f -v wardyn-test-pg >/dev/null 2>&1 || true
+    _ra_gone container "dev/e2e postgres containers" wardyn-test-pg
   fi
 
   # Allowlist only — never `rm -rf ~/.wardyn` (see comment above).
@@ -370,10 +433,10 @@ cmd_reset_all() {
     rm -f "${ENV_FILE}" || _ra_incomplete "could not remove ${ENV_FILE}"
   fi
 
-  if [ "${_ra_purge_images}" = 1 ]; then
-    for _ra_img in ${_ra_images_present}; do
-      docker rmi "${_ra_img}" >/dev/null 2>&1 || _ra_incomplete "could not remove the image ${_ra_img} (in use?)"
-    done
+  if [ "${_ra_purge_images}" = 1 ] && [ -n "${_ra_images_present}" ]; then
+    for _ra_img in ${_ra_images_present}; do docker rmi "${_ra_img}" >/dev/null 2>&1 || true; done
+    # shellcheck disable=SC2086 — word-split names by construction
+    _ra_gone image "images (in use?)" ${_ra_images_present}
   fi
 
   [ -z "${_ra_undone}" ] || die "reset-all is INCOMPLETE:${_ra_undone}
