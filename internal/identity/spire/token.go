@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -107,32 +108,34 @@ func mintedExpiry(token string, id spiffeid.ID) (exp time.Time, err error) {
 // ensureEntry registers the run's two entries, each unless it is there already, so a renew or a revive
 // creates none: the run's proxy's, and its MCP servers' proxies', which differs only in its component
 // selector (mcpProxySelectors) and names the same SPIFFE ID. Both carry the run's selector, so deleteEntries
-// deletes the pair together. A run whose first mint came before the second entry existed gets it at its next
-// mint.
+// deletes the pair together. An entry counts as there only when it is the run's own (runEntries) with this
+// parent and exactly these selectors. A run whose first mint came before the second entry existed gets it at
+// its next mint.
 func (p *Provider) ensureEntry(ctx context.Context, runID uuid.UUID, id spiffeid.ID) error {
-	ids, err := p.server.FindEntries(ctx, runSelector(runID))
+	have, err := p.runEntries(ctx, runID)
 	if err != nil {
 		return fmt.Errorf("spire identity: find entry for run %s: %w", runID, err)
 	}
-	if len(ids) >= 2 {
-		return nil
-	}
 	sels := runSelectors(p.cfg.selectors, runID.String())
 	for _, s := range [][]Selector{sels, mcpProxySelectors(sels)} {
-		if len(ids) > 0 {
-			have, err := p.server.FindEntries(ctx, runSelector(runID), componentSelector(s))
-			if err != nil {
-				return fmt.Errorf("spire identity: find entry for run %s: %w", runID, err)
-			}
-			if len(have) > 0 {
-				continue
-			}
+		if slices.ContainsFunc(have, func(e Entry) bool { return e.ParentID == p.cfg.parentID && sameSelectors(e.Selectors, s) }) {
+			continue
 		}
 		if err := p.server.CreateEntry(ctx, Entry{SPIFFEID: id, ParentID: p.cfg.parentID, Selectors: s, X509SVIDTTL: entryX509SVIDTTL}); err != nil {
 			return fmt.Errorf("spire identity: create entry for run %s: %w", runID, err)
 		}
 	}
 	return nil
+}
+
+// runEntries is the entries that carry runID's selector and issue runID's SPIFFE ID. Another registrar's entry
+// can carry the selector too: one for any other SPIFFE ID is not Wardyn's to reuse or delete.
+func (p *Provider) runEntries(ctx context.Context, runID uuid.UUID) ([]Entry, error) {
+	entries, err := p.server.FindEntries(ctx, runSelector(runID))
+	return slices.DeleteFunc(entries, func(e Entry) bool {
+		got, err := identity.RunIDFromSPIFFEID(e.SPIFFEID.String(), p.td.Name())
+		return err != nil || got != runID
+	}), err
 }
 
 // refuseRevokedRun is checked after ensureEntry, whether or not it succeeded: a mint that raced the run's RevokeRun (a renew or a
@@ -150,7 +153,7 @@ func (p *Provider) refuseRevokedRun(ctx context.Context, runID uuid.UUID) error 
 	return errors.Join(refusal, p.deleteEntries(ctx, runID))
 }
 
-// runSelector is the one selector only runID's two entries carry.
+// runSelector is the one selector, of those Wardyn registers, that only runID's two entries carry.
 func runSelector(runID uuid.UUID) Selector {
 	return Selector{Type: "k8s", Value: selRunPrefix + runID.String()}
 }
@@ -168,7 +171,7 @@ type tokenClaims struct {
 }
 
 // Verify checks the SPIRE signature against the trust bundle, the audience, that sub is a run of this
-// trust domain, expiry, the binding row, then the denylist. A SPIRE-signed token with no binding row (a
+// trust domain, the binding row, expiry, then the denylist. A SPIRE-signed token with no binding row (a
 // token a workload fetched for itself, or one minted outside wardynd) is refused.
 func (p *Provider) Verify(ctx context.Context, token, expectedAudience string) (*identity.Claims, error) {
 	if expectedAudience == "" {
@@ -186,9 +189,6 @@ func (p *Provider) Verify(ctx context.Context, token, expectedAudience string) (
 		return nil, fmt.Errorf("spire identity: token subject: %w", err)
 	}
 	runID, _ := identity.RunIDFromSPIFFEID(c.Subject, p.td.Name())
-	if err := p.checkTime(c, runID); err != nil {
-		return nil, err
-	}
 	jti := tokenJTI(token)
 	b, err := p.bindings.GetBinding(ctx, jti)
 	if err != nil {
@@ -196,6 +196,10 @@ func (p *Provider) Verify(ctx context.Context, token, expectedAudience string) (
 	}
 	if b.RunID != runID || b.SPIFFEID != c.Subject {
 		return nil, errors.New("spire identity: the token's binding names another run")
+	}
+	// After the binding: an ExpiredTokenError names the run whose audit trail its caller writes on.
+	if err := p.checkTime(c, runID); err != nil {
+		return nil, err
 	}
 	revoked, err := p.revocations.IsRevoked(ctx, jti, runID)
 	if err != nil {
@@ -275,8 +279,12 @@ func (p *Provider) RevokeRun(ctx context.Context, runID uuid.UUID) error {
 }
 
 func (p *Provider) deleteEntries(ctx context.Context, runID uuid.UUID) error {
-	ids, err := p.server.FindEntries(ctx, runSelector(runID))
+	entries, err := p.runEntries(ctx, runID)
 	if err == nil {
+		ids := make([]string, len(entries))
+		for i, e := range entries {
+			ids[i] = e.ID
+		}
 		err = p.server.DeleteEntries(ctx, ids)
 	}
 	if err != nil {

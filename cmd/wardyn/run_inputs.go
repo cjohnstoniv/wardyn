@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -17,6 +18,10 @@ import (
 )
 
 const maxInputFlags = 4
+
+// inputUploadTimeout bounds one --input upload. It is over the server's own 572 s limit for the largest file, so
+// a slow connection gets the server's answer and not the 30 s limit of an ordinary call.
+const inputUploadTimeout = 10 * time.Minute
 
 // addInputFlag registers --input on cmd; applyInputs reads it back.
 func addInputFlag(cmd *cobra.Command) {
@@ -38,7 +43,13 @@ func applyInputs(cmd *cobra.Command, client clientFn, body *sdk.CreateRunRequest
 	if key, _ := cmd.Flags().GetString("idempotency-key"); key != "" {
 		return fmt.Errorf("--input and --idempotency-key are mutually exclusive: each launch uploads its files anew, so a re-run with the same key would be refused instead of getting the first run back")
 	}
-	ids, err := uploadInputs(cmd.Context(), client(), specs, cmd.ErrOrStderr())
+	c := client()
+	if c.HTTPClient != nil {
+		hc := *c.HTTPClient
+		hc.Timeout = inputUploadTimeout
+		c.HTTPClient = &hc
+	}
+	ids, err := uploadInputs(cmd.Context(), c, specs, cmd.ErrOrStderr())
 	body.Inputs = ids
 	return err
 }

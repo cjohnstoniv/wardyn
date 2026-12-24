@@ -888,6 +888,9 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
   - and no handler reads `Content-Type`, so the `POST` is a simple request needing no preflight.
 - The console's own fetches are same-origin relative URLs, so nothing the product serves is
   affected.
+- A credential sign-in starts with a `GET`, which this guard passes. The four starts (Azure DevOps, Azure Foundry,
+  Azure CLI, a model provider's own sign-in) read the same label and ask the person to continue when another site
+  opened them (`askForeignSignInStart`).
 - The per-run UI-gateway cookie (`wardyn_ui_sess`, B10) is a different credential on a different
   origin and is NOT covered by this guard.
 - The PTY-attach WebSocket is covered by its OWN same-origin check (`attachOriginRefused`,
@@ -3267,7 +3270,7 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
     - The door judges method and path, never the query or the body: a path under one of the component's subscriptions, or one of three tenant-level reads; `read` admits GET and HEAD only. A segment holding `;`, `?`, `#` or `%` is refused, and so is a method-override header.
     - Only `login.microsoftonline.com` is terminated, to answer the tenant's public OpenID document; Entra's other hosts stay governed by the run's policy alone. A long-running operation whose polling address is another host is refused there, so a write can read as failed while it runs.
     - An Azure DevOps Services run gets the same profile and cache shape with an Azure DevOps placeholder, and that door's `login.microsoftonline.com` half alone, admitted by its grant key with no allowlist entry. A placement, ceiling or layer that withholds the grant or the host drops the key. It is never set via_org, or behind a proxy image not known to load it; a runner's driver re-checks the image it starts [0.11].
-    - The sign-in starts at `GET /api/v1/components-entra/signin?component=<id>`, a navigable link, so a cross-site page can start a capture for the signed-in person, bound to that person. No console door starts it.
+    - The sign-in starts at `GET /api/v1/components-entra/signin?component=<id>`, bound to the signed-in person. No console door starts it. A link on another site opens a page that asks before it starts (`askForeignSignInStart`).
     - **Under a ceiling that denies Resource Manager [0.9.3].** When the owner's governance ceiling denies `management.azure.com`, dispatch withholds the door with its credential and takes back the allowlist entries the lane opened (`closeWithheld`, [`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)).
       - A revive under such a ceiling is refused `409` `revive_ceiling_denies_azure_cli` and leaves the proxy as it was (`azureCLIReviveRefusal`). The door is exact-host, unlike the GitHub door's family rule (#64 (o)).
 

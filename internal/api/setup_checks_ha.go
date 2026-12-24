@@ -38,8 +38,8 @@ func (s *Server) haChecks(ctx context.Context) []SetupCheck {
 	// registered_runners_ha: absent unless runners are enabled; a failed
 	// enablement read counts as not enabled.
 	if s.runnersEnabled(ctx) == nil {
-		// Peered as the peer door is mounted (mountRunnerPeerRoute): a peer address and the internal CA.
-		checks = append(checks, registeredRunnersHACheck(s.cfg.RunnerPeer != nil && s.cfg.ControlPlaneCAPEM != ""))
+		// Peered: a peer address (boot drops a malformed one) and the internal CA, which the peer door needs too.
+		checks = append(checks, registeredRunnersHACheck(s.cfg.RunnerPeer != nil && s.cfg.RunnerPeer.URL != "" && s.cfg.ControlPlaneCAPEM != ""))
 	}
 	return checks
 }

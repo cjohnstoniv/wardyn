@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
 // gapCovSweep is a scimPurgeSweeper that fails its first call and signals on
@@ -132,5 +134,61 @@ func TestGapCovStartSCIMPurgeSweeperOnlyWhenSCIMIsOn(t *testing.T) {
 	on.waitCalls(t, 2)
 	if n := logs.count("scim purge sweeper started"); n != 1 {
 		t.Fatalf("SCIM on: %d start record(s), want 1", n)
+	}
+}
+
+type scimLeftovers struct {
+	scheduled int
+	leavers   []store.PendingLeaver
+	removals  []store.PendingGroupRemoval
+	err       error
+	issuer    string
+	tenant    string
+}
+
+func (s *scimLeftovers) CountScheduledPurges(_ context.Context, issuer, tenant string) (int, error) {
+	s.issuer, s.tenant = issuer, tenant
+	return s.scheduled, s.err
+}
+
+func (s *scimLeftovers) PendingLeavers(_ context.Context, _, _ string, _ time.Duration, limit int) ([]store.PendingLeaver, error) {
+	return s.leavers[:min(limit, len(s.leavers))], nil
+}
+
+func (s *scimLeftovers) PendingGroupRemovals(_ context.Context, _, _ string, _ time.Duration, limit int) ([]store.PendingGroupRemoval, error) {
+	return s.removals[:min(limit, len(s.removals))], nil
+}
+
+// SCIM switched off with leaver work pending is warned about at boot; with SCIM on, or nothing pending, it is not.
+func TestWarnSCIMOffWithLeavers(t *testing.T) {
+	const pending = "still have work pending"
+	issuer, none, token := "https://login.microsoftonline.com/t1/v2.0", "", "scim-token-of-sufficient-length-0123456789"
+	for _, tt := range []struct {
+		name  string
+		token *string
+		st    scimLeftovers
+		want  string
+	}{
+		{name: "waiting for a purge", token: &none, st: scimLeftovers{scheduled: 1}, want: "waiting_for_purge=1"},
+		{name: "unfinished leaver", token: &none, st: scimLeftovers{leavers: make([]store.PendingLeaver, 1)}, want: pending},
+		{name: "unfinished group removal", token: &none, st: scimLeftovers{removals: make([]store.PendingGroupRemoval, 1)}, want: pending},
+		{name: "just under a full page", token: &none, st: scimLeftovers{leavers: make([]store.PendingLeaver, scimLeftoverPage-1)}, want: "unfinished_leavers=999"},
+		{name: "more leavers than a page", token: &none, st: scimLeftovers{leavers: make([]store.PendingLeaver, scimLeftoverPage+1)}, want: "unfinished_leavers_at_least=1000"},
+		{name: "more group removals than a page", token: &none, st: scimLeftovers{removals: make([]store.PendingGroupRemoval, scimLeftoverPage+1)}, want: "unfinished_group_removals_at_least=1000"},
+		{name: "nothing pending", token: &none},
+		{name: "SCIM on", token: &token, st: scimLeftovers{leavers: make([]store.PendingLeaver, 1)}},
+		{name: "unreadable", token: &none, st: scimLeftovers{err: errors.New("down")}, want: "could not read"},
+		{name: "one read fails, another finds work", token: &none, st: scimLeftovers{err: errors.New("down"), leavers: make([]store.PendingLeaver, 1)}, want: "unfinished_leavers=1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureSlog(t)
+			warnSCIMOffWithLeavers(t.Context(), &bootFlags{scimToken: tt.token, oidcIssuer: &issuer}, &tt.st)
+			if tt.want == "" && logs.Len() != 0 || !strings.Contains(logs.String(), tt.want) {
+				t.Errorf("log = %q, want it to contain %q (empty: no log)", logs, tt.want)
+			}
+			if tt.token == &none && (tt.st.issuer != issuer || tt.st.tenant != "t1") {
+				t.Errorf("read issuer %q, tenant %q", tt.st.issuer, tt.st.tenant)
+			}
+		})
 	}
 }

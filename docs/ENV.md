@@ -267,7 +267,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_LOCAL_TRUST_FORWARDER` | bool | **binary: `false`; compose: `true`** | under local-mode, also accept the peers `WARDYN_LOCAL_TRUSTED_PEERS` names (flag `-local-trust-forwarder`) |
 | `WARDYN_LOCAL_TRUSTED_PEERS` | string (IP/CIDR list) | (unset: resolved at boot) | the non-loopback peers `WARDYN_LOCAL_TRUST_FORWARDER` trusts (flag `-local-trusted-peers`). Unset: the default gateway and wardynd's own addresses, where published-port traffic arrives (measured on Linux Docker and rootless Podman 4.9) |
 | `WARDYN_ALLOW_LOCAL_MODE_WITH_OIDC` | bool | `false` | override: allow boot with `-local-mode` explicitly set alongside a configured `WARDYN_OIDC_ISSUER`, which silently disables the configured OIDC/SSO admin-member RBAC deployment; normally refused (`resolveLocalMode`, [`cmd/wardynd/boot_flags.go`](../cmd/wardynd/boot_flags.go)) (flag `-allow-local-mode-with-oidc`). [Details](#wardyn_allow_local_mode_with_oidc) |
-| `WARDYN_USER_DESKTOP` | bool | `false` | **user desktop**: asserts that the human using this daemon is a **user**; boot is **refused** unless local mode is off and OIDC is configured (flag `-member-mode`). Set `WARDYN_ORG_URL` to enrol, see [Enrolling into an org control plane](DESKTOP.md#enrolling-into-an-org-control-plane). [Details](#wardyn_user_desktop) |
+| `WARDYN_USER_DESKTOP` | bool | `false` | **user desktop**: asserts that the human using this daemon is a **user**; boot is **refused** where that is false (flag `-member-mode`). Set `WARDYN_ORG_URL` to enrol, see [Enrolling into an org control plane](DESKTOP.md#enrolling-into-an-org-control-plane). [Details](#wardyn_user_desktop) |
 | `WARDYN_ORG_URL` | string | (unset) | Desktop enrolment URL (`-org-url`); unset disables hybrid posture. Requires `WARDYN_USER_DESKTOP`; failed enrolment refuses boot. [Details](#wardyn_org_url) |
 | `WARDYN_RUNNER_ORG_URL` | string | (unset) | Public runner identity binding (`-runner-org-url`); invalid/unset refuses registration/streams. HTTPS or loopback HTTP; no userinfo/query/fragment. Never inferred from headers. |
 | `WARDYN_RUNNER_STATE_DIR` | path | (unset) | a service file from before `runnerd.json` held it ([`setup_host.go`](../cmd/wardyn-runnerd/setup_host.go) reads it back at a rerun), the private directory holding the runner's identity (`runner.json`). Now `setup` writes it as `state_dir` in `runnerd.json`; `wardyn-runnerd` never reads the variable. |
@@ -1213,6 +1213,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - It adds no middleware — the admin/member split in `internal/api` already enforces everything — it makes the assumption *checkable*.
 - Boot is **refused** unless local mode is off (it bypasses public-API auth and would make the loopback developer an admin)
 - **And** OIDC is configured (with no signed-in identity there is no role to derive, so every caller is an admin).
+- **And** a `WARDYN_OIDC_ROLE_MAP`, a `WARDYN_OIDC_OPERATOR_EMAILS` or a role mapping stored in the console exists, even with `WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST` set: with none, everyone who signs in is an admin. Set one of the two variables: a stored mapping alone starts only with that override, and with a warning.
+- **And** `WARDYN_ADMIN_TOKEN` is not the published demo token. A token under 32 bytes on a loopback bind starts with a warning; an empty one is accepted.
 - Set `WARDYN_ORG_URL` as well to enrol this device and forward its audit events to an organisation; leaving that URL unset keeps the desktop standalone.
 - See [Enrolling into an org control plane](DESKTOP.md#enrolling-into-an-org-control-plane), `validateMemberModePosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)) and [docs/design/member-role-desktop.md](design/member-role-desktop.md) (flag `-member-mode`).
 
@@ -1259,6 +1261,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Unless wardynd serves TLS or `WARDYN_TLS_TERMINATED` is on, and when the value is under 32 bytes or equals `WARDYN_SCIM_TOKEN_NEXT` or `WARDYN_ADMIN_TOKEN`.
 - A request with any other bearer is a 401 and an `auth.fail` row with reason `invalid_scim_token`; admitted requests are limited per replica, and bodies to 64 KiB.
 - The token can only remove access: it can never grant it, rebind an identity or act as the admin token.
+- Unset, the purge sweeper stops: suspended people are not purged, and unfinished suspensions, purges and group removals stay unfinished until it is set again. Each boot then warns with the counts.
 - Map the Entra `objectId` to `externalId`.
 - Whether or not SCIM is on, every sign-in now writes its identity row inside the gate and fails closed, so a database outage denies sign-ins, as an unreadable role-mapping store already does (flag `-scim-token`).
 
@@ -1748,6 +1751,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Replica clocks must agree to within 10 seconds: the sender sets a token's expiry 20 seconds ahead on its own clock. A peer request whose token the holding replica reads as expired, or as more than 30 seconds ahead, is refused, and the refusal is logged with the class expired.
 - The client checks the holding replica's certificate against this replica's internal CA, by the host of `WARDYN_CONTROL_PLANE_URL`. While a rotation of that CA rolls through the replicas, a call between two replicas on different CAs fails and the runner reads as offline there, until the last replica has restarted.
 - Unset under `WARDYN_HA`, wardynd logs one warning at boot and serves only the runners whose sessions it holds.
+- A value that is not `https://<host>:<port>`, with a port from 1 to 65535 and no path, is ignored with a warning at boot. Other replicas then read this one's runners as offline, and Setup status warns while runners are on.
 
 ### `WARDYN_INTERNAL_LISTEN`
 
@@ -2935,7 +2939,7 @@ Other changes:
 | `WARDYN_CREDENTIAL_REAUTH_TIMEOUT` | duration | `600s` | how long the proxy **HOLDS** a request while the credential's owner signs in again, instead of failing it. Clamped to `[10s, 1800s]`; unparseable or non-positive values keep the default. [Details](#wardyn_credential_reauth_timeout) |
 | `WARDYN_GIT_APPROVAL_TIMEOUT` | duration | `120s` | how long the proxy's git broker waits per request, queued behind another or for a `wait_for_review` approval, before failing; an unparseable or non-positive value keeps the default. Set it on wardynd: both container runners forward it to every proxy sidecar. |
 | `WARDYN_POLICY_EVALUATOR` | enum | `builtin` | the engine behind the host and method verdict: `builtin` or `opa`, the [embedded OPA engine](PLUGGABILITY.md#egress-policy-the-embedded-opa-engine). Other values stop the proxy starting. Rows then carry `policy_version`. A remote runner reads its own. Forwarded to every proxy sidecar. |
-| `WARDYN_PROXY_STALE_CREDENTIAL_MAX` | duration | `15m` | how long past its lease the proxy adds an injected credential's last good value while wardynd does not answer; never past the credential's own expiry. `0` adds none; longer or invalid keeps `15m`. Forwarded to every proxy sidecar. |
+| `WARDYN_PROXY_STALE_CREDENTIAL_MAX` | duration | `15m` | how long past its lease the proxy adds a credential's last good value while wardynd does not answer; never past its own expiry. `0` adds none; longer or invalid keeps `15m`, with a boot warning. Forwarded to every proxy sidecar. |
 | `WARDYN_PUSH_FORGE_RULESETS` | `on` | (unset = off) | Reads a GitHub repository's push rulesets for each push under `deny_paths`, and records a ruleset that spells an entry on a `brokered:git:forge-ruleset` row (the GETs made are the `forge-read` row's). Read only. See POLICIES.md. |
 
 ### `WARDYN_PROXY_CONFIG_STDIN`

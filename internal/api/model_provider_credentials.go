@@ -263,7 +263,7 @@ func (s *Server) handlePutProviderCredential(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body putSecretRequest
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &body, false); err != nil {
+	if err := types.DecodeOneJSON(cappedBody(w, r, maxJSONBody), &body, false); err != nil {
 		writeErrorReason(w, http.StatusBadRequest, reasonModelProviderCredentialBodyInvalid, mpcBody)
 		return
 	}

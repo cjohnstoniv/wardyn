@@ -254,7 +254,7 @@ func (s *Server) handlePutBranding(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusNotImplemented, reasonBrandingStoreUnavailable, "branding requires the Postgres store backend")
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, brandingBodyMax))
+	raw, err := io.ReadAll(cappedBody(w, r, brandingBodyMax))
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {

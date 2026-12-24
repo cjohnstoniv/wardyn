@@ -369,7 +369,7 @@ func decodeRunScheduleBody(w http.ResponseWriter, r *http.Request) (runScheduleB
 	var in runScheduleBody
 	var fields map[string]json.RawMessage
 	rule, ok := scheduleRule{}, false
-	if types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &in, true) == nil && json.Unmarshal(in.Request, &fields) == nil && fields != nil {
+	if types.DecodeOneJSON(cappedBody(w, r, maxJSONBody), &in, true) == nil && json.Unmarshal(in.Request, &fields) == nil && fields != nil {
 		_, hasStart := fields["start_at"]
 		_, hasZone := fields["start_time_zone"]
 		if inputs := strings.TrimSpace(string(fields["inputs"])); inputs != "" && inputs != "null" && inputs != "[]" {

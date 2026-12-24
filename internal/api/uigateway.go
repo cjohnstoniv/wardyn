@@ -169,7 +169,7 @@ func (s *Server) UIGatewayHandler() http.Handler {
 	if !s.uiGatewayEnabled() {
 		return nil
 	}
-	return underBasePath(s.uiBasePath(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return boundUnreadBody(underBasePath(s.uiBasePath(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Referrer-Policy on EVERY response: the enter URL carries a ticket in
 		// its query, and a referrer leak would hand it to whatever the app
 		// links to. No CSP/X-Frame-Options here — this origin serves the
@@ -186,7 +186,7 @@ func (s *Server) UIGatewayHandler() http.Handler {
 		default:
 			writeErrorReason(w, http.StatusNotFound, reasonUIGatewayNotFound, "not found on the Wardyn UI gateway (open an app from the run detail page)")
 		}
-	}))
+	})))
 }
 
 // enter: redeem the ticket, re-check, set the cookie
@@ -216,7 +216,7 @@ func (s *Server) handleUIEnter(w http.ResponseWriter, r *http.Request) {
 			writeErrorReason(w, http.StatusBadRequest, reasonUIGatewayTicketQueryOnPost, "the ticket must be a form field, not a query parameter, on POST")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxUIEnterFormBytes)
+		r.Body = cappedBody(w, r, maxUIEnterFormBytes)
 		if err := r.ParseForm(); err != nil {
 			writeErrorReason(w, http.StatusBadRequest, reasonUIGatewayInvalidFormBody, "invalid form body")
 			return

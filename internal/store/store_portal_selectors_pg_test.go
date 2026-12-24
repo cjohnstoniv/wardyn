@@ -169,6 +169,12 @@ func TestPortalLifecycle_SelectorsReturnExactRows_PG(t *testing.T) {
 	if got, err := st.ListDeactivatedIdentities(ctx, workforceIssuer, "", 50); err != nil || len(got) != 1 || got[0].ID != workforce {
 		t.Errorf("ListDeactivatedIdentities(workforce) = %+v, %v; want only the workforce person", got, err)
 	}
+	// Only the dated ones are counted, though the first portal's newest deactivation has no date.
+	for issuer, want := range map[string]int{issuer1: 2, issuer2: 0, workforceIssuer: 1} {
+		if n, err := st.CountScheduledPurges(ctx, issuer, ""); err != nil || n != want {
+			t.Errorf("CountScheduledPurges(%s) = %d, %v; want %d", issuer, n, err, want)
+		}
+	}
 	if got, err := st.ListDeprovisionFailures(ctx, issuer1, "", 50); err != nil || len(got) != 2 {
 		t.Errorf("ListDeprovisionFailures(first portal) = %+v, %v; want its two rows", got, err)
 	} else {

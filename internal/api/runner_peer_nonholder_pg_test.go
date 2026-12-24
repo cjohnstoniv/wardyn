@@ -657,6 +657,25 @@ func revokeAndWait(t *testing.T, f *peerFixture, by *Server, d time.Duration, re
 
 // R22b: a revoked runner's endpoint leaves every replica that saw it, the holder's included; a runner whose session
 // only ended keeps its endpoint everywhere.
+// A holder whose own peer address was dropped at boot records its sessions with no address: another replica reads the
+// runner offline, as it cannot call it, and the holder keeps serving it.
+func TestRunnerOfAHolderWithNoAddressIsOfflineElsewhere_PG(t *testing.T) {
+	f := newPeerFixture(t)
+	f.waitHolder(t, f.session(t))
+	b := f.nonHolder(t)
+	peerWithin(t, 6*time.Second, "the other replica reads the runner online", func() bool { return b.RunnerOnline(f.rn.ID) })
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE runner_session_holders SET peer_url='' WHERE runner_id=$1`, f.rn.ID); err != nil {
+		t.Fatal(err)
+	}
+	peerWithin(t, 6*time.Second, "the other replica reads the runner offline", func() bool { return !b.RunnerOnline(f.rn.ID) })
+	if h, ok := b.runnerPeering().view.Holder(f.rn.ID); !ok || h.ReplicaID != f.srv.replicaName() {
+		t.Fatalf("the other replica's view names %+v, %v; want the holder", h, ok)
+	}
+	if _, ok := capsAnswers(f.ctx, f.srv, f.rn.ID); !ok || !f.srv.RunnerOnline(f.rn.ID) {
+		t.Fatal("the holder no longer serves its own runner")
+	}
+}
+
 func TestRevokedRunnerUnroutedOnNonHolderReplica_PG(t *testing.T) {
 	t.Run("a session that only ended keeps its endpoints, a revoke on the holder removes them", func(t *testing.T) {
 		f := newPeerFixture(t)

@@ -195,6 +195,9 @@ func (s *Server) azureCLISignInRow(w http.ResponseWriter, r *http.Request) (uuid
 // to the tenant's authorization endpoint asking for Resource Manager's
 // `.default`, offline access and openid, and nothing else.
 func (s *Server) handleAzureCLISignIn(w http.ResponseWriter, r *http.Request) {
+	if askForeignSignInStart(w, r) {
+		return
+	}
 	if oidcHumanFromContext(r.Context()) == "" {
 		writeErrorReason(w, http.StatusForbidden, reasonAzureSignInNoSession, azureCLISignInNoSession)
 		return

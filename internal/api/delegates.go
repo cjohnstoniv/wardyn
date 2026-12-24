@@ -4,6 +4,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -79,6 +80,10 @@ type registerDelegateRequest struct {
 	RequiredClaim             *types.PortalRequiredClaim `json:"required_claim"`
 }
 
+// delegateAudienceTrustedMsg refuses a portal over an inbound trust's audience (store.ErrDelegateAudienceTrusted):
+// the exchange would stop honouring that trust.
+const delegateAudienceTrustedMsg = "An inbound trust's audience is this portal's client id or audience. Remove the trust first, or use the portal's own client."
+
 // handleRegisterDelegate is POST /api/v1/admin/delegates: register one portal
 // and return its credential exactly once — the row keeps only its hash.
 //
@@ -138,6 +143,10 @@ func (s *Server) handleRegisterDelegate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	d, err := ds.CreateDelegate(r.Context(), row, raw)
+	if errors.Is(err, store.ErrDelegateAudienceTrusted) {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonDelegateClientIDInvalid, delegateAudienceTrustedMsg)
+		return
+	}
 	if err != nil {
 		writeServerError(w, r, "register delegate", err)
 		return

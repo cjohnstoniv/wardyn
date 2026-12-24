@@ -589,7 +589,7 @@ func decodeDecisionRequest(w http.ResponseWriter, r *http.Request) (decisionRequ
 	if r.Body == nil {
 		return body, true
 	}
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxDecisionBody), &body, false); err != nil && !errors.Is(err, io.EOF) {
+	if err := types.DecodeOneJSON(cappedBody(w, r, maxDecisionBody), &body, false); err != nil && !errors.Is(err, io.EOF) {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeErrorReason(w, http.StatusRequestEntityTooLarge, reasonRequestBodyTooLarge, "request body exceeds size limit")

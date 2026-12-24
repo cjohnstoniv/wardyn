@@ -28,7 +28,7 @@ func startApprovalNotify(ctx context.Context, raw string, pool *pgxpool.Pool, re
 	if err != nil || cfg == nil {
 		return err
 	}
-	for _, w := range cfg.ExpiryWarnings(expiry) {
+	for _, w := range append(cfg.ExpiryWarnings(expiry), cfg.PlaintextWarnings()...) {
 		slog.Warn("wardynd: approval notify: " + w)
 	}
 	notify.SetActive(cfg, rec)

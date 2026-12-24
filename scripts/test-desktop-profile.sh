@@ -231,11 +231,9 @@ for r in "${_roots[@]}"; do
 done
 
 # (d) The admin token must NOT be in this 0644 file. compose falls back to the
-#     PUBLISHED literal `demo-admin-token`, and on a loopback bind that default
-#     warns and BOOTS — validateMemberModePosture never looks at the token. So
-#     an omitted token silently hands every developer operator rights via
-#     `Authorization: Bearer demo-admin-token`, and m''s whole invariant is
-#     false on every device. It belongs in secret.env at 0600.
+#     PUBLISHED literal `demo-admin-token`, which wardynd refuses to start
+#     member mode with (validateMemberModePosture), so an omitted token is a
+#     stack that does not come up. It belongs in secret.env at 0600.
 if grep -qE '^WARDYN_ADMIN_TOKEN=' "${MPRIME}"; then
   fail "m-prime envelope SETS WARDYN_ADMIN_TOKEN in the 0644 wardyn.env — it must ship in /etc/wardyn/secret.env at 0600"
 fi
@@ -779,8 +777,8 @@ echo "test-desktop-profile: audit-sinks example survives secret.env PASS"
 # ── member mode never starts on the published demo admin token ──────────────
 #
 # Under WARDYN_USER_DESKTOP, compose would substitute `demo-admin-token` for a
-# missing WARDYN_ADMIN_TOKEN and wardynd boots on it on a loopback bind, so every
-# local account is an operator. The launcher refuses `up` until secret.env is
+# missing WARDYN_ADMIN_TOKEN and wardynd refuses to start on it, so the stack
+# restarts in a loop. The launcher refuses `up` until secret.env is
 # there with a real token; `down` still stops an incomplete install. Stubs only:
 # docker records its argv, curl answers.
 member_run() { # MANAGED_DIR SUBCOMMAND [VAR=VALUE...] -> exit code; docker argv in MANAGED_DIR/docker.log

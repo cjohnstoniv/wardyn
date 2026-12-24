@@ -6,6 +6,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -36,6 +37,28 @@ func withAssistant(sc types.SiteConfig, a types.AssistantSettings) types.SiteCon
 		sc.Assistant = &n
 	}
 	return sc
+}
+
+// dropUnapprovedMarks is sc without the assistant marks its write of the model providers block ends, and the ids
+// it dropped. A mark is approved for the provider as it was, so it survives only while before and sc hold that
+// provider under one UID with the same address (providerAddressChanged), still paired with the assistant's
+// harness. Both doors that write the block call it, so marking the provider again needs its own approval.
+func dropUnapprovedMarks(sc types.SiteConfig, before *types.ModelProviders) (types.SiteConfig, []string) {
+	a := assistantState(sc)
+	var dropped []string
+	a.Providers = slices.DeleteFunc(a.Providers, func(m types.AssistantProviderMark) bool {
+		was, held := modelProviderByID(before, m.ProviderID)
+		now, kept := modelProviderByID(sc.ModelProviders, m.ProviderID)
+		if held && kept && was.UID == now.UID && !providerAddressChanged(was, now) && now.Serves(types.AssistantHarness) {
+			return false
+		}
+		dropped = append(dropped, m.ProviderID)
+		return true
+	})
+	if dropped == nil {
+		return sc, nil
+	}
+	return withAssistant(sc, a), dropped
 }
 
 // siteProviders is the configured model providers, none when the block is absent.

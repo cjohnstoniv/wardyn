@@ -72,7 +72,7 @@ A trust matches one exact issuer, audience and subject, and names the one servic
 - an issuer on one of this Wardyn's own hosts, a run's own UI-sandbox host (`WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE`) included;
 - an audience that is not one of this Wardyn's own addresses;
 - an audience a provider gives many services: `sts.amazonaws.com`, `api://AzureADTokenExchange`, the Kubernetes API's own, or GitHub's default `https://github.com/<owner>`;
-- an audience equal to the issuer, the console sign-in client id, or a live portal's client id or audience.
+- an audience equal to the issuer, the console sign-in client id, or a live portal's client id or audience. A portal registered later under a trust's audience is refused `422`.
 
 A `*` in the audience, subject, required claim or its value is refused `400` `inbound_trust_invalid`: there are no wildcards. One trust holds each name, and each issuer,
 audience and subject, and a second is `409` `inbound_trust_exists`.

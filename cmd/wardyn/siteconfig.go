@@ -114,9 +114,10 @@ func siteConfigSetCmd(client clientFn) *cobra.Command {
 			"To clear one, name it with --clear (upstream_proxy_no_proxy, internal_hosts, sign_in_help_text, sign_in_help_url). " +
 			"A field added after 0.6.6 that the file omits is left as stored, not cleared.\n\n" +
 			"Some parts of the file are never applied, and the stored value stays: integrations, runners.enabled, " +
-			"onboarding_completed_at, and the egress baseline and recording level, which are governance writes " +
-			"(PUT /api/v1/governance/egress-baseline and /api/v1/governance/recording). set warns about any integrations or runners.enabled the file " +
-			"carries, and about onboarding_completed_at, the egress baseline or the recording level only when the file's value differs " +
+			"onboarding_completed_at, the egress baseline and recording level, which are governance writes " +
+			"(PUT /api/v1/governance/egress-baseline and /api/v1/governance/recording), and the assistant settings " +
+			"(PUT /api/v1/assistant/settings; a provider this file changes or removes loses its assistant mark). set warns about any integrations or runners.enabled the file " +
+			"carries, and about onboarding_completed_at, the egress baseline, the recording level or the assistant settings only when the file's value differs " +
 			"from the stored one.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -211,6 +212,10 @@ func siteConfigSetCmd(client clientFn) *cobra.Command {
 			// The recording level likewise: the SDK sends the document without it.
 			if res.RecordingIgnored {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the recording level in this file was not applied — it is a governance write; set it with PUT /api/v1/governance/recording, and the stored one is left as it is\n")
+			}
+			// The assistant settings likewise.
+			if res.AssistantIgnored {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the assistant settings in this file were not applied — set them with PUT /api/v1/assistant/settings; a provider this file changed or removed has lost its mark, and the other stored ones are left as they are\n")
 			}
 			if res.BrandingLogoPending {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: branding.logo_path was not attached — the console has no branding yet; save the Branding card (Admin view, Settings), then apply this file again\n")

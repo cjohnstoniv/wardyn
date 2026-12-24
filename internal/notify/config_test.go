@@ -28,6 +28,10 @@ func TestParse_AcceptsAWebhookChannel(t *testing.T) {
 	if len(c.Channels) != 2 || c.ConsoleURL != "https://wardyn.example.com" {
 		t.Fatalf("parsed %+v", c)
 	}
+	// Plain HTTP is allowed there, and boot warns about it by channel id, never by url.
+	if w := c.PlaintextWarnings(); len(w) != 1 || !strings.Contains(w[0], `"plain"`) || strings.Contains(w[0], "hooks.example.com") {
+		t.Errorf("PlaintextWarnings = %q, want one naming the plain channel and no url", w)
+	}
 }
 
 // TestParse_RefusalsNameTheRuleAndNeverAValue is the boot-refusal contract: each broken config is

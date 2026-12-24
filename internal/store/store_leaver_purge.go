@@ -289,6 +289,18 @@ func (s PG) ListDeactivatedIdentities(ctx context.Context, issuer, tenant string
 		ORDER BY i.deactivated_at DESC, i.id LIMIT $1`, []any{limit, issuer, tenant}, scanPrincipalIdentity)
 }
 
+// CountScheduledPurges is how many of the identities ListDeactivatedIdentities lists have a purge date, passed or
+// not. Every one is counted: a scheduled purge may be older than any page of the listing.
+func (s PG) CountScheduledPurges(ctx context.Context, issuer, tenant string) (int, error) {
+	var n int
+	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM principal_identities i
+		WHERE i.deactivated_at IS NOT NULL AND i.purged_at IS NULL AND i.purge_after IS NOT NULL
+		AND i.issuer = $1 AND ($2::text = '' OR i.tenant_id = '' OR i.tenant_id = $2::text)`, issuer, tenant).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count scheduled purges: %w", err)
+	}
+	return n, nil
+}
+
 // ListDeprovisionFailures is the suspend and purge ledger rows that are pending with a recorded error
 // for an identity still deactivated or purged (the sweeper's scope: a reactivated person's leftover
 // rows are not unfinished work) and every owed refusal row whatever the identity's state, oldest identity first, at most limit. One row per identity, kind and step: a step that fails for

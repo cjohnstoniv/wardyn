@@ -37,3 +37,14 @@ func TestEgressReasonPatternsFromEnv(t *testing.T) {
 		t.Errorf("two patterns: %v, %v", got, err)
 	}
 }
+
+// Only a stale-credential bound the proxies do not use as written is warned about at boot.
+func TestWarnBadStaleCredentialMax(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "0": false, "30s": false, "15m": false, "30": true, "-1m": true, "1h": true} {
+		logs := captureSlog(t)
+		warnBadStaleCredentialMax(v)
+		if got := strings.Contains(logs.String(), "WARDYN_PROXY_STALE_CREDENTIAL_MAX is not a duration"); got != want {
+			t.Errorf("%q: warned %v, want %v", v, got, want)
+		}
+	}
+}

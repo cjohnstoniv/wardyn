@@ -571,3 +571,39 @@ func TestAttachOriginRefused(t *testing.T) {
 		}
 	}
 }
+
+// A sign-in start is a GET that ends in a stored credential, so one another site opened asks first: no cookie is
+// set and nothing redirects, and the page links back to the same address and query. Every other start goes on.
+func TestSignInStartsAskWhenAnotherSiteOpenedThem(t *testing.T) {
+	srv, _, _ := egressBaselineServer(t, types.SiteConfig{})
+	member := ssoSession(t, "sub-m", "m@corp.example", oidc.RoleUser)
+	get := func(path, site string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1"+path, nil)
+		r.AddCookie(member)
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		return w
+	}
+	for _, path := range []string{
+		"/scm/azure-devops/signin", azureFoundrySignInRoute, azureCLISignInRoute,
+		strings.Replace(endpointOIDCSignInRoute, "{id}", "uid-1", 1),
+	} {
+		for _, site := range []string{"cross-site", "same-site"} {
+			w := get(path+`?a=1&b="><b>`, site)
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `<a href="?a=1&amp;b=&#34;&gt;&lt;b&gt;">`) {
+				t.Errorf("%s GET %s = %d %s, want 403 with a link to the same start", site, path, w.Code, w.Body)
+			}
+			if c := strings.Join(w.Header().Values("Set-Cookie"), " "); strings.Contains(c, "nonce") || w.Header().Get("Location") != "" {
+				t.Errorf("%s GET %s started the sign-in: cookies %q, Location %q", site, path, c, w.Header().Get("Location"))
+			}
+		}
+		for _, site := range []string{"", "none", "same-origin"} {
+			if w := get(path, site); strings.Contains(w.Body.String(), "Another site opened this page") {
+				t.Errorf("GET %s with Sec-Fetch-Site %q was asked to continue", path, site)
+			}
+		}
+	}
+}

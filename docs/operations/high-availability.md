@@ -49,6 +49,7 @@ In 0.12.0 the calls listed below go through the replica that holds the runner's 
 - The holding replica runs these calls on the runner's session: a launch and its lease, attach, exec, SSH, app gateway connections, a desktop, a computer's folders and a revive.
 - Opening a Mac or local window is not one of them: the request must reach the replica that holds the runner's session. Any other replica answers `409` `mac_window_not_here` ("Wardyn couldn't reach this Mac's runner from here. Try again in a moment."), so retry until the request lands on the holder.
 - Every replica reads whether a runner is online from its holder row in Postgres, and its capabilities from the holder.
+- A holder whose `WARDYN_PEER_URL` was ignored at boot records no address, so the other replicas read its runners as offline. It still serves them itself.
 - A replica that cannot reach the holder still lists the runner online in `GET /api/v1/runners`, with no capacity, classes or `network_policy`. Its calls for that runner fail as offline.
 - If so, check that the replica reaches the holder's `WARDYN_PEER_URL` and that both trust the same internal CA.
 - A request refused at the other replica's door logs `wardynd: runner peer request refused` there, with a class: `expired` for clocks, `bad_mac` for the peer key. A TLS or connection failure logs no class.

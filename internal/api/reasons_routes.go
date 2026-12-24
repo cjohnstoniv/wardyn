@@ -125,9 +125,10 @@ const (
 	reasonWorkspaceApprovedEgressDeadHost = "workspace_approved_egress_dead_host"
 	reasonWorkspaceDeniedEgressInvalid    = "workspace_denied_egress_invalid"
 	reasonWorkspaceLLMCredInvalid         = "workspace_llm_cred_invalid"
-	// readCappedBody's own two shapes (helpers.go): shared by every caller that
+	// readCappedBody's own three shapes (helpers.go): shared by every caller that
 	// reads a request body under a cap, not only decodeStrictKeys's.
 	reasonRequestBodyTooLarge   = "request_body_too_large"
+	reasonRequestBodyTimeout    = "request_body_timeout"
 	reasonRequestBodyUnreadable = "request_body_unreadable"
 )
 

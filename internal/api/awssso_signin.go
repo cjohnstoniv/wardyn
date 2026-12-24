@@ -289,7 +289,7 @@ func (s *Server) dropAWSSignInOnSandbox(ctx context.Context, scope awsSSOScope, 
 // account and role the person chose from the list AWS returned, stored.
 func (s *Server) serveAWSSignInChoice(w http.ResponseWriter, r *http.Request, t loginTarget) {
 	var body awsSignInChoice
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, 4<<10), &body, false); err != nil || body.SignInID == "" {
+	if err := types.DecodeOneJSON(cappedBody(w, r, 4<<10), &body, false); err != nil || body.SignInID == "" {
 		writeErrorReason(w, http.StatusBadRequest, reasonAWSSignInChoiceInvalid, awsSignInChoiceBody)
 		return
 	}

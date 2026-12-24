@@ -58,7 +58,7 @@ Some identity services never grant `openid` to a client, so no identity token is
 
 ## How a person signs in
 
-1. The person starts from a signed-in console session: `GET /api/v1/model-providers/<uid>/oidc/sign-in`. An admin token cannot, because the sign-in is stored under a person.
+1. The person starts from a signed-in console session: `GET /api/v1/model-providers/<uid>/oidc/sign-in`. An admin token cannot, because the sign-in is stored under a person. A link on another site opens a page that asks the person to continue first.
 2. Wardyn finds the authority, sets short-lived cookies for the state, nonce and verifier, and sends the browser to the authority.
 3. The authority sends the browser back to the callback. Wardyn checks the cookies, the row and, unless `require_id_token` is `false`, the identity token, then stores the refresh token.
 4. The console returns to `/?provider_oidc=connected`. A failure returns to `/?provider_oidc_error=<reason>`.

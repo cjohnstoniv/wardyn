@@ -201,6 +201,7 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	candidate.ModelProviders = block
 	candidate.EffectiveScmHosts = nil
 	candidate.WithheldScmHosts = nil
+	candidate, droppedMarks := dropUnapprovedMarks(candidate, existing.ModelProviders)
 	saved, err := s.putSiteConfigGrants(ctx, candidate, plan.change)
 	if err != nil && restricted {
 		// As in handleCreatePolicy: lift only when the stored block is known to hold none of the added providers.
@@ -218,6 +219,9 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	datum := modelProviderAuditData(storedModelProviders(existing), savedBlock)
 	datum["per_user_credentials_invalidated"] = invalidated
 	auditServiceGrantCleanup(datum, cleanup)
+	if len(droppedMarks) > 0 {
+		datum["assistant_marks_dropped"] = droppedMarks
+	}
 	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"model_provider.write", "model_providers", "success", mustJSON(datum)))
 	if restricted {

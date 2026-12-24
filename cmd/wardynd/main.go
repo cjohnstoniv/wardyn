@@ -406,7 +406,7 @@ func run() error {
 	st := store.NewPG(pool)
 	st.SIEM = siem
 	st.ModelUsageOff = modelUsageOff
-	orgFederation, err := checkPostureAndBootHybrid(bootCtx, rootCtx, f, lm.enabled, feats.authn != nil, bootKeys, st, maskedRec)
+	orgFederation, err := checkPostureAndBootHybrid(bootCtx, rootCtx, f, lm.enabled, feats.authn, roleMappingsFor(pool), bootKeys, st, maskedRec)
 	if err != nil {
 		return err
 	}

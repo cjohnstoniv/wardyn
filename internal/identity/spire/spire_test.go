@@ -74,6 +74,15 @@ func TestSpire_RefusesUnboundAndForeignTokens(t *testing.T) {
 		if _, err := h.p.Verify(context.Background(), tok, aud); err == nil {
 			t.Errorf("%s: a token for %s verified", name, sub)
 		}
+		// Expired, it is still refused without naming a run: no caller may write on the run's trail for it.
+		old, err := h.srv.Sign(sub, aud, now.Add(-2*time.Hour), now.Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var exp *identity.ExpiredTokenError
+		if _, err := h.p.Verify(context.Background(), old, aud); err == nil || errors.As(err, &exp) {
+			t.Errorf("%s: an expired unbound token for %s = %v, want a refusal that names no run", name, sub, err)
+		}
 	}
 }
 
@@ -394,5 +403,45 @@ func TestSpire_RevokeJTIRefusesEmptyJTI(t *testing.T) {
 	}
 	if _, err := h.p.MintRunIdentity(ctx, run, "alice", "", aud, false); err != nil {
 		t.Fatalf("mint after a refused empty-jti revoke: %v", err)
+	}
+}
+
+// Another registrar's entries that carry the run's selector are neither counted as the run's nor deleted
+// with them, and an entry for the run's own SPIFFE ID with an extra selector is not reused.
+func TestSpire_ForeignEntriesAreNotTheRuns(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, identitytest.NewMemRevocationStore(), jose.ES256)
+	run := uuid.New()
+	sel := func(v string) spire.Selector { return spire.Selector{Type: "k8s", Value: v} }
+	other := spiffeid.RequireFromString("spiffe://wardyn.local/other/app")
+	parent := spiffeid.RequireFromString("spiffe://wardyn.local/k8s-cluster/test")
+	runSels := func(component string, extra ...spire.Selector) []spire.Selector {
+		return append([]spire.Selector{sel("ns:runs"), sel("sa:wardyn-proxy"), sel("pod-label:wardyn.component:" + component),
+			sel("pod-label:wardyn.run-id:" + run.String())}, extra...)
+	}
+	for _, e := range []spire.Entry{
+		{SPIFFEID: other, ParentID: parent, Selectors: runSels("proxy")},
+		{SPIFFEID: other, ParentID: parent, Selectors: runSels("mcp-proxy")},
+		{SPIFFEID: spiffeid.RequireFromString("spiffe://wardyn.local/agent-run/" + run.String()), ParentID: parent,
+			Selectors: runSels("proxy", sel("pod-label:app:other"))},
+	} {
+		if err := h.srv.CreateEntry(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if _, err := h.p.MintRunIdentity(ctx, run, "alice", "", aud, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := h.srv.Calls().Create - 3; n != 2 {
+		t.Fatalf("two mints beside foreign entries created %d entries, want the run's own two", n)
+	}
+	if err := h.p.RevokeRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	left := h.srv.Entries()
+	if len(left) != 2 || left[0].SPIFFEID != other || left[1].SPIFFEID != other {
+		t.Fatalf("after the revoke %+v are left, want the other registrar's two entries alone", left)
 	}
 }
