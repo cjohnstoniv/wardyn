@@ -50,7 +50,8 @@ func (c *Client) DeclineTakeover(ctx context.Context, id uuid.UUID) (types.Appro
 
 // CloseStaleApproval closes a request still pending under an earlier policy, without deciding it: it ends
 // CANCELLED with reason policy_changed. reason is optional. One that matches the current policy again
-// stays pending and answers 409 approval_policy_current.
+// stays pending and answers 409 approval_policy_current. A human_takeover or credential_reauth request is
+// refused with 409, as it is on approve and deny.
 func (c *Client) CloseStaleApproval(ctx context.Context, id uuid.UUID, reason string) (types.ApprovalRequest, error) {
 	var out types.ApprovalRequest
 	err := c.do(ctx, http.MethodPost, "/api/v1/approvals/"+id.String()+"/close-stale", approvalDecisionRequest{Reason: reason}, &out)

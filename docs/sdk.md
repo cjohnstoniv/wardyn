@@ -560,7 +560,7 @@ A `human_takeover` ("Needs you") request is not approved or denied. These calls 
 - `HandBackApproval(ctx, id)` returns control to the agent. Only the person holding it may.
 - `DeclineTakeover(ctx, id)` says no; the agent carries on.
 
-`CloseStaleApproval(ctx, id, reason)` is for any request still pending under an earlier policy: it closes it without deciding it.
+`CloseStaleApproval(ctx, id, reason)` closes a request still pending under an earlier policy, without deciding it. A `human_takeover` or `credential_reauth` request is refused with `409`: it is answered its own way.
 
 ## Run end
 
