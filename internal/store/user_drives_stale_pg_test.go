@@ -93,7 +93,11 @@ func TestPG_UserDrive_SeenGrantsWaitsForARemovalUnderWay(t *testing.T) {
 		result <- err
 	}()
 	for waiting := false; !waiting; {
-		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+		// On the held connection: pg_stat_activity is snapshotted per transaction, so drop the snapshot first.
+		if _, err := removal.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := removal.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		select {

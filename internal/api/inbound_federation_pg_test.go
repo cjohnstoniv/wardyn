@@ -1030,7 +1030,11 @@ func TestPG_InboundTrust_HeldApprovalLocksTheIdentityFirst(t *testing.T) {
 	go func() { done <- e.decide(t, e.sec2, create.ID) }()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		var waiting bool
-		if err := e.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+		// On the held connection: pg_stat_activity is snapshotted per transaction, so drop the snapshot first.
+		if _, err := tx.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
 			WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
