@@ -93,8 +93,8 @@ func TestScrubStripsWardynMCPTables(t *testing.T) {
 	const mine = "[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\" # not http://p/wardyn/mcp/t/mine\n[mcp_servers.mine.tools.search]\napproval_mode = \"approve\"\n"
 	conf := "model = \"m\"\n" +
 		"[mcp_servers.gh]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/fake-token/gh\"\n" +
-		"[mcp_servers.old]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/older-fake/old\"\n" +
-		"[mcp_servers.local]\ncommand = \"npx\"\n" +
+		"[mcp_servers.old]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/older-fake/old\" # ours\n[mcp_servers.old.tools.search]\napproval_mode = \"approve\"\n" +
+		"[mcp_servers.local.env]\nA = \"b\"\n" + // recorded, and its own table is not there
 		"[mcp_servers.gh.tools.search]\napproval_mode = \"approve\"\n" + mine +
 		"[profiles.work]\nmodel = \"n\"\n"
 	put(t, root, homePath(".codex/config.toml"), conf)
@@ -113,11 +113,39 @@ func TestScrubStripsWardynMCPTables(t *testing.T) {
 	if fi, _ := os.Stat(filepath.Join(root, homePath(".codex/config.toml"))); fi.Mode().Perm() != 0o600 {
 		t.Errorf("config.toml mode = %v, want the old 0600", fi.Mode().Perm())
 	}
-	if r.Removed[ScrubMCPTables] != 4 || r.Outcome != ScrubDone {
+	if r.Removed[ScrubMCPTables] != 5 || r.Outcome != ScrubDone {
 		t.Errorf("report = %+v", r)
 	}
 	if exists(root, MacMCPTableRecord) {
 		t.Error("the record is kept after its tables are gone")
+	}
+}
+
+// A config or a record that cannot be read leaves the record, so the next scrub removes the tables it names.
+func TestScrubKeepsTheMCPRecordUntilItsTablesAreGone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	const rest = "model = \"m\"\n"
+	for _, unreadable := range []string{homePath(".codex/config.toml"), MacMCPTableRecord} {
+		m, root := scrubOn(t, &fakeRunner{})
+		if err := m.RecordMCPTables(map[string]string{"WARDYN_MCP_STDIO_TOML": "[mcp_servers.local]\n"}); err != nil {
+			t.Fatal(err)
+		}
+		put(t, root, homePath(".codex/config.toml"), rest+"[mcp_servers.local]\ncommand = \"npx\"\n")
+		if err := os.Chmod(filepath.Join(root, unreadable), 0); err != nil {
+			t.Fatal(err)
+		}
+		if r := m.Scrub(context.Background(), ScrubAtStop); r.Outcome != ScrubFailed || !exists(root, MacMCPTableRecord) {
+			t.Errorf("%s unreadable: outcome %s, record kept %v; want a failed scrub that keeps it", unreadable, r.Outcome, exists(root, MacMCPTableRecord))
+		}
+		if err := os.Chmod(filepath.Join(root, unreadable), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := m.Scrub(context.Background(), ScrubAtBoot)
+		if got := read(t, root, homePath(".codex/config.toml")); got != rest || r.Outcome != ScrubDone || exists(root, MacMCPTableRecord) {
+			t.Errorf("%s readable again: config %q, outcome %s, record kept %v", unreadable, got, r.Outcome, exists(root, MacMCPTableRecord))
+		}
 	}
 }
 

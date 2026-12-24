@@ -227,8 +227,10 @@ func TestAgentRunCodexConfig(t *testing.T) {
 // With no server listed, only the tables an earlier start wrote go; a config without one keeps its bytes.
 func TestSetMCPServersWithNoneListed(t *testing.T) {
 	const mine = "model = \"x\"\n[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\" # not http://p/wardyn/mcp/t/mine\n[mcp_servers.other]\nurl = \"https://mcp.example/?next=/wardyn/mcp/t/other\"\n"
-	if got := setMCPServers(mine+"[mcp_servers.gone]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/gone\"\n", "", ""); got != mine {
-		t.Errorf("got\n%s\nwant\n%s", got, mine)
+	for _, end := range []string{"\n", " # ours\n", "#\r\n", " # ours"} {
+		if got := setMCPServers(mine+"[mcp_servers.gone]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/gone\""+end, "", ""); got != mine {
+			t.Errorf("line end %q: got\n%s\nwant\n%s", end, got, mine)
+		}
 	}
 	if got := setMCPServers("x = 1", "", ""); got != "x = 1" {
 		t.Errorf("an untouched config became %q", got)

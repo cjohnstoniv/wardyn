@@ -815,7 +815,7 @@ func setMCPServers(conf, servers, stdio string) string {
 		}
 	}
 	tables.WriteString(stdio)
-	gone := goneMCPTables(conf, listed, nil)
+	gone := goneMCPTables(conf, listed)
 	kept, n := dropSections(conf, func(sec []string) bool {
 		key, own := mcpTableKey(sec[0])
 		return own && listed[key] || gone[key]

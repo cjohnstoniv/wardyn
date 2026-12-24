@@ -275,16 +275,30 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 		s.fail(rel, err)
 	}
 	m.scrubGit(home, s)
-	recorded := m.recordedMCPTables(s)
-	b, _ := readHomeFile(home, codexConfig) // rewrite reads it again and answers its error
-	gone := goneMCPTables(string(b), nil, recorded)
-	n, err := m.rewrite(home, codexConfig, func(sec []string) bool {
-		key, _ := mcpTableKey(sec[0])
-		return gone[key]
-	})
-	s.add(ScrubMCPTables, n)
+	m.scrubMCPTables(home, s)
+}
+
+// scrubMCPTables drops from Codex's config the tables prep wrote and those a run's Init recorded, a recorded name's
+// subtables also when its own table is not there. The record goes only once both files were read and the config is
+// without them, so a failure leaves the next scrub the names.
+func (m MacScrub) scrubMCPTables(home *os.Root, s *scrubbing) {
+	names, recordErr := os.ReadFile(m.mcpRecord())
+	s.fail(MacMCPTableRecord, recordErr)
+	b, err := readHomeFile(home, codexConfig)
+	if err == nil && b != nil {
+		gone := goneMCPTables(string(b), nil)
+		for _, key := range strings.Fields(string(names)) {
+			gone[key] = true
+		}
+		var n int
+		n, err = m.rewriteFrom(home, codexConfig, b, func(sec []string) bool {
+			key, _ := mcpTableKey(sec[0])
+			return gone[key]
+		})
+		s.add(ScrubMCPTables, n)
+	}
 	s.fail(codexConfig, err)
-	if err == nil || errors.Is(err, fs.ErrNotExist) {
+	if recordErr == nil && (b != nil && err == nil || errors.Is(err, fs.ErrNotExist)) {
 		s.fail(MacMCPTableRecord, os.Remove(m.mcpRecord()))
 	}
 }
@@ -422,6 +436,11 @@ func (m MacScrub) rewrite(home *os.Root, rel string, drop func(section []string)
 	if err != nil || b == nil {
 		return 0, err
 	}
+	return m.rewriteFrom(home, rel, b, drop)
+}
+
+// rewriteFrom is rewrite on b, the file's content as the caller read it.
+func (m MacScrub) rewriteFrom(home *os.Root, rel string, b []byte, drop func(section []string) bool) (int, error) {
 	conf, n := dropSections(string(b), drop)
 	if n == 0 {
 		return 0, nil
@@ -547,17 +566,17 @@ func brokerRoute(header string) bool {
 }
 
 // brokerMCPURL is a table's url line whose value is a run proxy's MCP broker: <proxy>/wardyn/mcp/<token>/<key>,
-// whole. The same text in a comment, a query or a longer path is not one.
-var brokerMCPURL = regexp.MustCompile(`^\s*url\s*=\s*["']https?://[^/"'?#]+/wardyn/mcp/[^/"'?#]+/[^/"'?#]+["']\s*(#.*)?$`)
+// whole. The same text in a comment, a query or a longer path is not one. A line may end in its line ending.
+var brokerMCPURL = regexp.MustCompile(`^\s*url\s*=\s*["']https?://[^/"'?#]+/wardyn/mcp/[^/"'?#]+/[^/"'?#]+["']\s*(#.*)?\s*$`)
 
 // goneMCPTables is the keys of the [mcp_servers.<key>] tables in conf that prep wrote and listed does not name:
-// each whose url is a run proxy's MCP broker, or that a run's Init recorded. Their subtables go with them: a
-// subtable alone is a server with no url or command.
-func goneMCPTables(conf string, listed, recorded map[string]bool) map[string]bool {
+// each whose url is a run proxy's MCP broker. Their subtables go with them: a subtable alone is a server with no url
+// or command.
+func goneMCPTables(conf string, listed map[string]bool) map[string]bool {
 	gone := map[string]bool{}
 	dropSections(conf, func(sec []string) bool {
 		key, own := mcpTableKey(sec[0])
-		if own && !listed[key] && (recorded[key] || slices.ContainsFunc(sec[1:], brokerMCPURL.MatchString)) {
+		if own && !listed[key] && slices.ContainsFunc(sec[1:], brokerMCPURL.MatchString) {
 			gone[key] = true
 		}
 		return false
@@ -595,14 +614,4 @@ func (m MacScrub) RecordMCPTables(envs ...map[string]string) error {
 		err = cerr
 	}
 	return err
-}
-
-func (m MacScrub) recordedMCPTables(s *scrubbing) map[string]bool {
-	b, err := os.ReadFile(m.mcpRecord())
-	s.fail(MacMCPTableRecord, err)
-	out := map[string]bool{}
-	for _, n := range strings.Fields(string(b)) {
-		out[n] = true
-	}
-	return out
 }
