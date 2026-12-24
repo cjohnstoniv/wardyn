@@ -95,6 +95,9 @@ No container holds the proxy's rendered configuration at rest: its per-run TLS-M
 When the database or the server is unreachable, a run's proxy cannot renew its token. Its network pauses at the run's outage allowance, or stops under strict terms ([outage terms](../POLICIES.md#outage--outagecontrols)).
 
 - Once Wardyn is back, the proxy recovers its token by itself (`run.token.recover`) and the run goes on, never marked lost. Until it does, the lapse sweep leaves the run unmarked, by default for up to 25 minutes after the outage ends.
+- An MCP server in its own sandbox has a proxy and a token of its own, and that token is not recovered. After an outage longer than the token's one-hour life, the server's network stays paused although the run goes on.
+  - Select **Restart** for the server on the run's page. It gets a fresh sandbox and token.
+  - When the run is lost or ends, its MCP servers end with it.
 - A run whose proxy does not recover is marked lost when its token lapses (`run.lost`, reason `outage`). The rest of this section is about those runs.
 
 | Where the run runs | After an outage |

@@ -6582,8 +6582,7 @@ What the switch needs, and refuses to render or boot without:
   every replica sweeps for stale leases every 60s, so a run orphaned by a pod that
   never comes back is adopted by one live replica that can serve it, usually within **90–150 s**: a stale lease
   is claimed by the next sweep, and a runner's run only by the replica that holds that runner's session, so it
-  waits while no replica holds one; a run whose agent never started fails 45 s after the claim, unless its
-  launcher renews the lease — real latency, not instant, and slower than the same-pod
+  waits while no replica holds one — real latency, not instant, and slower than the same-pod
   restart case `ReconcileOnBoot` handles alone); **session recordings** (migration
   0028 — the process default is the Postgres-backed `pg` store, readable from any
   replica; `WARDYN_RECORDING_STORE=fs` still selects the old per-pod directory); and
