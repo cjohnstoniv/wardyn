@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,14 +65,17 @@ func (s *Server) publishNotice(kind string, run uuid.UUID, data any) {
 	if b == nil {
 		return
 	}
-	s.goBackground(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.cfg.BaseCtx), liveBusPublishTimeout)
-		defer cancel()
-		if err := b.Publish(ctx, kind, run, data); err != nil {
-			slog.Warn("wardynd: a notice to the other replicas was not sent", slog.String("kind", kind),
-				slog.String("run_id", run.String()), slog.Any("err", err))
-		}
-	})
+	s.goBackground(func() { s.sendNotice(b, kind, run, data) })
+}
+
+// sendNotice sends one notice and waits for it, liveBusPublishTimeout at most.
+func (s *Server) sendNotice(b *livebus.Bus, kind string, run uuid.UUID, data any) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.cfg.BaseCtx), liveBusPublishTimeout)
+	defer cancel()
+	if err := b.Publish(ctx, kind, run, data); err != nil {
+		slog.Warn("wardynd: a notice to the other replicas was not sent", slog.String("kind", kind),
+			slog.String("run_id", run.String()), slog.Any("err", err))
+	}
 }
 
 // runnerGoawayNotice is a KindRunnerGoaway's data: when the sender queued what the runner must read.
@@ -127,8 +131,49 @@ func (s *Server) cancelLocalStart(runID uuid.UUID) {
 	s.creates.cancel(runID)
 }
 
+// runEventOutbox holds each run's events not yet sent to the other replicas. One goroutine a run sends
+// them, so a slow notice never lets a later one pass it: a replica closes its ring at the ended event and
+// would drop what came after. Zero value is ready to use.
+type runEventOutbox struct {
+	mu   sync.Mutex
+	runs map[uuid.UUID][]client.RunEvent // a run's key is held while its sender runs
+}
+
+// add queues evs and reports whether the caller must start runID's sender.
+func (o *runEventOutbox) add(runID uuid.UUID, evs []client.RunEvent) (start bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	queued, sending := o.runs[runID]
+	if o.runs == nil {
+		o.runs = map[uuid.UUID][]client.RunEvent{}
+	}
+	o.runs[runID] = append(queued, evs...)
+	return !sending
+}
+
+// next takes everything queued for runID, in order. Nothing queued ends its sender.
+func (o *runEventOutbox) next(runID uuid.UUID) []client.RunEvent {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	evs := o.runs[runID]
+	if len(evs) == 0 {
+		delete(o.runs, runID)
+		return nil
+	}
+	o.runs[runID] = nil
+	return evs
+}
+
+// publishRunEvents announces runID's events in the order it is called.
 func (s *Server) publishRunEvents(runID uuid.UUID, evs []client.RunEvent) {
-	s.publishNotice(livebus.KindRunEvent, runID, evs)
+	if !s.runEventOutbox.add(runID, evs) {
+		return
+	}
+	s.goBackground(func() {
+		for evs := s.runEventOutbox.next(runID); len(evs) > 0; evs = s.runEventOutbox.next(runID) {
+			s.sendNotice(s.cfg.LiveBus, livebus.KindRunEvent, runID, evs)
+		}
+	})
 }
 
 // onRunEventNotice appends another replica's events to this one's ring, so a reader here

@@ -81,12 +81,20 @@ type runEventHub struct {
 	streams map[runEventStreamer]int
 	// publish, when set, sends the events this replica itself emits to the others
 	// (live_bus.go). Events taken from another replica are appended with append, not emit.
+	// It runs under mu, so the others hear a run's events in ring order: it must not block or
+	// call the hub.
 	publish func(runID uuid.UUID, evs []client.RunEvent)
 }
 
 // emit appends evs to runID's ring and tells the other replicas.
 func (h *runEventHub) emit(runID uuid.UUID, evs ...client.RunEvent) {
-	h.append(runID, evs...)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.emitLocked(runID, h.ringLocked(runID), evs...)
+}
+
+func (h *runEventHub) emitLocked(runID uuid.UUID, r *runEventRing, evs ...client.RunEvent) {
+	h.appendLocked(runID, r, evs...)
 	if h.publish != nil {
 		h.publish(runID, evs)
 	}
@@ -219,14 +227,10 @@ func (h *runEventHub) onWaiting(runID uuid.UUID, next func(string)) func(string)
 		if statusDetailReason(detail) == "Pulling" {
 			h.mu.Lock()
 			r := h.ringLocked(runID)
-			pulling := len(r.events) > 0 && r.events[len(r.events)-1].Type == client.RunEventProvisioning
-			if pulling {
-				h.appendLocked(runID, r, client.RunEvent{Type: client.RunEventPulling})
+			if len(r.events) > 0 && r.events[len(r.events)-1].Type == client.RunEventProvisioning {
+				h.emitLocked(runID, r, client.RunEvent{Type: client.RunEventPulling})
 			}
 			h.mu.Unlock()
-			if pulling && h.publish != nil {
-				h.publish(runID, []client.RunEvent{{Type: client.RunEventPulling}})
-			}
 		}
 		if next != nil {
 			next(detail)
@@ -258,11 +262,13 @@ func (h *runEventHub) settle(runID uuid.UUID, state types.RunState) {
 	h.appendLocked(runID, r, evs...)
 }
 
-// since returns runID's events after id `after`, the channel the next append
-// closes, and whether the ring has ended. An `after` beyond the ring came from
-// a previous daemon (or a pruned ring): ids only grow within one, so the whole
-// ring is new to that reader.
-func (h *runEventHub) since(runID uuid.UUID, after uint64) ([]client.RunEvent, <-chan struct{}, bool) {
+// since returns runID's events after id `after`, the id to read after next, the
+// channel the next append closes, and whether the ring has ended. An `after`
+// beyond the ring came from a previous daemon (or a pruned ring): ids only grow
+// within one, so the whole ring is new to that reader. The caller keeps the
+// returned id even when no event came with it: the old one would skip as many
+// of this ring's first events.
+func (h *runEventHub) since(runID uuid.UUID, after uint64) ([]client.RunEvent, uint64, <-chan struct{}, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.ringLocked(runID)
@@ -277,7 +283,7 @@ func (h *runEventHub) since(runID uuid.UUID, after uint64) ([]client.RunEvent, <
 		// leaves the reader reconnecting forever.
 		evs = r.events[len(r.events)-1:]
 	}
-	return append([]client.RunEvent(nil), evs...), r.wake, r.ended()
+	return append([]client.RunEvent(nil), evs...), uint64(len(r.events)), r.wake, r.ended()
 }
 
 // handleRunEvents serves GET /api/v1/runs/{id}/events. Owner, admin or a service
@@ -341,7 +347,8 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 
 	s.runEvents.settle(id, run.State)
 	for {
-		evs, wake, ended := s.runEvents.since(id, after)
+		evs, next, wake, ended := s.runEvents.since(id, after)
+		after = next
 		if cut != nil && s.runEvents.onBatch != nil {
 			s.runEvents.onBatch(cut)
 		}
@@ -356,7 +363,6 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, data); err != nil {
 				return
 			}
-			after = ev.ID
 		}
 		if err := rc.Flush(); err != nil || ended {
 			return
