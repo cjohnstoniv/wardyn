@@ -469,6 +469,7 @@ type prepDetailStore struct {
 	*bootReconcileStore
 	stored    string
 	restamp   bool
+	keep      bool // the run's lifetime ends just after the claim, and it is kept for its files
 	heartbeat time.Time
 }
 
@@ -477,6 +478,9 @@ func (s *prepDetailStore) ClaimStaleRunWatchers(ctx context.Context, owner strin
 	s.heartbeat = stamp
 	if s.restamp {
 		s.heartbeat = stamp.Add(time.Millisecond)
+	}
+	if s.keep {
+		s.run.LostAt = &stamp
 	}
 	return runs, stamp, err
 }
@@ -490,16 +494,19 @@ func (s *prepDetailStore) UpdateRunStateIfDetail(ctx context.Context, id uuid.UU
 
 // A recovery candidate read while the prep was running ends the run only while the durable row still says so and
 // nobody has stamped its lease since the claim: a prep that has recorded done since, or whose dispatch is still
-// alive, is not ended, revoked or stopped; one still marked running that nobody stamped is.
+// alive, or a run kept since for its files, is not ended, revoked or stopped; one still marked running that nobody
+// stamped is.
 func TestFailInterruptedMacPrep_NeedsTheStoredMarkerAndTheClaim(t *testing.T) {
 	for _, tc := range []struct {
 		name, stored string
 		restamp      bool
+		keep         bool
 		wantFail     bool
 	}{
-		{"still running", statusDetailMacPrepRunning, false, true},
-		{"done since", statusDetailMacPrepDone, false, false},
-		{"stamped since", statusDetailMacPrepRunning, true, false},
+		{"still running", statusDetailMacPrepRunning, false, false, true},
+		{"done since", statusDetailMacPrepDone, false, false, false},
+		{"stamped since", statusDetailMacPrepRunning, true, false, false},
+		{"kept since", statusDetailMacPrepRunning, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -508,7 +515,7 @@ func TestFailInterruptedMacPrep_NeedsTheStoredMarkerAndTheClaim(t *testing.T) {
 			fr := &execExitRunner{fakeRunner: &fakeRunner{}}
 			fake := &bootReconcileStore{run: run}
 			audit := &syncAudit{}
-			cfg := baseTestConfig(h, &prepDetailStore{bootReconcileStore: fake, stored: tc.stored, restamp: tc.restamp})
+			cfg := baseTestConfig(h, &prepDetailStore{bootReconcileStore: fake, stored: tc.stored, restamp: tc.restamp, keep: tc.keep})
 			cfg.Runner, cfg.Broker, cfg.Audit = fr, h.broker, audit
 			srv := testServer(t, cfg)
 

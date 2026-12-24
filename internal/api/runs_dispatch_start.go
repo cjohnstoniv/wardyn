@@ -406,7 +406,8 @@ func (s *Server) failInterruptedMacPreps(runs []types.AgentRun, claim watcherCla
 // RUNNING -> FAILED transition, the sentence as its failure hint, then the shared terminal tail (run.reconcile
 // audit, revoke cascade, sandbox teardown). reconcileFinalize itself leaves a run its runner holds to the
 // runner, and an interactive macOS VM run has no execution row to receive an exit from, so this ends it here.
-// claimed is the heartbeat the sweep's claim wrote. It reports whether it ended the run.
+// claimed is the heartbeat the sweep's claim wrote; the run is read again under its lock, since its lifetime may have
+// ended in the grace and left it kept for its files (runIsKept). It reports whether it ended the run.
 func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun, claimed time.Time) bool {
 	ctx, unlock, locked := s.lockRunEnd(ctx, run.ID, endHoldSweep) // through the tail's computer folder pass
 	if !locked {
@@ -415,6 +416,15 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun,
 	defer unlock()
 	ctx, cancel := context.WithTimeout(ctx, reconcileFinalizeTimeout)
 	defer cancel()
+	cur, err := s.cfg.Store.GetRun(ctx, run.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "wardynd: reconcile get run failed",
+			slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return false
+	}
+	if !macPrepInterrupted(cur) || runIsKept(cur) {
+		return false
+	}
 	applied, err := s.casRunStatePrepRunning(ctx, run.ID, claimed)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: reconcile finalize failed",
@@ -422,7 +432,7 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun,
 		return false
 	}
 	if !applied {
-		return false // the prep recorded done, its dispatch stamped the lease, or someone else won the transition
+		return false // the prep recorded done, its dispatch stamped the lease, the run is kept, or someone else ended it
 	}
 	if herr := s.cfg.Store.SetRunFailureHint(ctx, run.ID, macPrepInterruptedMsg); herr != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist reconciled run failure hint",
@@ -440,8 +450,8 @@ type runStateDetailEnder interface {
 }
 
 // casRunStatePrepRunning moves a run from RUNNING to FAILED only while its stored row still says its prep is
-// running and its lease still carries claimed: a prep that has since recorded done, or whose dispatch has since
-// stamped the lease, is not ended. The end holds the run's start lock around the write, as casRunState does. A
+// running, its lease still carries claimed and it is not kept: a prep that has since recorded done, or whose dispatch
+// has since stamped the lease, is not ended. The end holds the run's start lock around the write, as casRunState does. A
 // store without the conditional write ends on the state alone.
 func (s *Server) casRunStatePrepRunning(ctx context.Context, runID uuid.UUID, claimed time.Time) (bool, error) {
 	ender, ok := s.cfg.Store.(runStateDetailEnder)
