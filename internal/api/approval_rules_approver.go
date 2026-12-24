@@ -113,7 +113,7 @@ func policyActor(d *policyDecider) string { return "policy:" + d.m.RuleID.String
 // runApprovalRules is the raise hook. Only a row this raise created reaches it (never a dedup or a rejoin), and
 // only with the switch on: off reads no rule at all. The raise answer is not changed, the proxy and toolgate see the
 // decision on their next poll. The raise waits for it, so it runs for at most approvalRulesBound: a rule cut off then
-// leaves the row pending for a person.
+// leaves the row pending for a person. A decision already past its gates gets policyDecisionBound instead.
 func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 	sw := approvalRulesSwitch()
 	// One MCP call returns here too, before any rule is read: its tool rule asks for a person.
