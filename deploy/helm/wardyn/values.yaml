@@ -10,7 +10,7 @@ image:
   # :sha-<7> (publish-image.yml); every vX.Y.Z release tag → the bare semver
   # (release.yml, matching .Chart.AppVersion). The empty tag below resolves to
   # .Chart.AppVersion — available on ghcr once that version's tag has been
-  # pushed (a maintainer dispatch with extra_tag backfills older releases).
+  # pushed.
   # Until then, or with a private registry: --set image.tag=latest, or build +
   # push your own (README.md "Build and push wardynd" has the exact commands).
   repository: ghcr.io/cjohnstoniv/wardynd

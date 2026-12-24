@@ -402,7 +402,7 @@ jobs:
           # The OpenSSH and curl interop tests fail, not skip, where their tool is missing or too old: the ubuntu-26.04
           # image lists openssh-client 10.2 (mlkem768x25519-sha256 since 9.9) and curl 8.18.
           WARDYN_REQUIRE_INTEROP: '1'
-      # Each v0.10.* or v0.11.* tag merge on a train head has the two version tests run at the merge itself, in a
+      # Each v0.N.P tag merge on a train head has the two version tests run at the merge itself, in a
       # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
       # each exact test, matched as a fixed string: test2json writes an event's fields in the order Time,
       # Action, Package, Test, Elapsed and Time is optional, so `"Action":"pass","Package":"<pkg>","Test":"<name>"`
@@ -456,7 +456,7 @@ jobs:
             done
             echo "version tests passed at the tag merge $M ($T)"
           done <<<"$rows"
-          [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
+          [ "$n" -gt 0 ] || echo "no v0.N.P tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
       # The guard packages: the directories of every test file that names a docs
       # path, threatmodel/, ui/, .github/ or a .md file. A tag leg keeps only the
       # files built under one of its tags (their packages run with -tags; the rest
@@ -1616,6 +1616,10 @@ jobs:
           # Run inputs' real staging: the real proxy above fetches a 1 MiB input from a fixture on this host
           # (RunInputsStaged), and scripts/test-report.sh's conformance-k8s floor requires the case to pass.
           WARDYN_TEST_K8S_INPUTS_IMAGE: wardyn/conformance-inputs-agent:kind-test
+          # LiveProxyNarrow/ProxyContainerRestart stops the proxy's container on this cluster's node. The first
+          # variable makes the same floor require it to pass; the second names the cluster, and the case fails without it.
+          WARDYN_TEST_K8S_KIND: "1"
+          WARDYN_TEST_K8S_KIND_CLUSTER: wardyn-conformance-k8s
         run: make test-conformance-k8s
         # No continue-on-error: a real conformance failure must block the build.
       - name: Upload conformance-k8s test reports
@@ -3066,7 +3070,7 @@ jobs:
   # before (a HIGH finding) — only the nightly `integration-pg` job exercised
   # it. Mirrors that job's postgres service (postgres:17, matching compose/prod).
   #
-  # Six shards, each with its OWN Postgres service, so the ~12-minute suite and
+  # Seven shards, each with its OWN Postgres service, so the ~12-minute suite and
   # the ~5-minute race proofs stop queueing behind each other. -p 1 stays inside
   # each shard: its packages still share ONE database whose singleton state
   # (site_config) internal/api and test/apie2e both mutate. The shard package
@@ -3076,8 +3080,9 @@ jobs:
   #           slices (the two-shard split reached the 40m go test -timeout) balanced by the recorded seconds in test/pg-test-weights.tsv (make
   #           test-report-pg-api; scripts/pg-test-select.sh picks them, the go unit run proves the pick misses none). Each slice
   #           also runs every skip-floor probe. The ~4400 other tests run in `go`.
-  #   store — the Postgres-gated tests of store, db, secretstore, broker, recording,
-  #           cmd/wardynd, notify, livebus (make test-report-pg-store; same selector and guard)
+  #   store-1, store-2 — the Postgres-gated tests of store, db, secretstore, broker, recording,
+  #           cmd/wardynd, notify, livebus (make test-report-pg-store; same selector and guard), two slices:
+  #           one shard took 47 to 60 minutes, internal/store alone up to 35 of its 40m -timeout (#4761)
   #   race-store, race-api — `make test-race-pg-store` and `make test-race-pg-api`, the two halves of
   #           `make test-race-pg` (the -race -p 1 passes). The store half imports no internal/api, so it
   #           takes no api prebuild and runs beside the api half.
@@ -3118,9 +3123,13 @@ jobs:
             run: make test-report-pg-api PG_PART=3/3 PG_REPORT=pg-api-3
             superuser: "1"
             prebuild: plain
-          - shard: store
-            suite: pg-store
-            run: make test-report-pg-store PG_REPORT=pg-store
+          - shard: store-1
+            suite: pg-store-1
+            run: make test-report-pg-store PG_PART=1/2 PG_REPORT=pg-store-1
+            superuser: "1"
+          - shard: store-2
+            suite: pg-store-2
+            run: make test-report-pg-store PG_PART=2/2 PG_REPORT=pg-store-2
             superuser: "1"
           # The `race` job above strips the DSN (Makefile: `WARDYN_TEST_PG= go test
           # -race ./...`), so the WARDYN_TEST_PG-gated tests are SKIPPED there — and
@@ -3923,15 +3932,15 @@ jobs:
       # A forward-port (release/X.Y -> main) must not delete content that exists only
       # on main (scripts/forward-port-check.sh; an intended removal is listed in
       # scripts/forward-port-check.d/<version>.allow). Two routes, into main or release/**:
-      # a chore/forward-port-* branch, and a train/* head that carries 0.10.x or 0.11.x patch lines in
-      # as tag merges (a first-parent merge whose second parent is a v0.10.* or v0.11.* tag), each of
+      # a chore/forward-port-* branch, and a train/* head that carries release lines in
+      # as tag merges (a first-parent merge whose second parent is a v0.N.P tag), each of
       # which is checked on its own with BASE = its first parent and HEAD = the merge. Each tag
       # merge also runs the arrival rule and the file-state comparison (scripts/forward-port-arrive.sh),
       # with the rows of <version>.arrive read from the PR head and bound to the destination, BASE and
       # the tag; the version tests run in the `go` job. The chore branch runs check (1) only. The
       # train route reads <version>.allow from the tag merge and
       # requires it to be unchanged at the PR head, so the exception a merge used is visible
-      # in the final tree. A v0.10.* or v0.11.* tag merged anywhere but on the first parent is refused,
+      # in the final tree. A v0.N.P tag merged anywhere but on the first parent is refused,
       # and so is a .gitattributes change on the train (attributes are read from the base).
       # Skipped on every other pull request.
       - name: Forward-port keeps main's content
@@ -3981,8 +3990,8 @@ jobs:
               MERGES="$(git rev-list --first-parent --merges "$BASE_SHA..$PR_HEAD")"
               n=0; CHECKED=" "; CHECKED2=""
               for M in $MERGES; do
-                TAGS="$(git tag --list 'v0.1[01].*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
-                T="$({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
+                TAGS="$(git tag --list 'v0.*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
+                T="$({ grep -xE 'v0\.[0-9]+\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
                 [ -n "$T" ] || continue
                 n=$((n + 1)); V="${T#v}"; CHECKED="$CHECKED$T "; CHECKED2="$CHECKED2 $M"
                 [ "$n" -gt 1 ] || fpc
@@ -4009,7 +4018,7 @@ jobs:
               # check. Not counted: one a checked tag merge brings in (below its second parent, not
               # already in its first), or one first brought in by a published 0.11+ tag. The first
               # bringing-in is the oldest commit C on the head's first-parent chain that holds the tag
-              # while its first parent does not. A published tag R (an annotated v0.1[1-9].N or -rc.N
+              # while its first parent does not. A published tag R (an annotated v0.11 or later final or -rc.N
               # tag that holds the tag) covers it in one of two ways: C is on R's first-parent chain and
               # R is on the head's (a released train that took more fixes before it was tagged), or C is
               # a merge whose second parent leads to R along its first parents, with R not in C's first
@@ -4019,8 +4028,8 @@ jobs:
               inlist() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
               fpin() { local L; L="$(git rev-list --first-parent "$2")" || { echo "git rev-list --first-parent $2 failed" >&2; exit 1; }; inlist "$1" "$L"; }
               isanc() { local r=0; git merge-base --is-ancestor "$1" "$2" || r=$?; [ "$r" -le 1 ] || { echo "git merge-base --is-ancestor $1 $2 failed" >&2; exit 1; }; return "$r"; }
-              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.1[01].*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* or v0.11.* tags in the head could not be listed" >&2; exit 1; }
-              for T in $({ grep -xE 'v0\.1[01]\.[0-9]+' <<<"$SIDE" || true; }); do
+              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.*')" || { echo "git tag --merged $PR_HEAD failed: the v0.N.P tags in the head could not be listed" >&2; exit 1; }
+              for T in $({ grep -xE 'v0\.[0-9]+\.[0-9]+' <<<"$SIDE" || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
                   if isanc "$T^{commit}" "$P^2" && ! isanc "$T^{commit}" "$P^1"; then continue 2; fi
@@ -4033,8 +4042,8 @@ jobs:
                 if [ -n "$C" ]; then
                   PAR="$(git rev-list --parents -n 1 "$C")" || { echo "git rev-list --parents $C failed" >&2; exit 1; }
                   read -r _ _ C2 _ <<<"$PAR"
-                  PUBALL="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*')" || { echo "git for-each-ref --contains $T failed: the published tags holding $T could not be listed" >&2; exit 1; }
-                  PUB="$({ grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' <<<"$PUBALL" || true; } | sed 's/^tag //')"
+                  PUBALL="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.*')" || { echo "git for-each-ref --contains $T failed: the published tags holding $T could not be listed" >&2; exit 1; }
+                  PUB="$({ grep -E '^tag v0\.(1[1-9]|[2-9][0-9]+)\.[0-9]+(-rc\.[0-9]+)?$' <<<"$PUBALL" || true; } | sed 's/^tag //')"
                   for R in $PUB; do
                     RC="$(git rev-parse "$R^{commit}")" || { echo "git rev-parse $R failed" >&2; exit 1; }
                     if inlist "$RC" "$FPC" && fpin "$C" "$RC"; then OK=1; break; fi
@@ -4044,7 +4053,7 @@ jobs:
                 [ -z "$OK" ] || continue
                 echo "$T is in $HEAD_REF but not through a first-parent tag merge: merge it on the train's first parent" >&2; exit 1
               done
-              [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
+              [ "$n" -gt 0 ] || echo "no v0.N.P tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
               ;;
           esac
 

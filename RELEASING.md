@@ -14,12 +14,12 @@
   - `macos` (not required) and `macos-xcode-27` (not required),
   - `helm`, `helm-install-test`, `compose`, `runner-units`, `conformance`, `conformance-k8s`,
   - `conformance-k8s-agent-sandbox` (not required),
-  - `envbuild-integration`, `vm-conformance` (not required), `vm`, `test-pg-shard` (a matrix job: `api-1`, `api-2`, `api-3`, `store`, `race-store`, `race-api`), `test-pg`, `gates` (a matrix job: `govulncheck`, `licenses`, `license-headers`, `gitleaks`),
+  - `envbuild-integration`, `vm-conformance` (not required), `vm`, `test-pg-shard` (a matrix job: `api-1`, `api-2`, `api-3`, `store-1`, `store-2`, `race-store`, `race-api`), `test-pg`, `gates` (a matrix job: `govulncheck`, `licenses`, `license-headers`, `gitleaks`),
   - `staticcheck` (a matrix job: `staticcheck-tagless`, `staticcheck-docker`, `staticcheck-k8s`), `gates-staticcheck` (the required `gates (staticcheck)`), `dco`, `ci-ran`, `train-suites`, `mixed-version`, `train-gate`, `main-red`, `notify-flaky`, `go-modules`, `go-gate-tools`, `go-cache-prune`,
   - the six `stop-early-<gate>` jobs (`stop-early-go-lint`, `stop-early-compose`, `stop-early-gates`, `stop-early-notices`, `stop-early-diagrams`, `stop-early-dco`), which cancel a red pull request run,
   - the ten image scans (`trivy-wardynd`, `trivy-wardynd-fips`, `trivy-wardyn-proxy`, `trivy-wardyn-runnerd`, `trivy-agent-base`, `trivy-agent-codex-cli`, `trivy-agent-aws-sso`, `trivy-agent-vscode`, `trivy-agent-novnc`, `trivy-agent-novnc-signin`, each reporting as `trivy (<image>)`),
   - and **`notices`** — the copyleft / unreviewed-dependency gate.
-  - A job marked not required is not a branch-protection context on main, and some unmarked jobs are not one either: the context list under "Repo settings (GitHub-side)" is the whole set. A release still needs the whole run green.
+  - A job marked not required is not a branch-protection context on main, and some unmarked jobs are not one either: the context list under "Repo settings (GitHub-side)" is the whole set. A release needs the whole run green.
   - `sbom-stub` used to be named here and is **gone**: it was deleted along with `make sbom` (CHANGELOG, *Removed*),
     - so a maintainer following this list literally was waiting on a phantom job while skipping the one that catches a GPL regression.
   - Two more publish workflows are not part of this job list at all (see ["Container images"](#container-images) below):
@@ -225,9 +225,9 @@ crash or a usage limit resumes with the same command:
    - the annotated tag `vX.Y.Z` and its push (by full ref; a local `vX.Y.Z` that points anywhere but the commit just verified is refused by name),
    - `gh run watch` on `release.yml`'s run for the tag, `gh release edit vX.Y.Z --draft=false` (with the pre-release and latest flags `PRERELEASE` picks) on the draft that `release-assets` made, and [`scripts/verify-release.sh`](scripts/verify-release.sh), which must end `fails=0`.
    - The forward-port commands are printed, never run. The last, before the push, is [`scripts/forward-port-check.sh`](scripts/forward-port-check.sh); it fails when the port deletes a line only `main` has.
-   - The `dco` job runs it on every `chore/forward-port-*` pull request, and on a `train/*` one for each `v0.10.*` or `v0.11.*` tag merge on its first parent, into `main` or `release/**`. The train check also runs the two checks below.
+   - The `dco` job runs it on every `chore/forward-port-*` pull request, and on a `train/*` one for each `v0.N.P` tag merge on its first parent, into `main` or `release/**`. The train check also runs the two checks below.
    - [`scripts/forward-port-arrive.sh`](scripts/forward-port-arrive.sh) runs the arrival rule and the file-state comparison on each tag merge. Its exceptions are the rows of `scripts/forward-port-check.d/<V>.arrive`: path, line or `<file>`, destination, BASE sha, tag sha, reason.
-   - The version tests list the tag merges with the base's copy of the helper. Until a base carries its `v0.11.*` listing, a lone `v0.11.*` tag merge skips them there: land the helper on each target base first.
+   - The version tests list the tag merges with the base's copy of the helper. An older base copy lists only `v0.10.*` and `v0.11.*`, so a newer tag merge skips them there: land the helper on each target base first.
    - The release commit is the one with subject `release: X.Y.Z`. The `go` job runs the version tests at each tag merge. A pull request that deletes or renames the helper or the directory is refused.
    - A removal the port makes on purpose is listed in `scripts/forward-port-check.d/X.Y.Z.allow`, committed with the port: one `path<TAB>exact removed line<TAB>reason` per line, budget sums included. An entry the port does not need, or with no real reason, fails; so does a port that edits the script or another version's file.
    - After a final release, rehearse the runner compatibility walk against it once: `WARDYN_TEST_DOCKER=1

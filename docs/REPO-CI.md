@@ -53,7 +53,7 @@ The agent script defaults to `/tmp/wardyn`; deployment behavior is unchanged.
 | `macos` (not required) | – | pending | pending | 30 |
 | `macos-xcode-27` (not required) | – | pending | pending | 10 |
 | `ui-e2e` (1/2, 2/2 matrix) | 1 | 7.0 | 7.0 | 25 |
-| `test-pg-shard` (api-1, api-2, api-3, store, race-store, race-api) | – | pending | pending | 60 |
+| `test-pg-shard` (api-1, api-2, api-3, store-1, store-2, race-store, race-api) | – | pending | pending | 60 |
 | `test-pg` (aggregator) | – | pending | pending | 10 |
 | `ui` | 60 | 4.5 | 4.8 | 20 |
 | `conformance` | 60 | 4.2 | 4.7 | 45 |
@@ -116,12 +116,12 @@ gh run list -R cjohnstoniv/wardyn --workflow ci.yml --status completed --limit 6
 ### Nightly scope and release runs
 
 - The 07:00 nightly and a plain dispatch run every lane. A release candidate dispatches it with `-f scope=candidate`, which [`scripts/release-patch.sh`](../scripts/release-patch.sh) does right after pushing the branch and before opening the PR.
-- These skip through a job-level `if: inputs.scope != 'candidate'`: `e2e-live`, `ci-mode-dogfood-model-fake`, `test-e2e-concurrent`, `migration-merge-check`, `published-image-scan`, `k6-rerun-rate`, `cp-outage-compose`, `cp-outage-weekly`, `kind-outage-recover-walk` and `outage-recover-docker-weekly`.
+- These skip through a job-level `if: inputs.scope != 'candidate'`: `e2e-live`, `ci-mode-dogfood-model-fake`, `test-e2e-concurrent`, `migration-merge-check`, `published-image-scan`, `k6-rerun-rate`, `cp-outage-compose`, `cp-outage-weekly`, `kind-outage-recover-walk`, `outage-recover-docker-weekly` and `kind-readonly-root-operator-images`. A red `e2e-live`, outage walk or `kind-readonly-root-operator-images` on `main` opens its own issue (`notify-unwatched-lanes`) and holds no release.
 - `ai-gateway-kind`, `kind-survival-walk`, `k6-kind-conformance`, `k6-workload-e2e`, `kind-acceptance-walks`, `hybrid-walk`, `kind-upgrade-walk`, `ssh-editors-live`, `kind-node-restart`, `kind-agent-sandbox-keep-walk`, `released-agent-base-run`, `cp-outage-kind`, `kind-tetragon-enforce-qual` and `kind-server-outage-walk` run under `scope=candidate`, are in `release.yml`'s `watched=`, and gate a release. [`scripts/green-by-tree.sh`](../scripts/green-by-tree.sh) requires every leg of a matrix job to be green.
 - [`scripts/test-repo-guards.sh`](../scripts/test-repo-guards.sh) guard 18 keeps the skip set in step with `notify-new-lanes`. A skipped job reports `skipped`, so that job stays quiet.
 - A dispatched nightly has one concurrency group per ref and scope, so a second dispatch cancels the first. A scheduled run has its own group and is never cancelled. A call from another workflow gets a group of its own.
 - On a same-repo `train/*` or `prep/*` pull request, `train-suites` dispatches the nightly (`scope=candidate`; `publish=true` only when the head commit has the line Candidate: v<version> matching its own version, otherwise false) on the head and waits. It names its dispatch in the run title (`[ci-<run>-<attempt>]`) and waits on that run only; `train-gate` needs that run green. A call of the nightly would fail on a fork's read-only token, so `train-suites` dispatches it; the one job that does call a workflow is `mixed-version`, below.
-- [`lane-check.yml`](../.github/workflows/lane-check.yml) runs go (lint), both go (unit) parts, both Postgres shards and `make test-scripts` on a dispatched `lane/*` branch. Its steps are copies of `ci.yml`'s (guard 35). It needs its file on `main` and on the branch.
+- [`lane-check.yml`](../.github/workflows/lane-check.yml) runs go (lint), both go (unit) parts, the store and race Postgres shards and `make test-scripts` on a dispatched `lane/*` branch. Its steps are copies of `ci.yml`'s (guard 35). It needs its file on `main` and on the branch.
 - On the same heads, `mixed-version` calls [`mixed-version.yml`](../.github/workflows/mixed-version.yml): the published 0.10.1 wardynd runs as an old replica beside this tree's in one kind cluster, and the issuer-portal activation barrier is checked. `train-gate` needs it. A call runs from the head, before its file is on `main`.
 - The nightly restores the `go-<suite>-` caches `ci.yml` saves and saves none. Only `publish` on (the default) stages and attests images.
 - [`overlay-proofs.yml`](../.github/workflows/overlay-proofs.yml) runs [`scripts/overlay-proof.sh`](../scripts/overlay-proof.sh) revert proofs; each must exit 1 with its named FAIL. Never dispatch it while a train attempt 1 is queued.

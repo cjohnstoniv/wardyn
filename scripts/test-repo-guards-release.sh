@@ -81,17 +81,20 @@ if [ "$gm_fail" = 0 ]; then ok "image builds retry the Go module fetch, nightly 
 # k6-kind-conformance and kind-acceptance-walks (matrix jobs) and the three single walks that
 # were exempt only until they had gone green are on release.yml's watched=, and none is back in
 # NOTIFY_EXEMPT. A job with a matrix and no `name:` still reports "<id> (<leg>)", so the id prefixes the leg.
+# Every watched job, and every exempt one that has a date to become watched, must report under a name green-by-tree.sh matches.
 walk_fail=0
 walk_watched="$(yq -r '.jobs["preflight-green"].steps[].run // ""' "$REL" | sed -n 's/^ *watched="\(.*\)"$/\1/p' | head -1)"
 for job in kind-survival-walk k6-kind-conformance kind-acceptance-walks hybrid-walk kind-upgrade-walk; do
     case " $walk_watched " in *" $job "*) ;; *) bad "$REL: preflight-green's watched= lacks '$job' (#3439)"; walk_fail=1 ;; esac
     case " $NOTIFY_EXEMPT " in *" $job "*) bad "scripts/test-repo-guards.sh: NOTIFY_EXEMPT names '$job', which green-by-tree.sh can watch since #3439"; walk_fail=1 ;; esac
+done
+for job in $walk_watched $(sed 's/=[^ ]*//g' <<<"$NOTIFY_EXEMPT_UNTIL"); do
     case "$(yq -r ".jobs[\"$job\"].name // \"$job\"" "$NIGHTLY")" in
         "$job"|"$job ("*) ;;
         *) bad "$NIGHTLY: job '$job' has a name that is neither '$job' nor '$job (<leg>)' — green-by-tree.sh cannot match its checks"; walk_fail=1 ;;
     esac
 done
-if [ "$walk_fail" = 0 ]; then ok "the five kind walks are watched by release.yml and none is exempt"; fi
+if [ "$walk_fail" = 0 ]; then ok "the five kind walks are watched by release.yml and none is exempt; every watched or dated job reports under its own id"; fi
 
 # ── 29. release.yml writes only on a release tag ref ─────────────────────────
 # A step that leaves the runner (registry push or copy, signature, attestation, Release upload,
@@ -99,7 +102,9 @@ if [ "$walk_fail" = 0 ]; then ok "the five kind walks are watched by release.yml
 # branch, can publish nothing even with dry_run=false. A step counts as guarded only when
 #   (i)   its own `if`, or its job's `if`, holds startsWith(github.ref, 'refs/tags/v') un-negated,
 #         with no `||` anywhere in that expression; or
-#   (ii)  its `with.push` holds the same, again with no `||`; or
+#   (ii)  its `with.push` holds the same, again with no `||`, or its `with.outputs` is exactly
+#         `inputs.dry_run != true && startsWith(...) && format('...', matrix.name) || ''`; a step that sets both
+#         keys is refused; or
 #   (iii) its OWN env sets DRY_RUN to `inputs.dry_run == true || !startsWith(...)` or PUBLISH to
 #         `inputs.dry_run != true && startsWith(...)`, exactly, and its run text reads that variable.
 # A job-level env never stands in for a step: a write step added to a job must carry its own guard.
@@ -108,6 +113,7 @@ if [ "$walk_fail" = 0 ]; then ok "the five kind walks are watched by release.yml
 release_write_steps() { # <workflow> -> "<guarded>\t<job>\t<step>" for each step that runs a write command
     WRITE_RE='docker( buildx)?( [a-z-]+)* push|--push|imagetools +create|(^|[^A-Za-z0-9_-])cosign +(sign|sign-blob|attest|attach|copy)([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_-])crane +(copy|cp|tag|push|mutate)([^A-Za-z0-9_-]|$)|skopeo +copy|(^|[^A-Za-z0-9_-])regctl([^A-Za-z0-9_-]|$)|gh +release +(create|edit|upload|delete)|gh +api .*(-X|--method)[ =]*(POST|PUT|PATCH|DELETE)|notarytool|git +push|oras +push|helm +push|build-runner-pkg\.sh|float-latest\.sh' \
     TAG_POS="(^|[^!])startsWith\\(github\\.ref, 'refs/tags/v'\\)" \
+    OUT_TAG="^[$][{][{] inputs\\.dry_run != true && startsWith\\(github\\.ref, 'refs/tags/v'\\) && format\\('[^']*', matrix\\.name\\) [|][|] '' [}][}]\$" \
     ENV_DRY="\${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}" \
     ENV_PUBLISH="\${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}" \
     yq -r '
@@ -119,9 +125,11 @@ release_write_steps() { # <workflow> -> "<guarded>\t<job>\t<step>" for each step
       | ((.uses // "") | test("^(docker/build-push-action|actions/attest-build-provenance)@")) as $u
       | (.if // "" | tostring) as $sif
       | (.with.push // "" | tostring) as $push
+      | (.with.outputs // "" | tostring) as $outs
       | ((($sif | test(strenv(TAG_POS))) and (($sif | test("[|][|]")) | not))
          or (($jif | test(strenv(TAG_POS))) and (($jif | test("[|][|]")) | not))
-         or (($push | test(strenv(TAG_POS))) and (($push | test("[|][|]")) | not))
+         or (($push | test(strenv(TAG_POS))) and (($push | test("[|][|]")) | not) and $outs == "")
+         or (($outs | test(strenv(OUT_TAG))) and $push == "")
          or ((.env.DRY_RUN // "" | tostring) == strenv(ENV_DRY) and ($code | test("[$][{]?DRY_RUN([^A-Za-z0-9_]|$)")))
          or ((.env.PUBLISH // "" | tostring) == strenv(ENV_PUBLISH) and ($code | test("[$][{]?PUBLISH([^A-Za-z0-9_]|$)")))) as $g
       | [($w or $u), $g, $j, (.name // .uses // "unnamed step")] | @tsv' "$1" \
@@ -141,6 +149,10 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+      - name: build and push by digest on a tag
+        uses: docker/build-push-action@v7
+        with:
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=x/{0},push=true', matrix.name) || '' }}
       - name: guarded through its own env
         env:
           DRY_RUN: ${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}
@@ -182,6 +194,21 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           push: ${{ inputs.dry_run != true }}
+  bad-outputs:
+    steps:
+      - name: push by digest anywhere
+        uses: docker/build-push-action@v7
+        with:
+          outputs: type=image,name=x/y,push-by-digest=true,push=true
+      - name: push by digest off a tag
+        uses: docker/build-push-action@v7
+        with:
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=x/{0}', matrix.name) || 'type=image,name=x/y,push=true' }}
+      - name: outputs beside a guarded push
+        uses: docker/build-push-action@v7
+        with:
+          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          outputs: type=image,name=x/y,push=true
   bad-script:
     steps:
       - name: notarize
@@ -215,7 +242,7 @@ jobs:
         run: cosign attach sbom --sbom s.json "$REF"
 PLANT
 planted_hits="$(unguarded_release_writes "$planted/w.yml" | sort | tr '\n' '|')"
-planted_want="bad-env-unread / env set but never read|bad-job-env / sign with only a job-level env|bad-negated / sign off a tag|bad-or / sign on a tag or a real run|bad-other-writers / attach|bad-other-writers / crane|bad-other-writers / gh api post|bad-other-writers / imagetools|bad-other-writers / regctl|bad-other-writers / skopeo|bad-push / docker/build-push-action@v7|bad-script / notarize|bad-sign / sign anywhere|"
+planted_want="bad-env-unread / env set but never read|bad-job-env / sign with only a job-level env|bad-negated / sign off a tag|bad-or / sign on a tag or a real run|bad-other-writers / attach|bad-other-writers / crane|bad-other-writers / gh api post|bad-other-writers / imagetools|bad-other-writers / regctl|bad-other-writers / skopeo|bad-outputs / outputs beside a guarded push|bad-outputs / push by digest anywhere|bad-outputs / push by digest off a tag|bad-push / docker/build-push-action@v7|bad-script / notarize|bad-sign / sign anywhere|"
 if [ "$planted_hits" != "$planted_want" ]; then
     bad "guard 29 self-test: the detector found '$planted_hits', wanted '$planted_want' (guarded steps, reads and comments must pass; every planted write must be named)"; tag_fail=1
 fi
@@ -226,7 +253,7 @@ if [ "$rel_writes" -lt 20 ]; then
     bad "$REL: guard 29 found only $rel_writes write steps (expected 20 or more) — the detector no longer reads the workflow"; tag_fail=1
 fi
 if [ -n "$rel_loose" ]; then
-    bad "$REL: write steps with no un-negated startsWith(github.ref, 'refs/tags/v') on the step's or job's if (no ||), its with.push, or its own DRY_RUN/PUBLISH env that its script reads: $rel_loose — add it, ANDed with the dry_run condition"; tag_fail=1
+    bad "$REL: write steps with no un-negated startsWith(github.ref, 'refs/tags/v') on the step's or job's if (no ||), its with.push or with.outputs, or its own DRY_RUN/PUBLISH env that its script reads: $rel_loose — add it, ANDed with the dry_run condition"; tag_fail=1
 fi
 if [ "$tag_fail" = 0 ]; then ok "all $rel_writes release.yml write steps are tied to a release tag ref (self-test catches $(printf %s "$planted_want" | tr -cd "|" | wc -c) planted violations)"; fi
 
@@ -507,4 +534,39 @@ if [ -n "$tv_bad" ]; then
     bad "$REL: preflight-green's 'Check the tag against the tree's version' step is missing or wrong ($tv_bad ): a tag that does not name internal/version's Version must stop the run before any image, chart or asset is written"
 else
     ok "preflight-green refuses a release tag that is not the tree's version or a chart's version (match passes; tag, version.go and chart mismatches fail)"
+fi
+
+# ── 41. a red unwatched lane opens one issue, whatever the other lanes do ────
+# notify-unwatched-lanes' step runs here with a stub gh. An issue counts as open only on its exact title, one lane's
+# failed create does not stop the next lane, and the job runs one at a time, so two nightlies cannot both open one.
+nu_job='.jobs["notify-unwatched-lanes"]'
+nu_dir="$(mktemp -d)"
+cat >"$nu_dir/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "issue list")
+    [ -z "${LIST_FAIL:-}" ] || exit 1
+    echo '[{"number":7,"title":"nightly: b is failing"},{"number":8,"title":"docs: say why nightly: c is failing again"}]' ;;
+  "issue create") echo "$4" >>"$CREATED"; [ "$4" != "nightly: a is failing" ] || exit 1 ;;
+esac
+STUB
+chmod +x "$nu_dir/gh"
+yq -r "$nu_job.steps[0].run" "$NIGHTLY" >"$nu_dir/step.sh"
+nu_try() { # [VAR=value]: runs the step for red lanes a, b, c and a green d
+    : >"$nu_dir/created"
+    env PATH="$nu_dir:$PATH" CREATED="$nu_dir/created" RUN_URL=x "$@" \
+        NEEDS_JSON='{"a":{"result":"failure"},"b":{"result":"failure"},"c":{"result":"failure"},"d":{"result":"success"}}' \
+        bash -e "$nu_dir/step.sh" >"$nu_dir/out" 2>&1
+}
+nu_bad=""
+! nu_try && grep -q '::error::.* a$' "$nu_dir/out" || nu_bad="$nu_bad failed-create-not-reported"
+[ "$(cat "$nu_dir/created")" = "nightly: a is failing
+nightly: c is failing" ] || nu_bad="$nu_bad wrong-issues"
+! nu_try LIST_FAIL=1 && [ ! -s "$nu_dir/created" ] || nu_bad="$nu_bad opened-without-the-list"
+[ "$(yq -o=json -I0 "$nu_job.concurrency" "$NIGHTLY")" = '{"group":"nightly-notify-unwatched-lanes","cancel-in-progress":false}' ] || nu_bad="$nu_bad not-serialized"
+rm -rf "$nu_dir"
+if [ -n "$nu_bad" ]; then
+    bad "$NIGHTLY: notify-unwatched-lanes is wrong ($nu_bad )"
+else
+    ok "notify-unwatched-lanes opens one issue per red lane: exact title, one run at a time, every lane tried"
 fi

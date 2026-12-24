@@ -209,6 +209,27 @@ grep -q 'test/apie2e' <<<"$("${sel}" --packages api)" || fail "api set lost test
 for p in internal/store internal/db internal/secretstore internal/broker internal/recording cmd/wardynd internal/notify internal/livebus; do
   grep -qF "./${p}/..." <<<"$("${sel}" --packages store)" || fail "store set lost ${p}"
 done
+# Every slice of a shard's list has one row in the workflow's matrix, with its own shard, suite and report name: a
+# missing i/n would drop its tests from CI, and a shared name would overwrite another slice's report. The rows are read
+# as YAML, so a commented-out one does not count.
+slices_missing() { # <workflow> <api|store>
+  local rows n
+  rows="$(S="make test-report-pg-$2 " yq -r '.jobs[].strategy.matrix.include[]? | select((.run // "") | contains(strenv(S))) | .shard + " " + .suite + " " + .run' "$1" | sort)"
+  n="$(sed -n 's|.* PG_PART=[0-9]*/\([0-9]*\) .*|\1|p' <<<"${rows}" | sort -u)"
+  [[ "${n}" =~ ^[0-9]+$ ]] && [ "${rows}" = "$(for i in $(seq "${n}"); do echo "$2-${i} pg-$2-${i} make test-report-pg-$2 PG_PART=${i}/${n} PG_REPORT=pg-$2-${i}"; done | sort)" ] \
+    || echo "$2 slices in $1: ${rows:-none}"
+}
+wf="${REPO_ROOT}/.github/workflows"
+miss="$(slices_missing "${wf}/ci.yml" api; slices_missing "${wf}/ci.yml" store; slices_missing "${wf}/lane-check.yml" store)"
+[ -z "${miss}" ] || fail "${miss}"
+# Planted: the store-2 row commented out, its run line gone, and its names and part copied from store-1.
+for plant in '/^ *- shard: store-2$/,/^ *superuser:/s/^/#/' '/PG_PART=2\/2/d' 's/shard: store-2/shard: store-1/' 's/suite: pg-store-2/suite: pg-store-1/' \
+  's/PG_REPORT=pg-store-2/PG_REPORT=pg-store-1/' 's/PG_PART=2\/2/PG_PART=1\/2/'; do
+  sed "${plant}" "${wf}/ci.yml" > "${tmp}/ci-short.yml"
+  ! cmp -s "${wf}/ci.yml" "${tmp}/ci-short.yml" || fail "the planted matrix change did nothing: ${plant}"
+  [ -n "$(slices_missing "${tmp}/ci-short.yml" store)" ] || fail "a store matrix changed by '${plant}' was not caught"
+done
+ok "every PG slice has one matrix row of its own in ci.yml and lane-check.yml"
 "${sel}" --packages nope >/dev/null 2>&1 && fail "--packages accepted an unknown set"
 ok "selector: --packages names the api and store shard lists, refuses others"
 
@@ -227,7 +248,7 @@ SH
 chmod +x "${stub}/go"
 floor_run() { # <suite> <events file> [VAR=val ...]: runs test-report.sh on the replayed events, prints its log
   local suite="$1" events="$2"; shift 2
-  (cd "${tmp}/q" && env -u WARDYN_TEST_DOCKER -u WARDYN_TEST_K8S -u WARDYN_TEST_K8S_AGENT_SANDBOX -u WARDYN_TEST_PG \
+  (cd "${tmp}/q" && env -u WARDYN_TEST_DOCKER -u WARDYN_TEST_K8S -u WARDYN_TEST_K8S_AGENT_SANDBOX -u WARDYN_TEST_K8S_KIND -u WARDYN_TEST_PG \
     -u WARDYN_TEST_REPORT_SKIP_FLOOR -u GITHUB_ACTIONS \
     PATH="${stub}:${PATH}" STUB_EVENTS="${events}" WARDYN_GO_QUARANTINE="${tmp}/none.txt" \
     WARDYN_TEST_REPORT_NAME="${report}" WARDYN_TEST_REPORT_COVER=0 "$@" "${REPO_ROOT}/scripts/test-report.sh" "${suite}" ./... 2>&1)
@@ -318,6 +339,13 @@ ok "floor AGENT_SANDBOX: each of its ${#sandbox_names[@]} names must pass (skipp
 floor_events "${tmp}/floor.json" conformance-k8s - "${k8s_names[@]}" "${eph_names[@]}" "${gated_names[@]}"
 log="$(floor_run conformance-k8s "${tmp}/floor.json" WARDYN_TEST_K8S=1)" || fail "AGENT_SANDBOX unset: the pair must not be required, got: ${log}"
 ok "floor AGENT_SANDBOX: the pair is not required while WARDYN_TEST_K8S_AGENT_SANDBOX is unset"
+# The proxy container restart needs a kind node: the run above passed without it, a run that declares kind must pass it,
+# and ci.yml's conformance-k8s job declares it and names its cluster.
+floor_case "KIND" conformance-k8s TestConformanceK8s/LiveProxyNarrow/ProxyContainerRestart "WARDYN_TEST_K8S=1 WARDYN_TEST_K8S_KIND=1" \
+  "${k8s_names[@]}" "${eph_names[@]}" "${gated_names[@]}" TestConformanceK8s/LiveProxyNarrow/ProxyContainerRestart
+kind_env="$(yq -r '.jobs["conformance-k8s"].steps[] | select(.run == "make test-conformance-k8s") | .env.WARDYN_TEST_K8S_KIND + " " + .env.WARDYN_TEST_K8S_KIND_CLUSTER' "${wf}/ci.yml")"
+[ "${kind_env}" = "1 wardyn-conformance-k8s" ] || fail "ci.yml's conformance-k8s job must declare WARDYN_TEST_K8S_KIND=1 and name its kind cluster, got: ${kind_env}"
+ok "floor KIND: the proxy container restart is required in the kind job, and only where kind is declared"
 floor_each "envbuild" envbuild WARDYN_TEST_DOCKER=1 "${build_names[@]}"
 # The docker suite's list: the AWS three and the egress-path and corporate-CA three where Docker is declared, the
 # gateway recipes only on the hosted runner, and the revive case always.

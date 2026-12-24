@@ -329,6 +329,9 @@ func liveProxyNarrow(t *testing.T, r runner.Runner, cs kubernetes.Interface, ns,
 	t.Run("ProxyContainerRestart", func(t *testing.T) {
 		cluster := os.Getenv("WARDYN_TEST_K8S_KIND_CLUSTER")
 		if cluster == "" {
+			if os.Getenv("WARDYN_TEST_K8S_KIND") == "1" {
+				t.Fatal("WARDYN_TEST_K8S_KIND=1 needs WARDYN_TEST_K8S_KIND_CLUSTER, the kind cluster name")
+			}
 			t.Skip("set WARDYN_TEST_K8S_KIND_CLUSTER to the kind cluster name to restart the proxy container")
 		}
 		restartProxyContainer(t, cs, ns, s.pod.Name)
