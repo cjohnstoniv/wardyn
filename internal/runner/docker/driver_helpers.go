@@ -79,13 +79,16 @@ func proxyEnv(runID uuid.UUID, pc runner.ProxyConfig, port int) ([]string, []byt
 	return proxyEnvFromJSON(runID, pc.ControlPlaneURL), cfgJSON, nil
 }
 
+// controlPlaneURLEnv names the run's control-plane URL in its proxy's environment; RelayedURLs reads it back.
+const controlPlaneURLEnv = "WARDYN_CONTROL_PLANE_URL"
+
 // proxyEnvFromJSON is proxyEnv's environment for a config already rendered
 // (ReplaceProxy).
 func proxyEnvFromJSON(runID uuid.UUID, controlPlaneURL string) []string {
 	env := []string{
 		proxyConfigStdinEnv + "=1",
 		"WARDYN_RUN_ID=" + runID.String(),
-		"WARDYN_CONTROL_PLANE_URL=" + controlPlaneURL,
+		controlPlaneURLEnv + "=" + controlPlaneURL,
 	}
 	// Operator knobs the sidecar reads from its own environment, forwarded
 	// from wardynd's when set. Shared list (runner.ProxySidecarEnvKnobs) with

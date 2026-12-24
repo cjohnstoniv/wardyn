@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -114,7 +115,7 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 	extras.runInputsImage = sub.ProxyImage
 	watchImage, setImage := proxyImageSetter(ctx, sub.ProxyImage, sub.SetProxyImage)
 	extras.netPolWatch = watchImage
-	watch := newRelayWatch(relayReprobe(relay), opts.offline.secretsOrNil())
+	watch := newRelayWatch(relayReprobe(relay, sub.RelayedURLs), opts.offline.secretsOrNil())
 	watch.onChange = opts.offline.relayChanged
 	extras.report = connectReport{log: opts.offline, relay: watch}
 	extras.linuxVM = enableLinuxVM(ctx, sub, stateDir, os.Getenv)
@@ -300,8 +301,10 @@ func chooseRelay(ctx context.Context, d *docker.Driver, image string, eng docker
 // relayReprobe is a serving runner's relay check (relayWatch): the engine answers and still admits the
 // bind in use (admittedEngine: the rule doctor's relay stage and serve's start apply), and every listener
 // the relay holds answers there. It starts no container: doctor's relay stage and serve's start run a
-// throwaway probe container, too costly to repeat every relayReprobeInterval.
-func relayReprobe(relay *localRelay) func(context.Context) error {
+// throwaway probe container, too costly to repeat every relayReprobeInterval. First it listens again for the
+// proxies running (relayed), which a runner that restarted holds no listener for: the check on the first connect
+// does it before the runner is READY.
+func relayReprobe(relay *localRelay, relayed func(context.Context) ([]*url.URL, error)) func(context.Context) error {
 	return func(ctx context.Context) error {
 		cli, err := client.New(client.FromEnv)
 		if err != nil {
@@ -309,6 +312,13 @@ func relayReprobe(relay *localRelay) func(context.Context) error {
 		}
 		defer cli.Close()
 		if _, err := admittedEngine(ctx, cli, "docker engine not reachable", relay.inUse()); err != nil {
+			return err
+		}
+		urls, err := relayed(ctx)
+		if err != nil {
+			return err
+		}
+		if err := relay.reopen(urls); err != nil {
 			return err
 		}
 		return relay.answers(ctx)
