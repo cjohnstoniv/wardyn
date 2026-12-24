@@ -41,7 +41,7 @@ var envDocAllow = map[string]bool{
 	"WARDYN_TEST_AWS_KMS_KEY": true,
 	"WARDYN_TEST_FIPS_CHILD":  true, "WARDYN_TEST_TOOLS_DIR": true, "WARDYN_ENVBUILD_TEST_FLOAT": true,
 	// internal/db's nested-acquire guard, read by db.Connect only inside a test binary.
-	"WARDYN_TEST_POOL_GUARD":   true,
+	"WARDYN_TEST_POOL_GUARD": true,
 	// Read by nothing since the recorder takes no run token; the CLI still withholds the name from wardyn-runnerd.
 	"WARDYN_RUN_TOKEN":         true,
 	"WARDYN_ENVBUILD_TEST_INT": true, "WARDYN_FAKE_MARKER": true, "WARDYN_NEGCTL": true,
