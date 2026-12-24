@@ -2395,4 +2395,7 @@ jobs:
           for name in $all; do
             grep -qxF "$name" <<<"$have" || { echo "MISSING RELEASE ASSET: $name"; exit 1; }
           done
+          # The upload replaces files of the same name and leaves any other, so a draft from an earlier run can hold one more.
+          extra=$(comm -13 <(sort -u <<<"$all") <(sort -u <<<"$have") | paste -sd' ')
+          [ -z "$extra" ] || { echo "UNEXPECTED RELEASE ASSET: $extra. Look at each file and delete what does not belong yourself (gh release delete-asset $TAG NAME), then rerun this job"; exit 1; }
           echo "$have"

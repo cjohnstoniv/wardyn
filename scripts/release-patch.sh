@@ -17,7 +17,7 @@
 #            NEED_STAGING=1 on the candidate head; exit 0 starts the clock (T0)
 #   publish  green-by-tree again, fast-forward release/X.Y, tag, watch release.yml,
 #            publish the draft of a run whose release-assets job succeeded, once it
-#            holds every required file, scripts/verify-release.sh, the step table
+#            holds exactly the required files, scripts/verify-release.sh, the step table
 #
 # In: V (X.Y.Z or X.Y.Z-rc.N, required); BRANCH (existing branch holding
 # origin/release/X.Y); MERGE (ref to merge, e.g. origin/main); NOTES (CHANGELOG
@@ -26,7 +26,7 @@
 # one `Closes #N` per line in the PR body); PHASE; DRY_RUN=1; PRERELEASE
 # (auto|true|false, default auto: an X.Y.Z-rc.N publishes as a GitHub pre-release,
 # a final X.Y.Z as a full release, and as Latest when it is newer than every other
-# final tag).
+# published final).
 #
 # DRY_RUN=1 rehearses: no release commit (release-commit.sh --dry-run only warns
 # when it would refuse), no PR, no push to release/*, no tag, no Release. The
@@ -521,24 +521,20 @@ EOF
 }
 
 # release_flags: sets flags to gh release edit's pre-release / latest arguments. PRERELEASE=auto reads
-# the version: an X.Y.Z-rc.N is a pre-release, a final is not. A final is also marked Latest only when
-# no other final tag is newer, so a patch to an older line leaves Latest where it is.
+# the version: an X.Y.Z-rc.N is a pre-release, a final is not. It is marked Latest only when
+# verify-release.sh, which checks the label afterwards, says the label belongs to it: no other published final is
+# newer. So a patch to an older line leaves Latest where it is, and a newer tag that never got its Release is not counted.
 release_flags() {
-  local pre="$PRERELEASE" t newest=""
+  local pre="$PRERELEASE" top
   [ "$pre" != auto ] || { [[ "$V" == *-rc.* ]] && pre=true || pre=false; }
   if [ "$pre" = true ]; then flags=(--prerelease); return 0; fi
-  while IFS= read -r t; do
-    [ "$t" = "v$V" ] && continue
-    [[ "${t#v}" != *-* ]] || continue
-    [ -n "$(vkey "${t#v}" 2>/dev/null)" ] || continue
-    if [ -z "$newest" ] || [[ "$(vkey "${t#v}")" > "$(vkey "$newest")" ]]; then newest="${t#v}"; fi
-  done < <(git tag -l 'v*')
-  if [ -z "$newest" ] || [[ "$(vkey "$V")" > "$(vkey "$newest")" ]]; then flags=(--prerelease=false --latest)
+  top="$("$HERE/verify-release.sh" --latest "$V")" || die "cannot tell which release is the latest. Nothing was published; run this command again"
+  if [ "$top" = "v$V" ]; then flags=(--prerelease=false --latest)
   else flags=(--prerelease=false --latest=false); fi
 }
 
 phase_publish() {
-  local sha rtip rc id queued state body vout err prev gout nrun ids n status concl assets red want have missing
+  local sha rtip rc id queued state body vout err prev gout nrun ids n status concl assets red want have missing extra
   sha="$(git rev-parse HEAD)"
   [ "$(remote_tip "$CAND")" = "$sha" ] || die "$CAND is not pushed at ${sha:0:12}: run PHASE=prepare first"
   require_checked "$sha"
@@ -647,7 +643,6 @@ phase_publish() {
   finish "ok (run $id)"
 
   begin "publish the Release"
-  flags=(); release_flags
   state="$(gh release view "v$V" --json isDraft --jq .isDraft)" || state=""
   if [ "$state" = false ]; then finish "skipped (already published)"
   else
@@ -656,6 +651,9 @@ phase_publish() {
       have="$(gh release view "v$V" --json assets --jq '.assets[].name')" || die "cannot read the files of v$V's draft"
       missing="$(comm -23 <(sort -u <<<"$want") <(sort -u <<<"$have") | paste -sd' ')"
       [ -z "$missing" ] || die "v$V's draft lacks $missing. Rerun the release-assets job of release.yml run $id, then run this command again"
+      extra="$(comm -13 <(sort -u <<<"$want") <(sort -u <<<"$have") | paste -sd' ')"
+      [ -z "$extra" ] || die "v$V's draft holds $extra, which v$V does not ship. Nothing was published. Look at each file, delete what does not belong yourself (gh release delete-asset v$V NAME), then run this command again"
+      flags=(); release_flags
     fi
     body=""
     [ "$state" != true ] || body="$(release_body)" || die "no release body"

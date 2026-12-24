@@ -224,7 +224,7 @@ crash or a usage limit resumes with the same command:
    forced: a rejected push means `release/X.Y` moved, so it stops),
    - the annotated tag `vX.Y.Z` and its push (by full ref; a local `vX.Y.Z` that points anywhere but the commit just verified is refused by name),
    - `gh run watch` on `release.yml`'s runs for the tag, newest first. Only a run on that commit whose `release-assets` job succeeded counts; a rehearsal skips that job.
-   - A check that the draft holds every file `scripts/verify-release.sh --assets X.Y.Z` lists.
+   - A check that the draft holds exactly the files `scripts/verify-release.sh --assets X.Y.Z` lists. An extra one stops it by name; deleting it is yours to do.
    - `gh release edit vX.Y.Z --draft=false` (with the pre-release and latest flags `PRERELEASE` picks) on the draft that `release-assets` made, and [`scripts/verify-release.sh`](scripts/verify-release.sh), which must end `fails=0`.
    - The forward-port commands are printed, never run. The last, before the push, is [`scripts/forward-port-check.sh`](scripts/forward-port-check.sh); it fails when the port deletes a line only `main` has.
    - The `dco` job runs it on every `chore/forward-port-*` pull request, and on a `train/*` one for each `v0.N.P` tag merge on its first parent, into `main` or `release/**`. The train check also runs the two checks below.
@@ -435,15 +435,16 @@ crash or a usage limit resumes with the same command:
        `wardyn-<os>-<arch>` CLI binaries (`.exe` on Windows) and a cosign-signed `SHA256SUMS`
        to the Release —
      - creating a draft Release first if you have not cut one yet —
-     - and **fails if any of them did not land**.
+     - and **fails if any of them did not land**, or if the Release holds a file that is not on the list.
    - So the supply-chain assets are no longer yours to remember; the demo videos in step 7 still are.
 
-   If that job is red, the Release is missing assets [`docs/VERIFY.md`](docs/VERIFY.md) tells
+   If that job is red, the Release may be missing assets [`docs/VERIFY.md`](docs/VERIFY.md) tells
    consumers to check. Treat it as a failed release, not a cosmetic warning.
 
 6. **Publish the GitHub Release** for the tag, with that version's CHANGELOG section as the body. `release-assets` already made a draft, so edit it.
    - A final: `gh release edit vX.Y.Z --draft=false --prerelease=false --latest --notes-file <body>`. `make release-patch` runs this; `PRERELEASE=auto|true|false` picks (default `auto`). Keep `auto`: from 0.10.0 on, `verify-release` fails a wrong pick.
-   - An `X.Y.Z-rc.N` gets `--prerelease`; a final with a newer final tag gets `--latest=false`.
+   - An `X.Y.Z-rc.N` gets `--prerelease`; a final older than another published final gets `--latest=false`. A tag with no published Release does not count.
+   - If the Latest label is already wrong, `verify-release` names the final it wants: run `gh release edit vX.Y.Z --latest` for that one, then `verify-release` again.
    - `:latest` on the agent images is not yours to move. The float-latest job in release.yml points all of them at one release: the highest final, across every line, whose whole run succeeded. A patch to an older line leaves it on the newer line's final. `verify-release` fails when it, or the Latest label, names anything else.
 
    A failed or cancelled float-latest job stops release-patch.sh at its run watch; rerun only that job. Run verify-release for an older line only after the newer line's Release is published. Never rerun or dispatch release.yml on a tag before v0.10.4: its images and promote jobs still move `:latest` to that tag.

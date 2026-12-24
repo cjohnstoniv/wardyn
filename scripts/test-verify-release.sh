@@ -467,6 +467,21 @@ done
 rc=0; "${VERIFY}" --assets 0.12 >/dev/null 2>&1 || rc=$?
 [ "${rc}" = 2 ] || fail "--assets with a malformed version exited ${rc}, want 2"
 
+# --latest prints the tag the Latest label must name once that version is published, and only reads the release list.
+latest_of() { # VERSION RELEASES WANT
+  : > "${dir}/log"
+  got="$(PATH="${bin}:${PATH}" LOG="${dir}/log" DIR="${dir}" VER="$1" RELEASES="$2" "${VERIFY}" --latest "$1")" || fail "--latest $1 exited non-zero"
+  [ "${got}" = "$3" ] || fail "--latest $1 printed '${got}', want '$3'"
+  ! grep -qv '^gh release list ' "${dir}/log" || fail "--latest $1 did more than list the releases: $(grep -v '^gh release list ' "${dir}/log" | head -1)"
+}
+latest_of 0.11.3 $'v0.12.0 false true false\nv0.12.0-rc.1 false false true\nv0.11.2 true false false' v0.11.3
+latest_of 0.11.3 $'v0.11.3 false true false\nv0.12.0 true false false' v0.12.0
+latest_of 0.12.0-rc.2 'v0.11.2 true false false' v0.11.2
+latest_of 0.10.1 "${paged}" v0.10.1
+rc=0; got="$(PATH="${bin}:${PATH}" LOG="${dir}/log" DIR="${dir}" VER=0.10.1 RELEASES="${paged}" LIST_FAIL_ABOVE=100 "${VERIFY}" --latest 0.10.1 2>/dev/null)" || rc=$?
+[ "${rc}" = 1 ] && [ -z "${got}" ] || fail "--latest on a failed read exited ${rc} and printed '${got}', want 1 and nothing"
+pass "--latest names the highest of the published finals and the version asked for"
+
 # release.yml's release-assets job holds its own files to that list by name, before it signs them and again on the Release.
 ra_step() { N="$1" yq -r '.jobs["release-assets"].steps[] | select(.name == strenv(N)) | .run' "${RELEASE_YML}"; }
 ra="${dir}/ra"; mkdir -p "${ra}/bin"
@@ -476,6 +491,7 @@ cat > "${ra}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 [ "$1 $2 $3" = "release view v0.12.0" ] || exit 99
 grep -vxF "${DROP:-}" "${RA}/all"
+[ -z "${EXTRA:-}" ] || echo "${EXTRA}"
 STUB
 chmod +x "${ra}/bin/gh"
 assemble() { # DROP [EXTRA]: the collected files without DROP and with EXTRA -> sets rc
@@ -496,6 +512,7 @@ for n in wardyn-0.12.0.tgz wardyn-runnerd-0.12.0.tgz sbom-wardynd.cdx.json; do
   landed "${n}"; [ "${rc}" != 0 ] && grep -qxF "MISSING RELEASE ASSET: ${n}" "${ra}/out" || fail "the release-assets job passes a Release without ${n} (rc ${rc})"
 done
 assemble sbom-wardynd.cdx.json sbom-wardyn-other.cdx.json; [ "${rc}" != 0 ] || fail "the release-assets job takes a misnamed SBOM for the one it lacks"
+EXTRA=old.tgz landed 'none'; [ "${rc}" != 0 ] && grep -qF 'UNEXPECTED RELEASE ASSET: old.tgz.' "${ra}/out" || fail "the release-assets job passes a Release that holds a file this version does not ship (rc ${rc})"
 pass "every required file, the charts and SBOMs included, is checked by name before and after the upload"
 
 # 5. read-only: nothing mutating was ever attempted (the stubs exit 99 on one).
