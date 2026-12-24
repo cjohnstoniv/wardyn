@@ -124,8 +124,6 @@ ok()  { echo "ok: $*"; }
 # first time it actually meets a hosted runner's docker/compose. Add it back to
 # notify-new-lanes' needs: once it has gone green on a real nightly (same
 # posture PR #1245 used for daemon-proxy-secret-kind).
-# kind-acceptance-walks (#3110): kind-components-walk and kind-run-output-walk had no caller
-# until this job. Same promotion rule; its date is below.
 # kind-survival-walk (#700), hybrid-walk (#701), kind-upgrade-walk (#690), k6-kind-conformance
 # and kind-acceptance-walks were exempt here until each had gone green on a real scheduled run
 # (39782025578) and green-by-tree.sh could watch a matrix job's legs (#3439). They are in
@@ -182,9 +180,8 @@ notify_exempt_until_problems() {
     done
 }
 jobs="$(awk '/^jobs:/{j=1;next} j && /^  [a-z0-9-]+:$/{gsub(/[ :]/,"");print}' "$NIGHTLY" | tr '\n' ' ')"
-notify_needs() {  # <notify job>: its one-line needs list, each name between spaces
-    awk -v j="  $1:" '$0==j{n=1;next} n && /^    needs:/{gsub(/needs:|[][,]/," ");print;exit}' "$NIGHTLY"
-}
+# notify_needs <notify job>: its one-line needs list, each name between spaces.
+notify_needs() { awk -v j="  $1:" '$0==j{n=1;next} n && /^    needs:/{gsub(/needs:|[][,]/," ");print;exit}' "$NIGHTLY"; }
 needs="$(notify_needs notify-new-lanes) "
 [ "$needs" != " " ] || bad "$NIGHTLY: notify-new-lanes has no needs: line"
 for job in $jobs; do
@@ -196,10 +193,7 @@ for job in $jobs; do
 done
 # A lane that is only waiting to be watched must not fail silently meanwhile: it has the other notifier.
 for job in e2e-live $(sed 's/=[^ ]*//g' <<<"$NOTIFY_EXEMPT_UNTIL"); do
-    case "$needs$(notify_needs notify-unwatched-lanes) " in
-        *" $job "*) ;;
-        *) bad "$NIGHTLY: job '$job' is in neither notify-new-lanes' nor notify-unwatched-lanes' needs: — it fails silently" ;;
-    esac
+    [[ "$needs$(notify_needs notify-unwatched-lanes) " == *" $job "* ]] || bad "$NIGHTLY: job '$job' is in neither notify-new-lanes' nor notify-unwatched-lanes' needs: — it fails silently"
 done
 # …and the exemption list must not rot into a licence for a job that is gone.
 for job in $NOTIFY_EXEMPT; do
