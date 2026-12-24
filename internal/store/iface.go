@@ -42,6 +42,7 @@ type Store interface {
 	SetRunImageArches(ctx context.Context, id uuid.UUID, arches []string) error
 	SetRunImageAdmission(ctx context.Context, id uuid.UUID, v *types.ImageAdmissionVerdict) error
 	SetRunDiskMiB(ctx context.Context, id uuid.UUID, mib int) error
+	// SetRunAgentExecID records the started agent's exec id; ErrNotFound for a run that has ended.
 	SetRunAgentExecID(ctx context.Context, id uuid.UUID, execID string) error
 	TouchRun(ctx context.Context, id uuid.UUID) error
 	// SetRunFailureHint scoped-writes ONLY failure_hint, the one-line reason a run FAILED. Best-effort

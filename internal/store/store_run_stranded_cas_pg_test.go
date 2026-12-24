@@ -5,6 +5,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -32,6 +33,13 @@ func TestPG_UpdateRunStateIfStranded(t *testing.T) {
 	a := seed()
 	if ok, err := end(a, types.RunRunning, "sbx", "", false); err != nil || !ok {
 		t.Fatalf("end on the snapshot it read = %v, %v; want it to land", ok, err)
+	}
+	// The dispatcher that lost the run records nothing on it: its write says the run is not there to track.
+	if err := pg.SetRunAgentExecID(ctx, a.ID, "exec-late"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an exec id recorded after the end = %v; want ErrNotFound", err)
+	}
+	if got, err := pg.GetRun(ctx, a.ID); err != nil || got.State != types.RunFailed || got.AgentExecID != "" {
+		t.Fatalf("run after the late exec id = %v %q, %v; want FAILED with none", got.State, got.AgentExecID, err)
 	}
 
 	// (b) the dispatcher recorded its exec after the read: it does not land, and the run stays RUNNING.

@@ -512,9 +512,12 @@ func (s PG) SetRunSizing(ctx context.Context, id uuid.UUID, z RunSizing) error {
 
 // SetRunAgentExecID scoped-writes ONLY agent_exec_id, once the driver execs the
 // agent. The crash reconciler reads it to observe agent liveness across a restart.
+// ErrNotFound for a run that has ended: a dispatcher whose run a sweep or a kill
+// ended first must stop the agent it started, not report it running.
 func (s PG) SetRunAgentExecID(ctx context.Context, id uuid.UUID, execID string) error {
 	return s.execRun(ctx, "set run agent exec id",
-		`UPDATE agent_runs SET agent_exec_id=$1, updated_at=now() WHERE id=$2`, execID, id)
+		`UPDATE agent_runs SET agent_exec_id=$1, updated_at=now() WHERE id=$2 AND state = ANY($3)`,
+		execID, id, nonTerminalStateStrings())
 }
 
 // SetRunFailureHint scoped-writes ONLY failure_hint — the one-line operator
