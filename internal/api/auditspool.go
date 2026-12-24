@@ -264,6 +264,11 @@ func (a *AuditSpool) appendLine(ev types.AuditEvent, decision bool) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	unlock, _, err := a.lockFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// If the spool ends in a torn tail — a newline-less fragment left by an
 	// ENOSPC episode or a partial Write that landed bytes then errored — separate
 	// it from this event with a leading newline. Without it, Drain splits on '\n'
@@ -368,16 +373,7 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	fi, err := os.Stat(a.path)
-	if err != nil {
-		return 0, err
-	}
-	size := fi.Size()
-	if a.consumed >= size {
-		// Everything on disk is already in the store; reclaim it and stop.
-		return 0, a.reclaimAll(size)
-	}
-	lines, ends, chunkLen, err := a.readWindow(size)
+	lines, ends, chunkLen, err := a.nextWindow()
 	if err != nil {
 		return 0, err
 	}
@@ -524,7 +520,7 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 		}
 	}
 
-	if err := a.retire(lines, drop, ends, chunkLen, size); err != nil {
+	if err := a.retire(lines, drop, ends, chunkLen); err != nil {
 		return replayed, errors.Join(replayErr, err)
 	}
 	return replayed, replayErr
@@ -533,7 +529,7 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 // retire removes the lines drop marks from the spool: the dropped prefix by
 // moving the cursor past it, the rest by a rewrite. Drain's pass, after its
 // replay; the caller holds a.mu.
-func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen, size int64) error {
+func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen int64) error {
 	// The drop set is a PREFIX in every ordinary pass: the loop stops at the
 	// first line the store would not take, so everything it dropped lies in
 	// front of everything it kept. That is what lets a pass retire its work by
@@ -551,6 +547,19 @@ func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen,
 		}
 	}
 	if dropped == 0 {
+		return nil
+	}
+	unlock, replaced, err := a.lockFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Read again: another process may have appended since the window was read, and what it wrote is kept.
+	size := spoolFileSize(a.path)
+	if replaced || size < a.windowBase+chunkLen {
+		// Another process rewrote or emptied the spool, so the window's offsets name nothing in it. Its lines
+		// stay for the next pass, which replays what is still there: at-least-once.
+		a.consumed = seedSpoolCursor(a.consumedPath(), a.path, size)
 		return nil
 	}
 	if prefix > 0 {
@@ -668,10 +677,13 @@ func (a *AuditSpool) reclaimAll(size int64) error {
 	// truncate, so a crash in between leaves a cursor of 0 over the old file
 	// (replay, at-least-once) rather than a stale offset over an empty one.
 	a.saveSpoolCursor()
-	if size == 0 {
-		return nil
+	if size > 0 {
+		if err := os.Truncate(a.path, 0); err != nil {
+			return err
+		}
 	}
-	return os.Truncate(a.path, 0)
+	a.lines.Store(0) // the lines another process appended were never counted here, only taken off
+	return nil
 }
 
 // compact rewrites the spool as head (the kept lines of the processed window)
