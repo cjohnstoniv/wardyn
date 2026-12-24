@@ -340,7 +340,8 @@ mkdir -p "$(dirname "$AGE_ENV")"
 # if it pre-existed with looser perms — before any secret is written to it.
 (umask 077; touch "$AGE_ENV")
 chmod 600 "$AGE_ENV" 2>/dev/null || true
-if ! grep -qE '^WARDYN_AGE_KEY=AGE-SECRET-KEY-' "$AGE_ENV" 2>/dev/null; then
+_age="$(env_age_key "$AGE_ENV")" || die "${AGE_ENV} sets a WARDYN_AGE_KEY this script cannot read, and a new key beside it would lock every stored secret. Write the line as WARDYN_AGE_KEY=AGE-SECRET-KEY-… (no variable, one line), check that you can read the file, then run make setup again."
+if [ -z "$_age" ]; then
   _age="$(./bin/wardynd -gen-age-key 2>/dev/null | grep -E '^AGE-SECRET-KEY-' | head -1 || true)"
   if [ -n "$_age" ]; then
     printf 'WARDYN_AGE_KEY=%s\n' "$_age" >> "$AGE_ENV"

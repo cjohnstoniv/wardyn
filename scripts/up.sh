@@ -375,8 +375,12 @@ ensure_env_file() {
 # scripts/test-up-policy.sh can drive all three arms with no daemon.
 ensure_age_key_or_die() {
   _ak_env=$1
-  if grep -qE '^WARDYN_AGE_KEY=AGE-SECRET-KEY-' "${_ak_env}" 2>/dev/null; then
-    unset _ak_env
+  _ak_key=$(env_age_key "${_ak_env}") || die "${_ak_env} sets a WARDYN_AGE_KEY this script cannot read. Nothing was changed: every
+  stored secret is sealed under that key, so a new one is never written over it. Write the line as
+  WARDYN_AGE_KEY=AGE-SECRET-KEY-… (no variable, one line), check that you can read the file, then run this again.
+  Only when no stored secret is to be kept: remove the line, and a new key is made."
+  if [ -n "${_ak_key}" ]; then
+    unset _ak_env _ak_key
     return 0
   fi
   log "Minting a persistent secret-store age key"
