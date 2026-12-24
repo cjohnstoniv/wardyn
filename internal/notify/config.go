@@ -276,6 +276,17 @@ func (c *Config) ExpiryWarnings(expiry time.Duration) []string {
 	return out
 }
 
+// PlaintextWarnings names each channel whose url is http, which validate allows for a webhook with no credential.
+func (c *Config) PlaintextWarnings() []string {
+	var out []string
+	for _, ch := range c.Channels {
+		if u, err := url.Parse(ch.URL); err == nil && u.Scheme == "http" {
+			out = append(out, fmt.Sprintf("channel %q: url is http, so its notices go out unencrypted and unsigned, and they can name the requester and the people notified; use an https url", ch.ID))
+		}
+	}
+	return out
+}
+
 // route returns the first route matching the approval, or nil.
 func (c *Config) route(kind types.ApprovalKind, profileID *uuid.UUID) *Route {
 	for i := range c.Routes {

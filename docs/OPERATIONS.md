@@ -2198,7 +2198,7 @@ A pending approval waits in the console until someone opens the Approvals page. 
 - `type` must be one this build implements: `webhook`, `teams`, `slack` or `smtp`. Any other value refuses boot.
 - `redact_requester` (optional, per channel, default false) leaves the run owner's principal and email out of that channel's messages, whatever its type.
 - HTTPS is required when `hmac_secret` or `bearer_token` is set or the URL carries userinfo or a query.
-  - Plain HTTP with none of those is allowed for a `webhook`.
+  - Plain HTTP with none of those is allowed for a `webhook`, with a warning at every start: anyone on the path can read who asked and who was notified, and can forge a notice. Move such a channel to `https://`.
   - A `teams` or `slack` URL is itself the credential (a Teams workflow signature in the query, a Slack hook path), so
     it must always be `https://`; boot refuses anything else and the error never shows the URL.
 - `console_url` is optional and must be `https://` with no userinfo, query or fragment.
