@@ -79,11 +79,11 @@ CI enforces doc↔emit parity in both directions:
 - The keys `owner` and `workload` keep the meanings their own actions give them: the namespace of a `secret.read`, the erased person of a `principal_key.destroyed`, and the workload of a gateway's first mint.
 - Under full audit sealing `run_owner` and `sponsor` are stored as the person's subject, as an actor is.
 
-**Policy stamp.** An audit row of a run written after its policy is resolved carries `data.policy_digest` (SHA-256 of the run's effective policy, as `run.policy.resolve` records it) and `data.policy_generation` (1 for dispatch's policy, 2 after the first revive, and so on), when Wardyn can read the run's recorded policy.
+**Policy stamp.** An audit row of a run written after its policy is resolved carries `data.policy_digest` (SHA-256 of the run's effective policy, as `run.policy.resolve` records it) and `data.policy_generation` (it starts at 1, rises when a revive or an operator changes the policy, and can skip a number), when Wardyn can read the run's recorded policy.
 
 - A row the run's proxy sends is stamped with the policy of the run token it presented. Once a run has had more than one policy, a proxy row no token ties to one carries `policy_digest` `unknown`, as does one under a token used across an in-place edit, which keeps the proxy.
 - Rows the runner spools while it is offline are not stamped: they carry no `policy_digest`. So do rows with no run, rows written before the policy was recorded, and the `audit.spool.quarantine` row an audit spool's drain writes.
-- A row written while Wardyn cannot read the recorded policy is kept without the stamp, and the log warns (at most once every 30 seconds). So a missing stamp does not prove the row came before the policy.
+- A row written while Wardyn cannot read the recorded policy is kept without the stamp, and the log warns (about once every 30 seconds per server process). So a missing stamp does not prove the row came before the policy.
 - The digest is evidence only and enforces nothing. If a policy cannot be written in canonical form (a grant scope with a repeated key, or nesting over 64 levels), the digest is taken over the plain JSON bytes instead.
 - `wardyn audit verify` links a stamped row to a `run.policy.resolve` or `run.policy.generation` row in the same receipt by equal digest. A row whose policy row is host-masked reads `masked`, never `mismatch`.
 

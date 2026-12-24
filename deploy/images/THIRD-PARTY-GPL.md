@@ -1096,7 +1096,8 @@ conveyed.
 
 ## Intermediate tags 0.7.8 through 0.9.3, not individually re-scanned (still pullable)
 
-The images above were published at every tag from 0.7.8 through 0.9.3, and those
+The images above, other than `agent-novnc-signin` (first published at 0.10.0-rc.1),
+were published at every tag from 0.7.8 through 0.9.3, and those
 tags are still pullable. The 0.9.4 scan that covered them is recorded at the
 v0.10.0 tag (see the section above). The tables before it (the 0.8.2 and 0.8.3
 scans, the last full scans before 0.9.4) are
