@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -77,6 +78,39 @@ func TestApproveDecision_RecordRun_WritesContractRow(t *testing.T) {
 	}
 	if !found {
 		t.Error("no workspace.requirement.write audit event recorded")
+	}
+}
+
+// TestLearnVerifyEgress_OnlyASecurityAdminOrTheOwnerSetsTheRow: another person's approval stands for the run and
+// leaves the workspace as it was, with a failure row that says why.
+func TestLearnVerifyEgress_OnlyASecurityAdminOrTheOwnerSetsTheRow(t *testing.T) {
+	const owner = "sub-owner"
+	for name, c := range map[string]struct {
+		by, role string
+		want     int
+	}{
+		"a named decider":       {"sub-decider", oidc.RoleUser, 0},
+		"the workspace's owner": {owner, oidc.RoleUser, 1},
+		"a security admin":      {"sub-secadmin", oidc.RoleSecurityAdmin, 1},
+		"an admin":              {"sub-admin", oidc.RoleAdmin, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			runID, wsID := uuid.New(), uuid.New()
+			fake := &recordStore{
+				run:             types.AgentRun{ID: runID, WorkspaceID: &wsID, Task: "workspace record", State: types.RunRunning},
+				importStateFake: importStateFake{ws: types.Workspace{ID: wsID, OwnedBy: owner}},
+			}
+			New(baseTestConfig(h, fake)).learnVerifyEgress(operatorCtx(c.by, "", c.role), types.ApprovalRequest{ID: uuid.New(), RunID: runID,
+				Kind: types.ApprovalEgressDomain, State: types.ApprovalApproved, RequestedScope: mustJSON(map[string]string{"host": "registry.npmjs.org"})},
+				types.ActorHuman, c.by)
+			if n := len(fake.ws.Requirements); n != c.want {
+				t.Errorf("requirements = %+v, want %d", fake.ws.Requirements, c.want)
+			}
+			if n := len(r3bRequirementWriteFailures(h.audit.snapshot())); n != 1-c.want {
+				t.Errorf("%d failure rows, want %d", n, 1-c.want)
+			}
+		})
 	}
 }
 
