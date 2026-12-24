@@ -509,6 +509,19 @@ func TestLocalWindowRecordingRefused(t *testing.T) {
 	}
 }
 
+// A site that requires the desktop watermark gets no local window, which doesn't draw it.
+func TestLocalWindowWatermarkRefused(t *testing.T) {
+	r := newLocalWindowRig(t)
+	sc := localWindowOnConfig()
+	sc.DesktopWatermark = &types.SiteDesktopWatermark{Required: true}
+	r.site.setSite(sc, nil)
+	w, rf := r.open(r.auth())
+	r.wantRefused(w, rf, http.StatusForbidden, reasonLocalWindowWatermark)
+	if rf.body.Error != localWindowWatermarkMsg {
+		t.Errorf("sentence = %q", rf.body.Error)
+	}
+}
+
 // A background-only run is refused with the door's own reason, as the door contract keeps its desktop
 // closed.
 func TestLocalWindowBackgroundOnlyRefused(t *testing.T) {
@@ -608,6 +621,11 @@ func TestLocalWindowRecheckEnds(t *testing.T) {
 		{"the recording level becomes Screen and actions", func(r *localWindowRig) {
 			r.set(func(run *types.AgentRun) { run.RecordingLevel = types.RecordingScreenActions })
 		}, macWindowRefusedRecheck, reasonLocalWindowRecording},
+		{"the site comes to require the desktop watermark", func(r *localWindowRig) {
+			sc := localWindowOnConfig()
+			sc.DesktopWatermark = &types.SiteDesktopWatermark{Required: true}
+			r.site.setSite(sc, nil)
+		}, macWindowRefusedRecheck, reasonLocalWindowWatermark},
 		{"the runner goes offline", func(r *localWindowRig) { r.offline.Store(true) }, macWindowRunnerOffline, reasonLocalWindowOffline},
 		{"the credential can't be read", func(r *localWindowRig) { r.rev.set(false, errors.New("conn closed by peer")) },
 			macWindowRefusedRecheck, uiDeniedReasonRevocationUnavailable},
