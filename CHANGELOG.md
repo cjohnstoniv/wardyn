@@ -82,7 +82,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - **Exit codes:**
   - `wardyn run kill` exits 5 when its answer is cut off or empty.
   - `wardyn-runnerd drive open` exits 6 when its write back worked but some items did not go to the drive, and 1 when its write back is stopped after Return.
-  - A drive fill ends with 8 when another run wrote to the folder meanwhile, and with 9 for a repository with a top-level `.wardyn-fill`.
+  - A drive fill ends with 8 when it sees that another run wrote to the folder meanwhile, and with 9 for a repository with a top-level `.wardyn-fill`.
   - `make stop-host` fails when the running daemon belongs to another checkout (`scripts/stop-host.sh` itself exits 1). `make reset-all` exits non-zero when a step was left undone, and `make reset` when a volume is still there.
 - **YAML files:** the CLI refuses a number with a leading zero or a base prefix, such as `0600` or `0x1F`. Write it in decimal.
 - **`wardyn setup proxy-relay --target-host`** takes a loopback address only.
@@ -206,7 +206,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - Saving a drive's settings can no longer undo a storage move that another admin made at the same moment. A confirmed move counts the allocations again before it is saved, and is refused when their number changed during the save.
 - A drive can be filled from a repository of a workspace that also has a local folder, and a fill never replaces a file that another run writes meanwhile.
 - `wardyn-runnerd drive open` reports what it did not write back, such as a new file whose name the drive already has, and keeps the folder. It names up to ten files of each kind and counts skipped items. With `--delete` it does the same for files deleted after the write back began (#4813). It compares the files with the bytes it sent before it moves the folder to the Trash, so a later edit is noticed even when size and time match.
-- `wardyn drive set` writes only what differs, so an unchanged file from `drive get` applies again without a write. When a file names a drive twice, the last entry stands.
+- `wardyn drive set` writes only what differs, so an unchanged file from `drive get` applies again without a write. When a file names an existing drive's ID twice, the last entry stands.
 - `wardyn drive member list` shows the unit that shares a team drive, and the delete help says that its files go for everyone there.
 - The console's drive editor allocates a group again when it is put back after a failed save.
 - The drive preview reads its lines as a launch does: the sign-in subject first, the email second or an empty line, then roles and groups. Its notes name every step of the order in which allocations apply (#4822, #4826).
@@ -262,11 +262,11 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 
 **Command line**
 
-- `wardyn run kill` waits two minutes for a slow teardown instead of failing after 30 seconds. When no answer comes, it says that the kill may still be running (#4799).
+- `wardyn run kill` waits two minutes for a slow teardown instead of failing after 30 seconds. On a timeout, or an answer it cannot read, it says that the kill may still be running (#4799).
 - A sign-in renewal that the CLI has sent is finished even when the command that started it ends first.
 - YAML files keep a date as written.
 - An input upload has ten minutes, so the largest input works on a slow line.
-- `wardyn audit` and `wardyn run logs --follow=false` work for a deleted run whose history the server still has.
+- `wardyn audit` and `wardyn run logs --follow=false` show the events of a deleted run that the server still has.
 - `wardyn ssh-key ensure --path` says which commands do not read that key (#4804).
 - Commands that replace a settings or state file write it to disk before the old one goes, so a power loss cannot leave a cut-off file (#4815).
 
@@ -276,7 +276,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - Setup never replaces a secrets key it cannot read. Before, it could mint a new key, and the stored secrets were lost.
 - The desktop launcher skips a quoted value that spans lines when it looks for another setting in `wardyn.env`. A setting it reads itself must still close its quote on the same line. It also warns when a managed `site-config.json` cannot be read.
 - The desktop installer and its scheduled job remove a temporary key file that an interrupted install left.
-- `make reset` and `make reset-all` no longer report a stale process id as a running daemon. They leave another checkout's daemon and its records alone, and stop when a host-mode daemon started or stopped while they waited for your answer (#4792).
+- `make reset` and `make reset-all` no longer report a stale process id as a running daemon. They leave another checkout's daemon and its records alone, and remove nothing when a host-mode daemon started or stopped while the question about the removal waited (#4792).
 - `make reset-all` stops with nothing removed when Docker does not answer its first questions, or when the list it showed you changed while it waited, a replaced test database included. Once removal has begun, a step that fails or that Docker does not confirm is named and the command exits with an error, so part may already be gone. A control-plane network that other containers still use stays, with a warning. Before, a volume it could not look up was shown as absent and still removed. `make reset` also stops when Docker does not answer before it starts, and does not start the stack again while its Postgres, audit or recordings volume is still there.
 
 **Servers and administration**
@@ -307,10 +307,10 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - `:latest` on the three agent images that have it moves only to a final release that completed as a whole, the same one for all three when the promotion succeeds.
 - The nightly scan of published images covers the daemon, FIPS daemon, proxy and runner images too.
 - Seven nightly jobs that do not hold a release now open an issue when they fail on `main`, unless one is already open (#4787, #4696).
-- The store tests on Postgres run in two parts, so a slow machine no longer hits the job limit (#4761).
+- The store tests on Postgres run in two parts, so a slow machine is less likely to hit the job limit (#4761).
 - The Kubernetes conformance job on kind now runs the case in which a narrowed proxy's container restarts (#4821).
 - Nightly jobs now run the Codex sandbox check under gVisor and the Windows-only Go tests on Windows.
-- The forward-port check covers a merged tag of any 0.x line (#4789).
+- The forward-port check covers a merged final tag of any 0.x line (#4789).
 
 ### Documentation
 
