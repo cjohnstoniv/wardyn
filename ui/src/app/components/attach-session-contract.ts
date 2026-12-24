@@ -63,6 +63,9 @@ export const SETTLED_OPEN_MS = 15_000;
 // other close keeps the reconnect path.
 export const TAKEN_OVER_CLOSE_CODE = 1008;
 export const TAKEN_OVER_REASON_PREFIX = "taken over by ";
+/** The 1008 that is no take-over (attach_lease.go): the hold on the terminal lapsed. It reconnects, and the server decides
+ *  whether it comes back driving or watching whoever holds it now. */
+export const LEASE_LOST_REASON = "attach lease lost";
 /** The close reason of a helper whose terminal the run's owner took (the server's support arm). Exactly this and no other. */
 export const OWNER_JOINED_REASON = "The run's owner joined";
 
