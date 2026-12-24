@@ -183,6 +183,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 
 **Runners and local VMs**
 
+- Stopping a run that its runner already ended while it was offline succeeds. Before, the runner answered each repeated stop with an error, so the run kept its sandbox entry, the audit log gained a failed `sandbox.orphan.sweep` row every minute, and a kept run could be refused a new proxy. This needs the runner updated.
 - A Docker runner that restarts reconnects the runs already going on it. Before, each of them could no longer renew its access to the organisation and lost its network about an hour after the restart, unless another run started on that computer first. Every runner upgrade is such a restart. The fault dates from 0.10.0.
 - Kubernetes: a terminal opened after the agent's container has ended is refused with a clear message (#4256).
 - Kubernetes: a recorded run's output reads as complete only when the recorder finished its copy, under `kernel.enforce` too. It needs an updated agent image (#4524).

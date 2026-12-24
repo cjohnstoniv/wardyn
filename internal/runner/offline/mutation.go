@@ -69,7 +69,9 @@ func (m *Manager) MutationFinished(ctx context.Context, method, ref string, runI
 	var err error
 	id, r, known := m.findRef(ref)
 	var late error
-	if known && (r.Quarantine != nil || r.Containment != nil) {
+	// A stop, end, kill or proxy stop that succeeded only took away what the disposition takes away: it is not late.
+	contains := cause == nil && isContainmentMethod(method)
+	if known && !contains && (r.Quarantine != nil || r.Containment != nil) {
 		late = errors.New("mutation completed after run containment disposition")
 		cause = errors.Join(cause, late)
 	}

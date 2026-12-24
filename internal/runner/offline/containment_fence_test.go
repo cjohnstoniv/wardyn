@@ -5,6 +5,7 @@ package offline
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -215,5 +216,53 @@ func TestContainmentSupersessionIsMonotone(t *testing.T) {
 				t.Fatal("weaker action downgraded stronger containment")
 			}
 		})
+	}
+}
+
+// A stop the organisation repeats for a run it already contained is not a late change: it succeeds, so the organisation
+// stops asking, and records no failure that would keep a recovered run from getting a new proxy. A failed one still counts.
+func TestARepeatedStopOfAContainedRunSucceeds(t *testing.T) {
+	call := func(m *Manager, method, ref string, cause error) error {
+		if err := m.BeforeRefCall(t.Context(), method, ref, uuid.Nil); err != nil {
+			t.Fatalf("%s: BeforeRefCall = %v", method, err)
+		}
+		return m.MutationFinished(t.Context(), method, ref, uuid.Nil, uuid.Nil, errors.Join(cause, m.AfterRefCall(t.Context(), method, ref, "", uuid.Nil)))
+	}
+	contained := func(t *testing.T, kind types.RunnerActionKind) (*Manager, uuid.UUID, time.Time) {
+		m, _, _, org := managerFixture(t)
+		id := createLocal(t, m, org)
+		if err := m.MutationFinished(t.Context(), runnerwire.MethodCreateSandbox, "", id, uuid.Nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := m.apply(t.Context(), pendingContainment(m, id, kind)); err != nil || res.Outcome != "success" {
+			t.Fatalf("queued %s = %+v, %v", kind, res, err)
+		}
+		return m, id, org
+	}
+	for _, method := range []string{runnerwire.MethodStop, runnerwire.MethodKill, runnerwire.MethodEnd, runnerwire.MethodStopProxy} {
+		m, id, _ := contained(t, types.RunnerActionKill)
+		if err := call(m, method, id.String(), nil); err != nil || m.state.Runs[id].MutationFailure != nil || m.state.Runs[id].Containment == nil {
+			t.Errorf("%s after a kill = %v, failure %v, containment %v; want success, none, kept", method, err, m.state.Runs[id].MutationFailure, m.state.Runs[id].Containment)
+		}
+		if err := call(m, method, id.String(), errors.New("engine busy")); err == nil || m.state.Runs[id].MutationFailure == nil {
+			t.Errorf("a failed %s after a kill = %v; want it reported and recorded", method, err)
+		}
+	}
+
+	m, id, org := contained(t, types.RunnerActionStopProxy)
+	if err := call(m, runnerwire.MethodStopProxy, id.String(), nil); err != nil {
+		t.Fatalf("a repeated proxy stop = %v", err)
+	}
+	recover := pendingContainment(m, id, types.RunnerActionRecoverContainment)
+	proof := *m.state.Runs[id].Containment
+	recover.Recovery = &proof
+	if res, err := m.apply(t.Context(), recover); err != nil || res.Outcome != "success" {
+		t.Fatalf("recovery = %+v, %v", res, err)
+	}
+	if err := m.Lease(t.Context(), runnerwire.Lease{RunID: id, TokenRenewedAt: org.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.BeforeRefCall(t.Context(), runnerwire.MethodReplaceProxy, id.String(), uuid.Nil); err != nil {
+		t.Fatalf("a recovered run is refused a new proxy: %v", err)
 	}
 }
