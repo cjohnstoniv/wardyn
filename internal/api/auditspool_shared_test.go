@@ -405,3 +405,30 @@ func TestAuditSpoolRetireWaitEndsWithThePass(t *testing.T) {
 		t.Errorf("the pass kept the spool for %s, want its own deadline and no lock wait after it", waited)
 	}
 }
+
+// A spool file deleted while the daemon has it open is made again: the next event is on disk under the spool's name
+// and drains, and the loss of what waited is logged.
+func TestAuditSpoolDeletedFileIsMadeAgain(t *testing.T) {
+	path, daemon, _ := spoolPair(t)
+	if err := daemon.Append(newTestEvent("credential.mint")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureSlog(t)
+	ev := newTestEvent("run.kill")
+	if err := daemon.Append(ev); err != nil {
+		t.Fatalf("append after the file was deleted: %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || strings.Count(string(data), ev.ID.String()) != 1 {
+		t.Errorf("the new file holds %q (err %v), want the event once", data, err)
+	}
+	if !strings.Contains(logs.String(), "the audit spool file was deleted") || daemon.Lines() != 1 {
+		t.Errorf("%d lines waiting, want 1; log: %s", daemon.Lines(), logs.String())
+	}
+	rec := &appendingRecorder{}
+	if _, err := daemon.Drain(t.Context(), rec, 100); err != nil || !slices.Equal(rec.ids, []uuid.UUID{ev.ID}) {
+		t.Errorf("drained %v (err %v), want the one event", rec.ids, err)
+	}
+}

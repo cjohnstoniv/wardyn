@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -71,7 +72,8 @@ var statSpool = os.Stat
 // maintenance command appends to the serving daemon's spool, and a line written while the daemon rewrites the file
 // would be in neither copy. It then makes a.f the file now at the path, since a rewrite replaces the file, and
 // catches up with what other processes did to it; replaced is catchUp's answer. When it cannot tell that a.f is
-// that file, it is an error: a line written to a replaced file is in no spool. A filesystem with no locks leaves the
+// that file, it is an error: a line written to a replaced file is in no spool. A file someone deleted is made again, so
+// the next event has a spool to land in. A filesystem with no locks leaves the
 // spool as safe as one process is.
 //
 // Caller must hold a.mu, and calls unlock when err is nil.
@@ -89,17 +91,34 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 		}
 		open, operr := f.Stat()
 		cur, curerr := statSpool(a.path)
+		deleted := errors.Is(curerr, fs.ErrNotExist)
+		if deleted {
+			curerr = nil
+		}
 		if err := errors.Join(operr, curerr); err != nil {
 			unlock()
 			return nil, false, err
 		}
-		if os.SameFile(open, cur) {
+		if !deleted && os.SameFile(open, cur) {
 			return unlock, a.catchUp(cur.Size()), nil
 		}
-		nf, oerr := os.OpenFile(a.path, os.O_RDWR|os.O_APPEND, 0o600)
+		flags := os.O_RDWR | os.O_APPEND
+		if deleted {
+			flags |= os.O_CREATE
+		}
+		nf, oerr := os.OpenFile(a.path, flags, 0o600)
+		if oerr == nil && deleted {
+			if oerr = a.syncDir(); oerr != nil {
+				_ = nf.Close()
+			}
+		}
 		if oerr != nil {
 			unlock()
 			return nil, false, oerr
+		}
+		if deleted {
+			slog.Error("wardynd: the audit spool file was deleted while wardynd had it open; a new one was made, and the events that waited in the old one are lost",
+				slog.String("path", a.path), slog.Int64("waiting_lines", a.lines.Load()))
 		}
 		_ = f.Close() // and with it the replaced file's lock
 		a.f, a.moved = nf, true
