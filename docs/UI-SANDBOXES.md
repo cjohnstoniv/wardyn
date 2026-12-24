@@ -577,7 +577,7 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
 #### What a preview needs
 
 - The port is from 1024 to 65535, other than 3128, which the run's proxy uses. A declared web app's port is opened as that app, not as a preview.
-- The run is running and not kept, and is not a background task. Its profile does not set `deny_ui_apps` or `deny_interactive`.
+- The run is running and not kept, and is not a background task. Its profile does not set `deny_ui_apps` or `deny_interactive`. Setting either later ends an open preview within a minute.
 - The run's `data_out` rule allows content out. A rule that keeps content in refuses with `403` `preview_data_out`.
 - The relay probes the port and never starts anything. A port with no listener answers `502` `preview_not_listening`, and a paused run answers `409` `preview_run_paused`.
 - A support session's door never opens a preview. A helper who is a console person can still open an Organisation row as themselves.

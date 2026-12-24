@@ -269,6 +269,7 @@ Profiles narrow by omission: a profile that omits secret grants revokes them for
 - A super admin is exempt from both at every door, as at create, unless `WARDYN_GOVERN_ADMIN_RUNS` is on, when only an operator-owned run is; a security admin is bound.
 - A run's lifetime cap is a hard end: see [At the lifetime cap](run-lifetime.md#at-the-lifetime-cap).
 - A limit set later reaches new sessions and later requests, which get a `403`. Within about a minute it also closes what is already open and its door would now refuse: an open UI-app socket under `deny_ui_apps`; a desktop, noVNC or sign-in display, an inbound app's socket and a terminal under `deny_interactive`.
+- Either limit also closes an open [preview](../UI-SANDBOXES.md#preview-urls) and refuses a new one, on a super admin's run too.
 - An open SSH connection made with a registered key is not closed: it runs until it ends. A close writes the refusal row its door writes, rate-bound as the door's refusals are: `ui.authorize` `denied` with `data.reason` `governance_unit`, or `inbound.deny` `unit_denies` for an inbound app.
 - A limit set during a desktop sign-in closes its display and ends the sign-in at the next sweep: one `desktop_signin.close` row with `reason` `governance_unit`, and the agent comes back as it does after an expired sign-in.
 - `deny_ui_apps` does not refuse an SSH port forward to the app; `deny_interactive` refuses a new one.
