@@ -789,13 +789,21 @@ case "$1" in
   *) exit 99 ;;
 esac
 STUB
-chmod +x "$FL/bin/git" "$FL/bin/curl" "$FL/bin/cosign"
+cat >"$FL/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "gh $*" >>"$FL/calls"
+[ "$1 $2 $3 $4" = "api --paginate repos/cjohnstoniv/wardyn/releases?per_page=100 --jq" ] || exit 99
+[ ! -f "$FL/releases.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+while read -r t draft pre; do printf '[{"tag_name":"%s","draft":%s,"prerelease":%s}]' "$t" "$draft" "$pre"; done <"$FL/releases" | jq -r "$5"
+STUB
+chmod +x "$FL/bin/git" "$FL/bin/curl" "$FL/bin/cosign" "$FL/bin/gh"
 
 d() { printf 'sha256:%063d%s' 0 "$1"; }
 D1="$(d 1)"; D2="$(d 2)"; D3="$(d 3)"; D4="$(d 4)"; D5="$(d 5)"
 IMG=ghcr.io/cjohnstoniv
-fl_reset() { rm -rf "$FL/reg" "$FL/signed" "$FL/tags" "$FL/copies" "$FL/calls" "$FL/out" "$FL/err"; mkdir -p "$FL/reg" "$FL/signed"; : >"$FL/tags"; unset FL_COPY_WRONG; }
+fl_reset() { rm -rf "$FL/reg" "$FL/signed" "$FL/tags" "$FL/copies" "$FL/calls" "$FL/out" "$FL/err" "$FL/releases" "$FL/releases.fail"; mkdir -p "$FL/reg" "$FL/signed"; : >"$FL/tags"; : >"$FL/releases"; unset FL_COPY_WRONG; }
 fl_tag() { printf '%s\n' "$@" >>"$FL/tags"; }
+fl_release() { printf '%s false false\n' "$@" >>"$FL/releases"; } # published final Releases
 fl_image() { # IMAGE VERSION DIGEST: the version's tag in the registry, signed by the run for v<VERSION>
   mkdir -p "$FL/reg/$1"; echo "$3" >"$FL/reg/$1/$2"; echo "v$2" >>"$FL/signed/$3"
 }
@@ -818,8 +826,8 @@ fl_copies() { # NAME EXPECTED_LINE...: $FL/copies holds exactly these lines (non
   [ "$got" = "$want" ] || fail "float-latest $n: copies [$got], want [$want]"
 }
 fl_copy_line() { echo "copy --force $IMG/$1@$2 $IMG/$1:latest"; }
-fl_case1() { fl_reset; fl_tag v0.10.9 v0.11.0; fl_image agent-base 0.10.9 "$D1"; fl_image agent-base 0.11.0 "$D2"; fl_latest agent-base "$D2"; }
-fl_case2() { fl_case1; fl_tag v0.11.1; fl_image agent-base 0.11.1 "$D3"; }
+fl_case1() { fl_reset; fl_tag v0.10.9 v0.11.0; fl_release v0.11.0; fl_image agent-base 0.10.9 "$D1"; fl_image agent-base 0.11.0 "$D2"; fl_latest agent-base "$D2"; }
+fl_case2() { fl_case1; fl_tag v0.11.1; fl_release v0.11.1; fl_image agent-base 0.11.1 "$D3"; }
 
 # 1 an older-line final does not float
 fl_case1; fl_run false v0.10.9 agent-base; fl_rc 1 0
@@ -836,12 +844,12 @@ fl_out 3 "target=v0.11.1 $D3 action=keep"; fl_copies 3
 fl_case2; fl_tag v0.10.10; fl_image agent-base 0.10.10 "$D4"; fl_run false v0.10.10 agent-base; fl_rc 4 0
 fl_out 4 "target=v0.11.1 $D3 action=move"; fl_copies 4 "$(fl_copy_line agent-base "$D3")"
 # 4b numeric order: v0.10.10 is above v0.10.9
-fl_reset; fl_tag v0.10.9 v0.10.10; fl_image agent-base 0.10.9 "$D1"; fl_image agent-base 0.10.10 "$D4"; fl_latest agent-base "$D1"
+fl_reset; fl_tag v0.10.9 v0.10.10; fl_release v0.10.10; fl_image agent-base 0.10.9 "$D1"; fl_image agent-base 0.10.10 "$D4"; fl_latest agent-base "$D1"
 fl_run false v0.10.9 agent-base; fl_rc 4b 0
 fl_out 4b "PLAN agent-base latest=$D1 target=v0.10.10 $D4 action=move"; fl_copies 4b "$(fl_copy_line agent-base "$D4")"
-# 5 a tag whose image is not published yet is skipped
+# 5 a tag with no image and no Release yet is skipped
 fl_case2; fl_tag v0.11.2; fl_run false v0.11.1 agent-base; fl_rc 5 0
-fl_out 5 "skip agent-base:0.11.2: not published"; fl_copies 5 "$(fl_copy_line agent-base "$D3")"
+fl_out 5 "skip v0.11.2: its Release is not published"; fl_copies 5 "$(fl_copy_line agent-base "$D3")"
 # 6 an RC ref skips before any read
 fl_case2; fl_run false v0.11.2-rc.1 agent-base; fl_rc 6 0
 [ "$(cat "$FL/out")" = "float-latest: v0.11.2-rc.1 is a prerelease tag: skipped, no write" ] || fail "float-latest 6: stdout [$(cat "$FL/out")]"
@@ -852,36 +860,59 @@ fl_out 6b "PLAN agent-base latest=$D2 target=v0.11.1 $D3 action=move"; fl_out 6b
 # 7 a dry run writes nothing
 fl_case2; fl_run true v0.11.1 agent-base; fl_rc 7 0
 fl_out 7 "action=move"; fl_out 7 "DRY RUN: no write"; fl_copies 7
-# 8 a candidate whose digest is signed by another tag's run fails closed, with nothing written for any image
+# 8 a target whose digest is signed by another tag's run fails closed, with nothing written for any image
 fl_case2; rm -f "$FL/signed/$D3"; echo v0.11.0 >"$FL/signed/$D3"
 fl_image agent-codex-cli 0.11.1 "$D5"; fl_latest agent-codex-cli "$D2"
 fl_run false v0.10.9 agent-codex-cli agent-base; fl_rc 8 1
 fl_err 8 "agent-base:0.11.1"; fl_copies 8
 # 9 a registry answer other than 200 or 404 fails closed
 fl_case2; echo 500 >"$FL/reg/agent-base/0.11.1.code"; fl_run false v0.10.9 agent-base; fl_rc 9 1; fl_copies 9
-# 10 nothing published at or above the run's tag
+# 10 the target has no such image: no older release stands in for it
 fl_reset; fl_tag v0.11.0 v0.11.1; fl_image agent-base 0.11.0 "$D2"; fl_run false v0.11.1 agent-base; fl_rc 10 1
-fl_err 10 "no published final at or above v0.11.1"; fl_copies 10
+fl_err 10 "agent-base:0.11.1: no such image"; fl_copies 10
 # 11 a copy that lands on another digest fails
 fl_case2; FL_COPY_WRONG=1; fl_run false v0.11.1 agent-base; fl_rc 11 1; fl_err 11 "after the copy, expected $D3"
 # 12 a final ref that is not a tag on origin
 fl_case1; fl_run false v0.12.0 agent-base; fl_rc 12 1; fl_err 12 "v0.12.0 is not a tag on origin"; fl_copies 12
-# 13 each image is decided on its own
+# 13 an image that already names the target is left alone
 fl_case2; fl_image agent-codex-cli 0.11.1 "$D5"; fl_latest agent-codex-cli "$D5"
 fl_run false v0.11.1 agent-base agent-codex-cli; fl_rc 13 0
 fl_out 13 "PLAN agent-base latest=$D2 target=v0.11.1 $D3 action=move"; fl_out 13 "PLAN agent-codex-cli latest=$D5 target=v0.11.1 $D5 action=keep"
 fl_copies 13 "$(fl_copy_line agent-base "$D3")"
 # 14 no DRY_RUN is a usage error
 fl_case2; fl_run "" v0.11.1 agent-base; fl_rc 14 2; fl_copies 14
+# 15 a newer final published its signed images and then failed, so it has no Release (a draft, a pre-release or none): an
+# older line's release floats every image to itself
+fl_failed() { fl_case1; fl_tag v0.11.1; fl_image agent-base 0.11.1 "$D3"; fl_image agent-codex-cli 0.11.1 "$D5"; fl_image agent-codex-cli 0.11.0 "$D4"; fl_latest agent-codex-cli "$D4"; }
+for rel in "" "v0.11.1 true false" "v0.11.1 false true"; do
+  fl_failed; [ -z "$rel" ] || echo "$rel" >>"$FL/releases"; fl_run false v0.10.9 agent-base agent-codex-cli; fl_rc 15 0
+  fl_out 15 "skip v0.11.1: its Release is not published"; fl_out 15 "PLAN agent-base latest=$D2 target=v0.11.0 $D2 action=keep"
+  fl_out 15 "PLAN agent-codex-cli latest=$D4 target=v0.11.0 $D4 action=keep"; fl_copies 15
+done
+# 16 that failed final had moved one alias of two: both go back to the one complete release
+fl_failed; fl_latest agent-codex-cli "$D5"; fl_run false v0.10.9 agent-base agent-codex-cli; fl_rc 16 0
+fl_copies 16 "$(fl_copy_line agent-codex-cli "$D4")"
+# 17 a newer final whose own run moved every alias, its Release still a draft, keeps them
+fl_failed; echo "v0.11.1 true false" >>"$FL/releases"; fl_latest agent-base "$D3"; fl_latest agent-codex-cli "$D5"
+fl_run false v0.10.9 agent-base agent-codex-cli; fl_rc 17 0; fl_out 17 "PLAN agent-base latest=$D3 target=v0.11.1 $D3 action=keep"; fl_copies 17
+# 18 the aliases never split: an image the highest complete final lacks stops the job, with nothing written
+fl_case2; fl_image agent-codex-cli 0.11.0 "$D4"; fl_run false v0.11.1 agent-base agent-codex-cli; fl_rc 18 1
+fl_err 18 "agent-codex-cli:0.11.1: no such image"; fl_copies 18
+# 19 an unreadable release list fails closed
+fl_case2; : >"$FL/releases.fail"; fl_run false v0.10.9 agent-base; fl_rc 19 1; fl_err 19 "release list"; fl_copies 19
+# 20 an unreadable :latest fails closed
+fl_case2; echo 500 >"$FL/reg/agent-base/latest.code"; fl_run false v0.11.1 agent-base; fl_rc 20 1; fl_copies 20
 
 # The wiring in release.yml. (The two ui-sandbox jobs share their steps by a YAML anchor, so the one allowed line is read twice: sort -u.)
 # The group is the shared one only for a run that can write (preflight-green's writer step decides; test-repo-guards.sh guard 38 runs it).
 fl_group="\${{ needs.preflight-green.outputs.float_writer == 'true' && 'release-floating-aliases' || format('release-floating-aliases-plan-{0}', github.run_id) }}"
 [ "$(yq -r '.jobs["float-latest"].concurrency.group' "$WF")" = "$fl_group" ] || fail "float-latest job's concurrency group is not exactly the writer-only release-floating-aliases expression"
 [ "$(yq -r '.jobs["float-latest"].concurrency["cancel-in-progress"]' "$WF")" = false ] || fail "the float-latest group cancels in-progress runs"
-for j in preflight-green images promote; do
+for j in preflight-green images promote release-assets; do
   [ "$(yq -r '.jobs["float-latest"].needs | contains(["'"$j"'"])' "$WF")" = true ] || fail "float-latest does not need $j"
 done
+[ "$(yq -r '.jobs["float-latest"].if' "$WF")" = "\${{ !cancelled() && !failure() && (needs.preflight-green.outputs.float_writer != 'true' || needs.release-assets.result == 'success') }}" ] \
+  || fail "float-latest can write :latest for a tag whose release-assets job did not succeed"
 [ "$(yq -r '.jobs["float-latest"].steps[-1].env.DRY_RUN' "$WF")" = "\${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}" ] || fail "the float-latest step's DRY_RUN is not the tag-ref and dry_run guard"
 yq -r '.jobs["float-latest"].steps[-1].run' "$WF" >"$FL/step.sh"
 grep -qF 'scripts/float-latest.sh "$REF_NAME"' "$FL/step.sh" || fail "the float-latest step does not run scripts/float-latest.sh with REF_NAME"
