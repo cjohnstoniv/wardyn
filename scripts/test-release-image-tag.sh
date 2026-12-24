@@ -87,7 +87,7 @@ runbase true
 [ "$(cat "$WORK/out")" = "ref=ghcr.io/cjohnstoniv/agent-base:latest" ] || fail "dry run base ref: $(cat "$WORK/out")"
 ! grep -q cosign "$WORK/stublog" || fail "a dry run verified a signature it cannot have"
 
-# publish-image.yml: :latest moves forward only, and extra_tag never writes a v* tag.
+# publish-image.yml: :latest moves forward only, and a branch run never writes a release tag.
 PI="$ROOT/.github/workflows/publish-image.yml"
 awk '
   /^      - name: Compute image tags$/ { want = 1; next }
@@ -106,47 +106,35 @@ STUB
 chmod +x "$WORK/stub/git"
 sha=1111111111111111111111111111111111111111
 newer=2222222222222222222222222222222222222222
-runtags() { # TIP EXTRA_TAG [REF_TYPE] -> sets out, rc
+runtags() { # TIP [REF_TYPE] -> sets out, rc
   out="$WORK/out"; : >"$out"; rc=0
-  PATH="$WORK/stub:$PATH" TIP="$1" EXTRA_TAG="$2" REF_TYPE="${3:-branch}" REF_NAME="${REFN:-main}" SHA="$sha" GITHUB_OUTPUT="$out" bash "$WORK/tags.sh" >"$WORK/stdout" 2>&1 || rc=$?
+  PATH="$WORK/stub:$PATH" TIP="$1" REF_TYPE="${2:-branch}" REF_NAME="${REFN:-main}" SHA="$sha" GITHUB_OUTPUT="$out" bash "$WORK/tags.sh" >"$WORK/stdout" 2>&1 || rc=$?
 }
-runtags "$sha" ""
+runtags "$sha"
 [ "$rc" -eq 0 ] && grep -q 'wardynd:latest$' "$out" || fail "main's tip did not get :latest (rc $rc): $(cat "$WORK/stdout")"
-runtags "$newer" ""
+runtags "$newer"
 [ "$rc" -eq 0 ] || fail "a stale commit failed the step instead of skipping :latest (rc $rc)"
 ! grep -q 'wardynd:latest$' "$out" || fail "a commit that is not main's tip was given :latest"
 grep -q "wardynd:sha-1111111$" "$out" || fail "the sha tag was dropped for a stale commit"
-runtags "" ""
+runtags ""
 [ "$rc" -ne 0 ] || fail "an unreadable main tip still published"
-# extra_tag is an allow-list (0.0.x to 0.4.x). Every other spelling is refused, whatever the ref.
-for bad in 0.10.0 0.10.0-rc.18 0.5.0 v0.4.4 latest sha-1111111 main "x y"; do
-  runtags "$sha" "$bad"
-  [ "$rc" -ne 0 ] || fail "extra_tag='$bad' was accepted"
-done
-# `latest` on a stale (non-tip) ref is refused as an extra_tag, not just skipped as the computed tag.
-runtags "$newer" latest
-[ "$rc" -ne 0 ] || fail "extra_tag=latest on a ref that is not main's tip was accepted"
-runtags "$newer" 0.10.0
-[ "$rc" -ne 0 ] || fail "extra_tag=0.10.0 on a stale ref was accepted"
-for ok in 0.4.4 0.0.1 0.3.12; do
-  runtags "$sha" "$ok"
-  [ "$rc" -eq 0 ] && grep -q "wardynd:$ok\$" "$out" || fail "the $ok backfill tag was refused (rc $rc): $(cat "$WORK/stdout")"
-done
+# A dispatch takes no input, so a run on a branch has no way to name another tag.
+[ "$(yq -r '.on.workflow_dispatch.inputs // {} | length' "$PI")" -eq 0 ] || fail "publish-image.yml's dispatch takes an input: a branch run could publish current code under a release tag"
 # A tag ref: only a 0.0.x to 0.4.x one publishes; release.yml owns the rest (v0.10.0, v0.10.0-rc.18 would write 0.10.0 / 0.10.0-rc.18).
 for badref in v0.10.0 v0.10.0-rc.18 v0.5.1 v1.0.0 nightly; do
-  REFN="$badref" runtags "$sha" "" tag
+  REFN="$badref" runtags "$sha" tag
   [ "$rc" -ne 0 ] || fail "tag ref $badref was published by publish-image.yml"
   ! grep -q . "$out" || fail "tag ref $badref wrote tags before refusing: $(cat "$out")"
 done
-REFN=v0.4.4 runtags "$sha" "" tag
+REFN=v0.4.4 runtags "$sha" tag
 [ "$rc" -eq 0 ] && grep -q 'wardynd:0.4.4$' "$out" || fail "tag ref v0.4.4 was refused (rc $rc)"
 ! grep -q 'wardynd:latest$' "$out" || fail "a tag ref was given :latest"
 
 # The per-commit image carries the commit it was built from: the tags step outputs it (empty on a tag ref, which keeps
 # the bare version), the build passes it as the REVISION build arg, and a later step runs the pushed image and checks it.
-runtags "$sha" ""
+runtags "$sha"
 grep -qx "revision=$sha" "$out" || fail "a branch build did not output revision=$sha: $(cat "$out")"
-REFN=v0.4.4 runtags "$sha" "" tag
+REFN=v0.4.4 runtags "$sha" tag
 grep -qx 'revision=' "$out" || fail "a tag ref did not output an empty revision: $(cat "$out")"
 grep -Eq '^            REVISION=\$\{\{ steps\.tags\.outputs\.revision \}\}$' "$PI" || fail "publish-image.yml does not pass REVISION from the tags step to the build"
 grep -q '^      - name: Check the image reports its revision$' "$PI" || fail "publish-image.yml has no step that checks the built image's revision"
@@ -161,7 +149,7 @@ grep -q 'run_in_image /host/wardyn-linux-amd64' "$PI" || fail "the image check d
 # pushes by digest under no name. The sign and retag steps' own scripts run here with docker and cosign stubbed: the
 # signature goes on the built digest, each name is then pointed at that digest and read back, and a failed signature,
 # a failed copy or a name that resolves to another digest fails the step.
-runtags "$sha" ""
+runtags "$sha"
 names="$(awk '/^tags<<TAGEOF$/ { on = 1; next } /^TAGEOF$/ { on = 0 } on' "$out")"
 [ "$names" = "ghcr.io/cjohnstoniv/wardynd:sha-1111111
 ghcr.io/cjohnstoniv/wardynd:latest" ] || fail "the tags step does not list the per-commit tag and then :latest for main's tip: $(cat "$out")"
@@ -389,14 +377,10 @@ id: tags
 env:
 REF_TYPE: ${{ github.ref_type }}
 REF_NAME: ${{ github.ref_name }}
-EXTRA_TAG: ${{ inputs.extra_tag }}
 SHA: ${{ needs.gate.outputs.sha }}
 run: |
 set -euo pipefail
 backfill='^0\.[0-4]\.[0-9]+$'
-if [ -n "${EXTRA_TAG:-}" ] && ! [[ "$EXTRA_TAG" =~ $backfill ]]; then
-echo "::error::extra_tag must be a 0.0.x to 0.4.x backfill tag (got ${EXTRA_TAG}); release tags come from release.yml"; exit 1
-fi
 if [ "$REF_TYPE" = "tag" ] && ! [[ "${REF_NAME#v}" =~ $backfill ]]; then
 echo "::error::refusing to publish tag ref ${REF_NAME}: release.yml owns release image tags; only 0.0.x to 0.4.x backfills run here"; exit 1
 fi
@@ -412,9 +396,6 @@ fi
 fi
 if [ "$REF_TYPE" = "tag" ]; then
 tags+=("ghcr.io/cjohnstoniv/wardynd:${REF_NAME#v}")
-fi
-if [ -n "${EXTRA_TAG:-}" ]; then
-tags+=("ghcr.io/cjohnstoniv/wardynd:${EXTRA_TAG}")
 fi
 {
 echo "tags<<TAGEOF"
