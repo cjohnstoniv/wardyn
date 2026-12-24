@@ -256,6 +256,10 @@ func (s PG) intakeRunnerStateRow(ctx context.Context, tx pgx.Tx, runnerID uuid.U
 		// No org row: contain the asserted subject per run, so one erased run
 		// never refuses the page for the runner's other runs.
 		needs, capped, err = assertedSubjectTx(ctx, tx, runnerID, row)
+		if err == nil && capped {
+			// Past the cap nothing about the run is kept, so a session's pages cannot grow the table without end.
+			_, err = tx.Exec(ctx, `DELETE FROM runner_inventory_observations WHERE runner_id=$1 AND run_id=$2`, runnerID, row.RunID)
+		}
 		return needs, capped, nil, err
 	}
 	if err != nil {
