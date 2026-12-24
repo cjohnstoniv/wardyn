@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 )
@@ -267,5 +268,51 @@ func TestDeliverThenExit_ClosesTheCopyAfterDelivery(t *testing.T) {
 		if err != nil || strings.Join(order, ",") != "deliver,close" {
 			t.Errorf("delivery error %v: err = %v, order = %v, want deliver then close", derr, err, order)
 		}
+	}
+}
+
+// The plain log goes up while the agent runs, unmarked and cut at a line, so a recorder that never finishes leaves what
+// was written so far; at exit the whole log replaces it, marked final. Mutation: upload only at exit, and the agent
+// below, which waits for the first upload, never sees one.
+func TestRun_PlainLogUploadsWhileTheAgentRuns(t *testing.T) {
+	ps := newPartServer(t)
+	orig, origPoll := firstPartInterval, tailPoll
+	firstPartInterval, tailPoll = 50*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { firstPartInterval, tailPoll = orig, origPoll })
+	dir := t.TempDir()
+	seen := filepath.Join(dir, "seen")
+	ps.onFirst = func() { _ = os.WriteFile(seen, nil, 0o600) }
+	script := `echo early; printf partial; i=0; while [ ! -e "$1" ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done; echo; echo late`
+	err := recordPlainLog(filepath.Join(dir, "run.log"), plainLogOpts{agentArgv: []string{"/bin/sh", "-c", script, "sh", seen},
+		uploadURL: ps.srv.URL + "/rec", recordingOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ups, finals := ps.uploads(), ps.finalMarks()
+	if len(ups) < 2 {
+		t.Fatalf("uploads = %+v; want one while the agent ran and one at exit", ups)
+	}
+	if first := ups[0]; finals[0] != "" || first.path != "/rec" || !strings.HasPrefix(first.body, "early\n") ||
+		strings.Contains(first.body, "late") || recording.LogCutAt([]byte(first.body)) < 0 {
+		t.Errorf("first upload = %q (final %q); want the log so far, marked cut and not final", first.body, finals[0])
+	}
+	if last := ups[len(ups)-1]; finals[len(finals)-1] != "1" || last.path != "/rec" || last.body != "early\npartial\nlate\n" {
+		t.Errorf("last upload = %q (final %q); want the whole log, final", last.body, finals[len(finals)-1])
+	}
+}
+
+// With no new whole line since the last upload nothing is sent again.
+func TestUploadLogSoFar_SendsOnlyWhenThereIsMore(t *testing.T) {
+	ps := newPartServer(t)
+	log := filepath.Join(t.TempDir(), "run.log")
+	if err := os.WriteFile(log, []byte("one\ntw"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sent, err := uploadLogSoFar(log, ps.srv.URL, 0)
+	if err != nil || sent != 4 {
+		t.Fatalf("first = %d, %v; want the 4 bytes of the whole line", sent, err)
+	}
+	if again, err := uploadLogSoFar(log, ps.srv.URL, sent); err != nil || again != sent || len(ps.uploads()) != 1 {
+		t.Fatalf("again = %d, %v after %d uploads; want nothing sent", again, err, len(ps.uploads()))
 	}
 }

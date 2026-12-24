@@ -4329,6 +4329,7 @@ curl -s -X POST http://localhost:8080/api/v1/site-config/test-proxy \
   - Present only when a `RecordingStore` is configured and the runner advertises session recording; absent (never an empty string) otherwise.
 - **Recording upload path on Kubernetes.**
   - Every exec-mode run's task is wrapped by `wardyn-rec`, which PUTs the recording to the proxy pod in parts while the run goes on and flushes the rest at exit (`http://wardyn-proxy:3128/wardyn/v1/recordings/<runID>`, then `…/parts/<n>`), which forwards it to `WARDYN_CONTROL_PLANE_URL`.
+  - In an image without asciinema the recording is a plain log. The log so far goes up after 5 minutes, then after waits that double up to a day, and the whole log at exit; each upload replaces the last. A run lost before its first upload leaves no recording.
   - The chart points this at the control plane's in-cluster Service FQDN, on the internal TLS port ([Control-plane to proxy TLS](#control-plane-to-proxy-tls)).
   - Delivery failure is deliberately non-fatal to the task but bounded ([`cmd/wardyn-rec/main.go`](../cmd/wardyn-rec/main.go)'s upload client timeout), so it cannot hold a finished task's exit longer.
   - A cluster-wide baseline default-deny NetworkPolicy or a mesh authorization policy can drop the proxy-pod → control-plane hop even with the ambient-deny ack in place (`WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, "[Kubernetes: known gaps](operations/kubernetes-known-gaps.md#kubernetes-known-gaps)" below).

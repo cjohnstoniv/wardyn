@@ -171,6 +171,58 @@ func (t *tailUploader) flush(final bool) error {
 	}
 }
 
+// startLogUploader uploads the plain log so far while the agent runs, so a sandbox killed or lost before the agent
+// exits leaves a recording. The waits are the cast's (partWait), but each upload is the log from its start and replaces
+// the one before, unmarked, so the recording stays open. The finish it returns stops that and uploads the whole log as
+// final, retried as the cast's last part is (retryFinal). Mid-run errors stay quiet, as the cast's do.
+func startLogUploader(log, url string) (finish func() error) {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		n, sent, wait := 1, int64(0), partWait(1)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(wait):
+			}
+			switch now, err := uploadLogSoFar(log, url, sent); {
+			case err != nil:
+				wait = tailRetry
+			case now == sent:
+				wait = tailPoll
+			default:
+				n, sent = n+1, now
+				wait = partWait(n)
+			}
+		}
+	}()
+	return func() error {
+		close(stop)
+		<-done
+		return retryFinal(func() error { return uploadLog(log, url) })
+	}
+}
+
+// uploadLogSoFar uploads the log's whole lines so far, up to the upload cap, and returns how many bytes that was: sent,
+// with nothing uploaded, when that is no more than last time.
+func uploadLogSoFar(log, url string, sent int64) (int64, error) {
+	f, err := os.Open(log)
+	if err != nil {
+		return sent, fmt.Errorf("open log: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return sent, fmt.Errorf("stat log: %w", err)
+	}
+	keep := cutAtLine(f, min(info.Size(), int64(maxLogUploadBytes-logMarkerReserve)))
+	if keep <= sent {
+		return sent, nil
+	}
+	return keep, putLogPrefix(f, keep, info.Size(), url, 0)
+}
+
 // uploadTransport is a clone of http.DefaultTransport with a bounded DialContext (uploadDialTimeout's doc) and
 // Proxy: nil. The upload URL is the run proxy's own local route, e.g.
 // http://wardyn-proxy:3128/wardyn/v1/recordings/<runID>, which the proxy serves only for a request sent to it

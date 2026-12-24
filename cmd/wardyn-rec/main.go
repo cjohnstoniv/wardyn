@@ -18,7 +18,8 @@
 //     route. The upload carries no credential: the proxy
 //     adds the run token, which never enters the sandbox.
 //     An asciinema cast goes up in parts while it records
-//     (tail.go); a .log goes up in one request at exit.
+//     (tail.go); a .log goes up whole each time, on the
+//     same waits, and once more at exit.
 //
 // -upload-url takes precedence: given both, wardyn-rec ignores -out-dir and
 // says so. The control plane's launcher (RecorderArgv,
@@ -194,8 +195,8 @@ func run(args []string) error {
 		return deliverThenExit(cast, *outDir, upload, exitCode, finishCopy)
 	}
 
-	// Fallback: plain log capture. A .log has no header to re-prefix, so it
-	// uploads in one PUT at exit rather than in parts (uploadLog).
+	// Fallback: plain log capture. A .log has no header to re-prefix, so it uploads whole rather than in parts:
+	// so far, while the agent runs (startLogUploader), then once more at exit.
 	return recordPlainLog(logFile(*castDir, *runID), plainLogOpts{
 		agentArgv: agentArgv, outDir: *outDir, uploadURL: *uploadURL,
 		copyOut: copyOut, frame: frame, recordingOnly: *recordingOnly,
@@ -232,6 +233,10 @@ func recordPlainLog(log string, o plainLogOpts) error {
 		// time is not followed by the closing line.
 		o.frame = writeMarkerLine(types.RecorderStdoutLine)
 	}
+	var upload func() error
+	if o.uploadURL != "" {
+		upload = startLogUploader(log, o.uploadURL)
+	}
 	res, err := recordToLog(log, o.agentArgv, agentOut, agentErr)
 	if o.frame && err == nil && !res.cut && !res.mirrorLost {
 		// The terminal was given every byte the log holds, and the log holds all of the agent's output: the closing line
@@ -263,10 +268,6 @@ func recordPlainLog(log string, o plainLogOpts) error {
 		warnBestEffort("wardyn-rec: " + err.Error())
 		finishCopy()
 		return errReported
-	}
-	var upload func() error
-	if o.uploadURL != "" {
-		upload = func() error { return retryFinal(func() error { return uploadLog(log, o.uploadURL) }) }
 	}
 	// Delivery first, so its diagnostics are written ahead of the closing line (best effort); finishCopy's join is
 	// bounded.
@@ -873,10 +874,15 @@ func uploadLog(srcPath, uploadURL string) error {
 	if size <= maxLogUploadBytes {
 		return putBody(io.NewSectionReader(f, 0, size), size, uploadURL, true, 1)
 	}
-	keep := cutAtLine(f, int64(maxLogUploadBytes-logMarkerReserve))
+	return putLogPrefix(f, cutAtLine(f, int64(maxLogUploadBytes-logMarkerReserve)), size, uploadURL, 1)
+}
+
+// putLogPrefix PUTs the first keep of f's size bytes and the marker that says the log is cut there, by which the
+// control plane also masks a secret the cut split. finalPart is putBody's.
+func putLogPrefix(f *os.File, keep, size int64, uploadURL string, finalPart int) error {
 	marker := recording.LogCutMarker(keep, size)
 	return putBody(io.MultiReader(io.NewSectionReader(f, 0, keep), strings.NewReader(marker)),
-		keep+int64(len(marker)), uploadURL, true, 1)
+		keep+int64(len(marker)), uploadURL, true, finalPart)
 }
 
 // logCutWindow is how far back cutAtLine looks for a line end.
