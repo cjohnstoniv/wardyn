@@ -652,6 +652,90 @@ func TestApprovalRuleListErrorIsOneSkip(t *testing.T) {
 	}
 }
 
+// stalledRules answers no rule list until its caller gives up, as a database that stopped answering.
+type stalledRules struct{ *ruleStore }
+
+func (s stalledRules) ListApprovalRules(ctx context.Context) ([]types.ApprovalRule, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// setRulesBound sets the raise hook's bound for this test.
+func setRulesBound(t *testing.T, d time.Duration) {
+	was := approvalRulesBound
+	approvalRulesBound = d
+	t.Cleanup(func() { approvalRulesBound = was })
+}
+
+// TestApprovalRuleStalledStoreLeavesTheRaiseToAPerson: a store that stops answering holds the raise for the hook's
+// bound only; the answer is unchanged, the row stays PENDING and one skip names the bound.
+func TestApprovalRuleStalledStoreLeavesTheRaiseToAPerson(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesOn)
+	setRulesBound(t, 60*time.Millisecond)
+	f := newRuleFix(t)
+	f.srv.cfg.Store = stalledRules{f.st}
+	w, created := f.raise(types.ApprovalToolCall, ruleToolScope)
+	f.answerIsTheCreatedRow(w, created)
+	if skips := f.pending(created.ID); len(skips) != 1 || skipReason(t, skips[0]) != reasonApprovalRuleTimedOut {
+		t.Fatalf("skip rows = %v; want one %s", skips, reasonApprovalRuleTimedOut)
+	}
+}
+
+// stalledDryRun holds each read of the rule named slow until its caller gives up.
+type stalledDryRun struct {
+	*ruleStore
+	slow string
+}
+
+func (s stalledDryRun) GetApprovalRule(ctx context.Context, name string) (types.ApprovalRule, error) {
+	if name == s.slow {
+		<-ctx.Done()
+		return types.ApprovalRule{}, ctx.Err()
+	}
+	return s.ruleStore.GetApprovalRule(ctx, name)
+}
+
+// TestApprovalRuleStalledDryRunLeavesTheEnforceRuleTime: a staged rule that uses up the dry runs' time is skipped,
+// and the enforce rule still decides.
+func TestApprovalRuleStalledDryRunLeavesTheEnforceRuleTime(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesOn)
+	setRulesBound(t, 1500*time.Millisecond) // half a second is left for the enforce rule
+	f := newRuleFix(t, func(f *ruleFix) {
+		dry := testApprovalRule()
+		dry.Name, dry.Mode = "a-staged", types.ApprovalRuleDryRun
+		f.st.rules = append([]types.ApprovalRule{dry}, f.st.rules...)
+	})
+	f.srv.cfg.Store = stalledDryRun{ruleStore: f.st, slow: "a-staged"}
+	_, created := f.raise(types.ApprovalToolCall, ruleToolScope)
+	if s := f.state(created.ID); s != types.ApprovalApproved {
+		t.Fatalf("approval state = %s, want APPROVED by the enforce rule", s)
+	}
+	if skips := f.rows("approval.policy.skip"); len(skips) != 1 || skipReason(t, skips[0]) != reasonApprovalRuleTimedOut {
+		t.Fatalf("skip rows = %v; want one %s", skips, reasonApprovalRuleTimedOut)
+	}
+}
+
+// TestPolicyDecisionIsNeverCutInsideItsWrite: a rule whose time ran out in the gates stops at the one-way line, and
+// past the line the decision's context no longer ends with the hook's.
+func TestPolicyDecisionIsNeverCutInsideItsWrite(t *testing.T) {
+	ctx, cancel := context.WithCancel(withPolicyDecider(context.Background(), &policyDecider{}))
+	dctx, done := decisionContext(ctx)
+	defer done()
+	cancel()
+	if dctx.Err() != nil {
+		t.Fatalf("the decision's context ended with the hook's: %v", dctx.Err())
+	}
+	if _, ok := dctx.Deadline(); !ok {
+		t.Fatal("the decision's context has no deadline")
+	}
+	srv := &Server{}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+	if !srv.policyDryRunStop(w, req, types.ApprovalRequest{}, "") || w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("an enforcing rule out of time = %d, want a stop with 503", w.Code)
+	}
+}
+
 // TestApprovalRuleNeverDecidesAnOlderRow: a row raised before the rule existed is not decided when the rule is
 // written, nor when the same raise rejoins it.
 func TestApprovalRuleNeverDecidesAnOlderRow(t *testing.T) {

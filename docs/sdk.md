@@ -1732,6 +1732,7 @@ start.
 | `approval_rule_changed` | An `approval.policy.skip` reason, never sent to a client: the rule changed after it matched. |
 | `approval_rule_not_applicable` | An `approval.policy.skip` reason, never sent to a client: no rule decides that approval. |
 | `approval_rule_host_denied` | An `approval.policy.skip` reason, never sent to a client: a person's deny for that host still stands on the run. |
+| `approval_rule_timed_out` | An `approval.policy.skip` reason, never sent to a client: the rules did not finish within 3 seconds of the raise. |
 | `boundary_host` | `POST /approvals/{id}/approve` (403): the Wardyn boundary is in `hard_limits` and denies the egress host, or does not allow it. |
 | `envelope_invalid` / `envelope_nested` / `envelope_group_taken` | `PUT /governance/units/{id}/envelope`. `envelope_invalid` (400): the unit is unknown or Default, or `approved_groups` has an unusable name, a duplicate or more than 64 groups (`501` on a store that keeps no envelopes). `envelope_nested` (409): an envelope already sits on a unit above or below. `envelope_group_taken` (409): a group is approved on another unit's envelope, which the message names. |
 | `restriction_invalid` / `restriction_not_found` / `restriction_host` / `workspace_owning_unit_default` / `component_owning_unit_default` / `workspace_owning_unit_strict_needs_unit` | The restriction routes, an egress approval, `PUT /workspaces/{id}/owning-unit` and `PUT /components/{id}/owning-unit`. |

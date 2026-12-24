@@ -64,6 +64,7 @@ The dry run writes nothing, not even an audit row.
 - The boundary, the run-ended refusal, the scope rules and four-eyes (`WARDYN_EGRESS_SECOND_HUMAN`) all apply. The private-address guard still refuses an approved host that resolves into private space.
 - Only a row the raise created meets a rule. A dedup, a rejoin, a sweep or a rule write never decides an older row.
 - The rule is re-read when it decides. If it changed after it matched, it decides nothing (`approval.policy.skip`, `approval_rule_changed`).
+- The raise waits for its rules for at most 3 seconds, the dry runs for the first 2 of them. A rule not decided by then leaves the approval `PENDING` for a person (`approval.policy.skip`, `approval_rule_timed_out`), so a slow database turns automatic approvals into manual ones.
 - Use `wait_for_review` for hosts a rule covers: under `deny_with_review` the first connection fails and the retry is admitted.
 
 ## Audit

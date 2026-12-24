@@ -506,7 +506,9 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	}
 	// approve -> State (decisionState) is the translation this line performs because ApprovalDecision.State is the
 	// single source of truth DecideApproval persists (no separate bool to keep in sync).
-	result, err := s.cfg.Approvals.Decide(r.Context(), id, decidedByType, types.ApprovalDecision{
+	dctx, done := decisionContext(r.Context())
+	defer done()
+	result, err := s.cfg.Approvals.Decide(dctx, id, decidedByType, types.ApprovalDecision{
 		State:              decisionState(approve),
 		DecidedBy:          decidedBy,
 		Reason:             body.Reason,
