@@ -632,7 +632,7 @@ phase_publish() {
     case "$concl/$assets" in
       success/success) id="$n"; break ;;
       success/skipped | success/none) ;;
-      */skipped | */none) red="${red:-$n}" ;;
+      */skipped | */none) red="$n" ;; # the oldest: a later run stops on the tags this one wrote
       *) die "release.yml run $n failed: gh run view $n --log-failed. Rerun its failed jobs, then run this command again" ;;
     esac
   done
