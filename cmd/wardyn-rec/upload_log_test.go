@@ -26,7 +26,6 @@ type logPut struct {
 	sum    [sha256.Size]byte
 	head   []byte // first bytes of the body
 	tail   []byte // last bytes of the body
-	token  string
 }
 
 // logServer answers every PUT with status and records it. It reads the body
@@ -36,7 +35,7 @@ func logServer(t *testing.T, status int) (*httptest.Server, *[]logPut) {
 	var puts []logPut
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := sha256.New()
-		p := logPut{length: r.ContentLength, token: r.Header.Get("Authorization")}
+		p := logPut{length: r.ContentLength}
 		var buf [4096]byte
 		for {
 			k, err := r.Body.Read(buf[:])
@@ -108,15 +107,15 @@ func TestUploadLog_SmallParity(t *testing.T) {
 	if err := os.WriteFile(path, []byte("hello\nworld\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := uploadLog(path, srv.URL, "tok"); err != nil {
+	if err := uploadLog(path, srv.URL); err != nil {
 		t.Fatal(err)
 	}
 	if len(*puts) != 1 {
 		t.Fatalf("got %d PUTs, want 1", len(*puts))
 	}
 	p := (*puts)[0]
-	if p.n != 12 || p.length != 12 || p.sum != fileSum(t, path) || p.token != "Bearer tok" {
-		t.Errorf("small log: n=%d length=%d token=%q, want 12/12/Bearer tok with identical bytes", p.n, p.length, p.token)
+	if p.n != 12 || p.length != 12 || p.sum != fileSum(t, path) {
+		t.Errorf("small log: n=%d length=%d, want 12/12 with identical bytes", p.n, p.length)
 	}
 }
 
@@ -126,7 +125,7 @@ func TestUploadLog_WithinCapUploadsComplete(t *testing.T) {
 	for _, size := range []int64{33 << 20, maxLogUploadBytes} {
 		srv, puts := logServer(t, http.StatusNoContent)
 		path := sparseLog(t, size)
-		if err := uploadLog(path, srv.URL, ""); err != nil {
+		if err := uploadLog(path, srv.URL); err != nil {
 			t.Fatalf("%d bytes: %v", size, err)
 		}
 		p := (*puts)[0]
@@ -147,7 +146,7 @@ func TestUploadLog_OverCapSendsMarkedPrefix(t *testing.T) {
 		srv, puts := logServer(t, http.StatusNoContent)
 		path := sparseLog(t, size)
 		before := fileSum(t, path)
-		if err := uploadLog(path, srv.URL, ""); err != nil {
+		if err := uploadLog(path, srv.URL); err != nil {
 			t.Fatalf("%d bytes: %v", size, err)
 		}
 		p := (*puts)[0]
@@ -184,7 +183,7 @@ func TestUploadLog_OverCapCutsAtALineEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if err := uploadLog(path, srv.URL, ""); err != nil {
+	if err := uploadLog(path, srv.URL); err != nil {
 		t.Fatal(err)
 	}
 	want := fmt.Sprintf("the first %d of %d bytes were uploaded", keep-99, size)
@@ -198,14 +197,14 @@ func TestUploadLog_OverCapCutsAtALineEnd(t *testing.T) {
 func TestUploadLog_ServerRefusal(t *testing.T) {
 	srv, puts := logServer(t, http.StatusRequestEntityTooLarge)
 	path := sparseLog(t, maxLogUploadBytes+1)
-	err := uploadLog(path, srv.URL, "")
+	err := uploadLog(path, srv.URL)
 	if err == nil || !strings.Contains(err.Error(), "413") {
 		t.Fatalf("uploadLog err = %v, want the 413", err)
 	}
 	if len(*puts) != 1 {
 		t.Errorf("got %d PUTs, want one (no retry)", len(*puts))
 	}
-	if err := deliverAndExit(path, "", func() error { return uploadLog(path, srv.URL, "") }, 0); err != nil {
+	if err := deliverAndExit(path, "", func() error { return uploadLog(path, srv.URL) }, 0); err != nil {
 		t.Errorf("deliverAndExit must stay non-fatal on a refusal, got %v", err)
 	}
 	if fi, err := os.Stat(path); err != nil || fi.Size() != maxLogUploadBytes+1 {
@@ -248,10 +247,10 @@ func TestUploadLog_DeclaresItsFormat(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"version": 2}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := uploadLog(path, srv.URL, ""); err != nil {
+	if err := uploadLog(path, srv.URL); err != nil {
 		t.Fatal(err)
 	}
-	if err := putCast([]byte("{}\n"), srv.URL, "", 0); err != nil {
+	if err := putCast([]byte("{}\n"), srv.URL, 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 || got[0] != recording.FormatLog || got[1] != "" {

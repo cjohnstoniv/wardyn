@@ -587,7 +587,7 @@ func TestPutCast_UsesTheBodysTimeout(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	body := make([]byte, uploadMinBytesPerSec/2) // earns 500ms on top of the floor
-	if err := putCast(body, srv.URL, "", 0); err != nil {
+	if err := putCast(body, srv.URL, 0); err != nil {
 		t.Fatalf("a PUT inside its body's deadline failed: %v", err)
 	}
 }

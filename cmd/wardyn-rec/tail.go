@@ -47,13 +47,13 @@ var (
 )
 
 type tailUploader struct {
-	cast, url, token string
-	header           []byte    // the cast's first line, newline included; nil until written
-	off              int64     // offset of the first cast byte not yet uploaded
-	part             int       // the next part's number, from 1
-	due              time.Time // when the interval trigger fires
-	retryAt          time.Time // no mid-run attempt before this, after a refusal
-	stop, done       chan struct{}
+	cast, url  string
+	header     []byte    // the cast's first line, newline included; nil until written
+	off        int64     // offset of the first cast byte not yet uploaded
+	part       int       // the next part's number, from 1
+	due        time.Time // when the interval trigger fires
+	retryAt    time.Time // no mid-run attempt before this, after a refusal
+	stop, done chan struct{}
 }
 
 // partWait is how long part n waits for the interval trigger.
@@ -61,9 +61,9 @@ func partWait(n int) time.Duration {
 	return min(partInterval, firstPartInterval<<min(max(n-1, 0), 16))
 }
 
-func startTailUploader(cast, url, token string) *tailUploader {
+func startTailUploader(cast, url string) *tailUploader {
 	t := &tailUploader{
-		cast: cast, url: url, token: token, part: 1, due: time.Now().Add(partWait(1)),
+		cast: cast, url: url, part: 1, due: time.Now().Add(partWait(1)),
 		stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	go t.loop()
@@ -113,7 +113,7 @@ func (t *tailUploader) flush(final bool) error {
 				return nil
 			}
 			// No complete header line at exit: send the file as it stands.
-			return uploadCast(t.cast, t.url, t.token)
+			return uploadCast(t.cast, t.url)
 		}
 		t.header, t.off = h, int64(len(h))
 	}
@@ -158,7 +158,7 @@ func (t *tailUploader) flush(final bool) error {
 		if last {
 			finalPart = t.part
 		}
-		if err := putCast(body, url, t.token, finalPart); err != nil {
+		if err := putCast(body, url, finalPart); err != nil {
 			t.retryAt = time.Now().Add(tailRetry)
 			return fmt.Errorf("part %d: %w", t.part, err)
 		}

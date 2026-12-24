@@ -87,17 +87,17 @@ func TestUploadLogAndCastFallbackMarkPartOneFinal(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := uploadLog(logPath, ps.srv.URL+"/rec", ""); err != nil {
+	if err := uploadLog(logPath, ps.srv.URL+"/rec"); err != nil {
 		t.Fatal(err)
 	}
 	castPath := filepath.Join(dir, "r.cast")
 	if err := os.WriteFile(castPath, []byte(`{"version":2`), 0o600); err != nil { // no complete header line
 		t.Fatal(err)
 	}
-	if err := uploadCast(castPath, ps.srv.URL+"/rec", ""); err != nil {
+	if err := uploadCast(castPath, ps.srv.URL+"/rec"); err != nil {
 		t.Fatal(err)
 	}
-	if err := putCast([]byte("{}\n"), ps.srv.URL+"/rec", "", 0); err != nil {
+	if err := putCast([]byte("{}\n"), ps.srv.URL+"/rec", 0); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := ps.finalMarks(), []string{"1", "1", ""}; !slices.Equal(got, want) {
