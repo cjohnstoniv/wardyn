@@ -26,8 +26,6 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/dockerutil"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
-	"github.com/cjohnstoniv/wardyn/internal/macvm"
-	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/docker"
@@ -935,70 +933,4 @@ func (d *dockerSink) extras(sub *docker.Driver, ev *evidenceForwarder) runtimeEx
 		closeAlso: d.Close,
 		orgSpool:  &d.org,
 	}
-}
-
-// enableMacOSVM turns macOS VM sandboxes on when the operator asked for them on an Apple silicon Mac,
-// and returns the handle that builds the caps' macos_vm. Off by default. A Mac whose ledger is missing or
-// damaged offers none and says why in its caps, in words; one with no helper beside wardyn-runnerd, or
-// whose helper's probe does not pass, offers none and says why in its caps as a code, and in its log in words. Container runs are untouched
-// either way. The runner does not know its per-run memory here (the organisation keeps the limits), so
-// the offer sizes each guest at the base's minimum until it does.
-func enableMacOSVM(ctx context.Context, sub *docker.Driver, runnerID, stateDir string, on bool, set macOSVMSettings) *macOSVMs {
-	if !on {
-		dropInspectionCA(set)
-		endOnlyMacVMs(ctx, sub, runnerID)
-		return nil
-	}
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		slog.WarnContext(ctx, "macOS VM sandboxes are off on this runner: they need an Apple silicon Mac")
-		return nil
-	}
-	root, err := macvm.DefaultRoot()
-	if err != nil {
-		slog.WarnContext(ctx, "macOS VM sandboxes are off on this runner", "reason", err.Error())
-		return nil
-	}
-	measured, err := measureHost(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "macOS VM sandboxes: Docker did not report its memory; the ledger subtracts none", "error", err.Error())
-	}
-	m := openMacOSVMs(macOSVMSetup{ledgerDir: admission.DefaultDir, root: root, runnerID: runnerID, version: version.String(), uid: os.Getuid(), limitsFile: macOSVMLimitsFile(stateDir), settings: set,
-		dockerMemory: uint64(max(measured.MemoryMiB, 0)) << 20, host: admission.SystemHost(), owner: fileOwner, ownsInspectionCA: true})
-	m.helper, err = macVMHelperPath()
-	if err == nil {
-		_, err = os.Stat(m.helper)
-	}
-	if m.ledger != nil && err != nil {
-		slog.WarnContext(ctx, "macOS VM sandboxes are off on this runner: no helper beside wardyn-runnerd", "error", err.Error())
-		m.ledger, m.why, m.reason = nil, macOSVMNoHelper, runnerwire.MacVMReasonNoHelper
-	}
-	m.gate(ctx)
-	m.dockerUp = func(ctx context.Context) bool { _, err := sub.Classes(ctx); return err == nil }
-	if m.ledger != nil {
-		m.sweepStaging()
-		cfg := &docker.MacVMConfig{Layout: m.layout, Helper: m.helper, Identity: macOSVMIdentity, SockRoot: m.sockRoot,
-			ToolsDialFile: filepath.Join(root, runToolsDialFile), Ledger: m.ledger, Host: m.host, RunnerID: runnerID, HostOS: macHostOS(), Changed: m.changed, OnUnexpectedWindow: unexpectedWindow,
-			KeptConfig: docker.KeptConfig{LimitBytes: m.kept.limit, Tools: newKeptToolsUpdater(m)}, InspectionCA: m.items.ca}
-		if err := sub.EnableMacVM(cfg); err != nil {
-			slog.WarnContext(ctx, "macOS VM sandboxes are off on this runner", "reason", err.Error())
-			m.ledger, m.refusal, m.reason = nil, macOSVMLedgerDamaged, runnerwire.MacVMReasonLedgerDamaged
-		} else {
-			m.useDriver(sub)
-			m.toolsUpdate = func(man macvm.Manifest, cltRetry bool) {
-				m.goToolsUpdate(func() {
-					if err := m.startToolsUpdateWith(context.WithoutCancel(ctx), man, false, cltRetry); err != nil {
-						slog.WarnContext(ctx, "macOS VM base: the tools update did not start", "error", err.Error())
-					}
-				})
-			}
-			slog.InfoContext(ctx, "macOS VM sandboxes are on", "dir", root, "identity", string(cfg.Identity))
-		}
-	}
-	if m.ledger == nil {
-		endOnlyMacVMs(ctx, sub, runnerID)
-	}
-	m.reapOrphanHelpers(ctx)
-	m.checkSession(ctx)
-	m.recompute()
-	return m
 }

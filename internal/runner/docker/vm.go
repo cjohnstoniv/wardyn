@@ -881,27 +881,6 @@ func (d *Driver) vmLogTail(ref string) string {
 	return ""
 }
 
-// endVMGuest is a VM's part of a lease end: it asks the guest to power down and answers what to run once the
-// QEMU container and the proxy have had their stop. That removes the VM's sidecars and reports what is left (a
-// sidecar that would not go, a macOS VM not known to have stopped), so the end is retried until it converges.
-// A Linux VM this runner can no longer reach loses its sidecars all the same, by the run's id.
-func (d *Driver) endVMGuest(ctx context.Context, ref string) (left func() error) {
-	v, err := d.vmLookup(ctx, ref)
-	if v != nil {
-		d.vmPowerdown(ctx, v, ref)
-	}
-	return func() error {
-		runID, idErr := d.proxyRunID(ctx, ref)
-		if idErr != nil {
-			return nil // the end itself fails on it (stopProxy)
-		}
-		if v == nil && !errors.Is(err, errVMUnreachable) {
-			return d.macVMStopUnconfirmed(runID)
-		}
-		return errors.Join(d.removeVMSidecars(ctx, runID), d.macVMStopUnconfirmed(runID))
-	}
-}
-
 // EndVM ends the run's Linux VM as the lease end does (EndSandbox): the guest is asked to power down,
 // the QEMU container is stopped and kept, and the proxy is stopped and removed. It reports false and
 // touches nothing for a run that is not a VM. A VM this runner can no longer reach (VM sandboxes off
