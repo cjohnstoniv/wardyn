@@ -254,8 +254,8 @@ var workloadIntentImageKeys = []string{"image", "allowed_image"}
 
 // redactWorkloadIntentForRead projects a stored workload intent down to its reader's tier, as
 // redactWorkspaceForRead does a workspace: below full, the host axis goes and the egress axis stays. The
-// host axis in an intent is an inline workspace mount's source (a host path), the image coordinates, and
-// the secret names content inspection resolves. Like redactProfileForRead it deletes or blanks decoded
+// host axis in an intent is an inline workspace mount's source (a host path), the image coordinates (each extra
+// container's too), and the secret names content inspection resolves. Like redactProfileForRead it deletes or blanks decoded
 // keys, so a field a newer intent carries is kept, and it fails closed: a part that does not decode is
 // withheld whole.
 func redactWorkloadIntentForRead(raw json.RawMessage, tier workspaceReadTier) json.RawMessage {
@@ -269,6 +269,19 @@ func redactWorkloadIntentForRead(raw json.RawMessage, tier workspaceReadTier) js
 	for _, k := range workloadIntentImageKeys {
 		if _, ok := intent[k]; ok {
 			intent[k] = json.RawMessage(`""`)
+		}
+	}
+	if raw, ok := intent["containers"]; ok {
+		var containers []map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &containers); err != nil {
+			delete(intent, "containers")
+		} else {
+			for _, c := range containers {
+				if _, ok := c["image"]; ok {
+					c["image"] = json.RawMessage(`""`)
+				}
+			}
+			intent["containers"] = mustJSON(containers)
 		}
 	}
 	if pol, ok := intent["inline_policy"]; ok {
