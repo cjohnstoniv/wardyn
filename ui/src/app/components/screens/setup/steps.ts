@@ -477,6 +477,9 @@ export function corpNetworkGate(
   return { on: true };
 }
 
+const allReached = (c: CorpNetworkState, redirects: EgressRedirect[]) =>
+  redirects.every((r) => c.redirectProbes[r.from]?.state === "reached");
+
 // The badge is the CONNECTIVITY FACT, not a done-ness judgment (the mock's
 // corpBadge): "Reached · proxy" states what the probe proved even while the
 // egress side still holds Next — the gate note and the egress tab's own dot
@@ -505,7 +508,7 @@ function corpNetworkBadge(c: CorpNetworkState, redirects: EgressRedirect[]): Ste
   // line (the "never green for anything unproven" contract above). Checked
   // against the CURRENT redirect list, not c.redirectProbes' raw size: a
   // since-removed redirect's stale "reached" entry must not count either.
-  const allProven = redirects.length > 0 && redirects.every((r) => c.redirectProbes[r.from]?.state === "reached");
+  const allProven = redirects.length > 0 && allReached(c, redirects);
   const plus = allProven ? ` + ${redirects.length} redirect${redirects.length === 1 ? "" : "s"}` : "";
   return { text: `Reached · ${via === "direct" ? "direct" : "proxy"}${plus}`, tone: "success" };
 }
@@ -614,9 +617,11 @@ export function stepDone(
     // UNLOCKS Next (Wardyn can't demand proof it can't collect) but never
     // earns the checkmark — nothing was proven; a custom pass does count as
     // reached (its weaker footing is carried by the badge tone and gate note).
+    // A redirect that could not be tested lets Next through too, and is no more proven.
     corp_network:
       corpNetworkGate(corpNetwork, corpNetworkRedirects).on &&
-      corpNetwork.proxyProbe?.state === "reached",
+      corpNetwork.proxyProbe?.state === "reached" &&
+      allReached(corpNetwork, corpNetworkRedirects),
     // A forward Next past the step with nothing connected (setup-screen's
     // selectStep -> markIntegrationsSkipped)
     // ORs in from the orchestrator, exactly like the old model-skip override —
