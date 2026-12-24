@@ -16,7 +16,7 @@ import (
 
 // movedDriveStore commits another edit's storage move right after the re-home guard has read the drives.
 type movedDriveStore struct {
-	store.PG
+	PG   store.PG
 	move func()
 }
 
@@ -51,7 +51,7 @@ func TestPG_UpdateUserDriveKeepsAMoveCommittedMeanwhile(t *testing.T) {
 			t.Errorf("the other edit's move: %v", err)
 		}
 	}}
-	srv := New(Config{Store: st, Audit: &recRecorder{}, RunnerTarget: "docker", LocalMode: true})
+	srv := New(Config{Store: overPG(st), Audit: &recRecorder{}, RunnerTarget: "docker", LocalMode: true})
 	w := driveCall(t, srv.handleUpdateUserDrive, http.MethodPut, "/api/v1/drives/"+d.ID.String(),
 		`{"name":"`+d.Name+`","backend":"docker_volume","home_template":"hash","reclaim":"retain","size_mib":2048}`,
 		map[string]string{"id": d.ID.String()})

@@ -647,6 +647,15 @@ func (p pgOver) ListUnitDeciders(ctx context.Context) ([]types.UnitDeciders, err
 	return p.PG.ListUnitDeciders(ctx)
 }
 
+func (p pgOver) ListUserDrives(ctx context.Context) ([]types.UserDriveListItem, error) {
+	if o, ok := p.o.(interface {
+		ListUserDrives(context.Context) ([]types.UserDriveListItem, error)
+	}); ok {
+		return o.ListUserDrives(ctx)
+	}
+	return p.PG.ListUserDrives(ctx)
+}
+
 func (p pgOver) ListWorkspaces(ctx context.Context) ([]types.Workspace, error) {
 	if o, ok := p.o.(interface {
 		ListWorkspaces(context.Context) ([]types.Workspace, error)
