@@ -99,7 +99,7 @@ function openSignInTab(): Window | null {
 // M-5 (#636) deleted /ssh-keys with no alias — SshKeysPane is mounted once
 // now, in /account, which already covers it.
 // "/", /setup and /demos (a redirect into it) are the first-run landing and Getting started, a member's too.
-const MEMBER_REACHABLE_PREFIXES = ["/", "/setup", "/demos", "/runs", "/approvals", "/workspaces", "/secrets", "/account", "/templates"];
+const MEMBER_REACHABLE_PREFIXES = ["/", "/setup", "/demos", "/runs", "/approvals", "/workspaces", "/secrets", "/account", "/templates", "/compose", "/workloads", "/previews"];
 const OPERATOR_ONLY_PREFIXES = ["/admin/providers"];
 export function roleCanReach(path: string, role: string): boolean {
   const under = (prefixes: string[]) => prefixes.some((p) => path === p || path.startsWith(`${p}/`));
