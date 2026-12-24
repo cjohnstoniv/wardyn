@@ -25,6 +25,7 @@ import { usePoll } from "../../../lib/use-poll";
 import { queryClient } from "../../../lib/query-client";
 import { HttpError, LIST_LIMIT } from "../../../lib/api/core";
 import { failureSentence } from "../../wardyn/states";
+import { desktopSessions } from "./desktop-replay";
 import { readTrail, touchesRecordingIndex, type AuditTrail } from "./audit-window";
 import { macOSDiskPending } from "./macos-run-facts";
 import { computerFolderSettling } from "./widgets/identity-computer-folder";
@@ -364,7 +365,10 @@ export function useRunDetail(id: string) {
   // cast in place (design board 2d's fourth state), so the fetch can no longer
   // be keyed on the Recording tab alone. Still lazy — a LIVE run on Overview
   // fetches nothing, which is the common case.
-  const wantsRecording = tab === "recording" || (tab === "overview" && terminal && !!run);
+  // A picked screen recording is no cast: its own replay loads it, and Overview shows the run's own cast.
+  const screenPicked = React.useMemo(() => desktopSessions(recordingAudit).some((e) => e.target === recKey), [recordingAudit, recKey]);
+  const castKey = screenPicked ? id : recKey || id;
+  const wantsRecording = (tab === "recording" && !screenPicked) || (tab === "overview" && terminal && !!run);
   // F1-F2: without an ordering guard, a slow fetch for an earlier-selected
   // cast (recKey A) could resolve AFTER a later selection (recKey B) and
   // overwrite it, or setState after unmount. NOT a plain `let alive` + cleanup (the
@@ -391,7 +395,7 @@ export function useRunDetail(id: string) {
     setCastFailed(false);
     setRecRefusal(undefined);
     recordingsApi
-      .getRecording(id, recKey || id)
+      .getRecording(id, castKey)
       .then((rec) => {
         if (recRequest.current !== thisRequest) return;
         setRecording(rec ?? null);
@@ -403,7 +407,7 @@ export function useRunDetail(id: string) {
         dataOutRefused(err);
         setRecState("error");
       });
-  }, [wantsRecording, id, recKey, recState]);
+  }, [wantsRecording, id, castKey, recState]);
   // F1-F2's other half: setState after unmount. The counter must also
   // advance on teardown, not only when a new fetch starts — -1 never
   // matches a real (>=1) generation, so any in-flight fetch's callback is
@@ -412,7 +416,7 @@ export function useRunDetail(id: string) {
   // The run's own cast is uploaded in parts, the last as its agent ends, so a read made before that found none or only
   // its start. It is asked for again, with what was found still up, when the run ends, when a tab opens, and on a poll
   // for RECORDING_SETTLE_MS after the end. A preview cut at its cap already is what a later read would show.
-  const ownCastOpen = wantsRecording && recState === "ready" && recKey === id && (recording === null || (!castSettled && !recording.truncated));
+  const ownCastOpen = wantsRecording && recState === "ready" && castKey === id && (recording === null || (!castSettled && !recording.truncated));
   const recheckOwnCast = () => {
     if (!ownCastOpen) return undefined;
     const thisRequest = ++recRequest.current;
