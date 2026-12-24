@@ -8,6 +8,7 @@
 #   - an install with Docker stopped says so, registers the converge job, and the job mints the key later
 #   - install.sh and the converge job minting at the same time end with one key, the one the stack started with
 #   - a bundle another account can write is copied, and the converge job runs the copy
+#   - a second install.sh, or an uninstall, is refused while one runs, so the job's copy is never removed under it
 #   - build-desktop-package.sh --rpm builds the .rpm on a host with no dpkg-deb, or fails
 #
 # No docker, no network, no root: docker, curl, id, chown and systemctl are stubs on a private PATH, and
@@ -133,9 +134,9 @@ enrol() { # DIR — install.sh, its system paths under DIR
 }
 scratch_install() { # DIR — a copy of install.sh and what it needs, its system paths under DIR
   stubs "$1"
-  mkdir -p "$1/deploy/desktop" "$1/scripts/lib" "$1/etc/systemd/system" "$1/etc/logrotate.d" "$1/var/log"
+  mkdir -p "$1/deploy/desktop" "$1/scripts/lib" "$1/etc/systemd/system" "$1/etc/logrotate.d" "$1/var/log" "$1/var/run"
   cp "${DESK}"/wardyn* "${DESK}"/docker-compose*.yaml "$1/deploy/desktop/"; cp -R "${DESK}/../compose" "$1/deploy/"; cp "${ROOT}/scripts/lib/common.sh" "$1/scripts/lib/"
-  sed -e "s#/etc/#$1/etc/#g" -e "s#/var/log/#$1/var/log/#g" "${DESK}/install.sh" > "$1/deploy/desktop/install.sh"
+  sed -e "s#/etc/#$1/etc/#g" -e "s#/var/log/#$1/var/log/#g" -e "s#/var/run/#$1/var/run/#g" "${DESK}/install.sh" > "$1/deploy/desktop/install.sh"
   if grep -nE "(^|[^a-zA-Z0-9./_-])/(etc|var)/" "$1/deploy/desktop/install.sh"; then fail "the scratch copy of install.sh still names a system path"; fi
 }
 for cause in stopped no-image; do
@@ -193,7 +194,21 @@ enrol "${d}" || fail "install.sh run again from a home checkout failed: $(last "
 copy="$(registered)"
 [ "$(echo "${copies}"/*)" = "${copy}" ] || fail "copies are left beside the registered one: $(echo "${copies}"/*)"
 grep -q '^# updated' "${copy}/deploy/desktop/wardyn-desktop.sh" || fail "install.sh run again did not update the copy"
-STUB_ROOT=1 PATH="${d}/bin:${PATH}" bash "${d}/deploy/desktop/install.sh" --uninstall > "${d}/out.log" 2>&1 || fail "uninstall failed: $(last "${d}/out.log" 3)"
+# One run waits right after it registered its copy, before it removes the others. Another cannot take over meanwhile.
+uninstall() { STUB_ROOT=1 PATH="${d}/bin:${PATH}" timeout 30 bash "${d}/deploy/desktop/install.sh" --uninstall > "$1" 2>&1; }
+cp "${d}/bin/systemctl" "${d}/systemctl.stub"
+printf '#!/usr/bin/env bash\n[ "$STUB_WHO $1" != "first enable" ] || { : > "%s/waiting"; for _ in $(seq 200); do [ ! -e "%s/go-on" ] || break; sleep 0.1; done; }\nexec "%s/systemctl.stub" "$@"\n' "${d}" "${d}" "${d}" > "${d}/bin/systemctl"
+STUB_WHO=first LOG="${d}/first.log" enrol "${d}" & pid=$!
+for _ in $(seq 200); do [ ! -e "${d}/waiting" ] || break; sleep 0.1; done
+[ -e "${d}/waiting" ] || fail "the first run never registered the job: $(last "${d}/first.log" 3)"
+copy="$(registered)"
+if STUB_WHO=second enrol "${d}"; then fail "a second install.sh ran while the first was working"; fi
+grep -q 'another run of this installer' "${d}/out.log" || fail "the second install.sh did not say why it stopped: $(last "${d}/out.log" 3)"
+if STUB_WHO=second uninstall "${d}/out.log"; then fail "an uninstall ran while install.sh was working"; fi
+: > "${d}/go-on"; wait "${pid}" || fail "the first run failed: $(last "${d}/first.log" 3)"
+{ [ "$(registered)" = "${copy}" ] && [ "$(echo "${copies}"/*)" = "${copy}" ] && [ -x "${copy}/deploy/desktop/wardyn-desktop.sh" ]; } || fail "overlapping runs left the job with $(registered), and the copies $(echo "${copies}"/*)"
+[ -z "$(ls "${d}/var/run")" ] || fail "a finished run left $(ls "${d}/var/run")"
+STUB_WHO=third uninstall "${d}/out.log" || fail "uninstall failed: $(last "${d}/out.log" 3)"
 { [ ! -e "${copies}" ] && [ -s "${d}/etc/wardyn/age.key" ]; } || fail "uninstall left the copy, or removed the key"
 # A bundle that is root's alone (find reports nothing) is run where it is.
 d="${WORK}/root-bundle"; scratch_install "${d}"; printf '#!/bin/sh\n' > "${d}/bin/find"; chmod +x "${d}/bin/find"

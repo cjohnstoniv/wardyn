@@ -93,6 +93,27 @@ AGE_FILE="${MANAGED_DIR}/age.key"
 MINT_PENDING="${MANAGED_DIR}/age.key.pending"
 BUNDLE_COPIES="${MANAGED_DIR}/bundle"  # holds what the converge job runs when the bundle itself is not root's alone
 
+# One run at a time: a second one would remove the bundle copy the first has just registered. Same scheme as the root
+# install.sh, and for the same reason: macOS has no flock(1). A run first leaves a file named after its process, then
+# looks for others, so of two that start together neither can miss the other. A killed run's file counts only while
+# that process exists and still has the program name written in it. Boot empties this directory, and --purge spares it.
+run_name() { ps -p "$1" -o comm= 2>/dev/null || true; }
+RUN_FILES="/var/run/wardyn-desktop-install"
+run_name "$$" > "${RUN_FILES}.$$" || { echo "install.sh: could not write ${RUN_FILES}.$$" >&2; exit 1; }
+trap 'rm -f "${RUN_FILES}.$$"' EXIT
+for other in "${RUN_FILES}".*; do
+  pid="${other##*.}"
+  [ "${pid}" != "$$" ] || continue
+  was="$(cat "${other}" 2>/dev/null)" || was=""
+  now="$(run_name "${pid}")"
+  if { [ -n "${now}" ] || kill -0 "${pid}" 2>/dev/null; } \
+     && { [ -z "${was}" ] || [ -z "${now}" ] || [ "${was}" = "${now}" ]; }; then
+    echo "install.sh: another run of this installer (process ${pid}) is working on this device. Let it finish, then run this again." >&2
+    exit 1
+  fi
+  rm -f "${other}"
+done
+
 # ── uninstall ──────────────────────────────────────────────────────────────
 # Plain uninstall KEEPS /etc/wardyn/age.key and the Postgres volume, matching
 # dpkg/rpm convention, so a re-install recovers the device. --purge removes
