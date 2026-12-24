@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"syscall"
@@ -178,6 +179,12 @@ func (d *Driver) sweepMacVMOrphans(ctx context.Context, cutoff time.Time, isOrph
 	}
 	for _, de := range des {
 		dir := filepath.Join(c.Layout.RunsDir(), de.Name())
+		if c.deadNewDir(de.Name()) { // never a run, so not counted as one
+			if err := c.removeAll(dir); err != nil {
+				errs = append(errs, fmt.Errorf("docker: remove unfinished macOS VM run directory: %w", err))
+			}
+			continue
+		}
 		cfg, cerr := macvm.ReadRunConfig(dir)
 		runID, perr := uuid.Parse(cfg.RunID)
 		fi, ierr := de.Info()
@@ -232,17 +239,32 @@ type macCreate struct {
 	OwnerStart int64  `json:"owner_start"`
 }
 
-// writeMacCreate writes dir's macCreateFile for this process's create of runID.
-func (c *MacVMConfig) writeMacCreate(dir string, runID uuid.UUID) error {
-	start, err := admission.Self(c.Host, os.Getpid())
-	if err != nil {
-		return err
-	}
-	b, err := json.Marshal(macCreate{RunID: runID.String(), RunnerID: c.RunnerID, OwnerPID: os.Getpid(), OwnerStart: start})
+func writeMacCreate(dir string, m macCreate) error {
+	b, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, macCreateFile), b, 0o600)
+}
+
+// macNewDirPrefix starts the name a run directory has until its macCreateFile is written: the run's key, then
+// the pid and start time of the runnerd making it. os.MkdirTemp adds its own digits.
+func macNewDirPrefix(key string, pid int, start int64) string {
+	return fmt.Sprintf("%s.new-%d-%d-", key, pid, start)
+}
+
+// macNewDirName is that whole name. It is never a run's: a run directory is named by the key alone.
+var macNewDirName = regexp.MustCompile(`^[0-9a-f]{12}\.new-([0-9]+)-([0-9]+)-[0-9]+$`)
+
+// deadNewDir says whether name is a directory makeRunDir was still making when its runnerd ended.
+func (c *MacVMConfig) deadNewDir(name string) bool {
+	m := macNewDirName.FindStringSubmatch(name)
+	if m == nil {
+		return false
+	}
+	pid, perr := strconv.Atoi(m[1])
+	start, serr := strconv.ParseInt(m[2], 10, 64)
+	return perr == nil && serr == nil && pid != 0 && !c.alive(pid, start)
 }
 
 // unlaunchedRun is the run whose create died before its run.json, with key the name of its run directory: no

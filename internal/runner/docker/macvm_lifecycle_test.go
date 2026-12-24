@@ -439,3 +439,44 @@ func TestMacVMSweepFreesACreateThatDiedBeforeItsLedgerEntry(t *testing.T) {
 		t.Fatalf("the directory is still there: %v", err)
 	}
 }
+
+// A create that died before its directory said whose it is leaves only a directory of another name: the run's
+// next create goes through, and the sweep deletes the leftover once the runnerd its name holds is gone. A
+// directory whose name is not wholly the one a create makes stays.
+func TestMacVMSweepFreesARunDirectoryNeverFinished(t *testing.T) {
+	r := newMacRig(t)
+	runID := uuid.New()
+	start, err := admission.Self(r.c.Host, os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, runs := macvm.RunKey(runID.String()), r.c.Layout.RunsDir()
+	dead := macNewDirPrefix(key, 777, 5) + "1" // not in the process table
+	keep := []string{macNewDirPrefix(key, os.Getpid(), start) + "1", dead + "-copy", "saved-" + dead, key + ".new-1"}
+	for _, name := range append(keep, dead) {
+		if err := os.MkdirAll(filepath.Join(runs, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := r.c.makeRunDir(runID)
+	if err != nil {
+		t.Fatalf("the run's next create: %v", err)
+	}
+	if n, err := r.d.SweepOrphanedSandboxes(context.Background(), 0, func(uuid.UUID) bool { return true }); n != 0 || err != nil {
+		t.Fatalf("the sweep cleaned %d runs, %v, want 0", n, err)
+	}
+	if _, err := os.Lstat(filepath.Join(runs, dead)); !os.IsNotExist(err) {
+		t.Fatalf("the unfinished directory is still there: %v", err)
+	}
+	for _, name := range append(keep, filepath.Base(dir)) {
+		if _, err := os.Lstat(filepath.Join(runs, name)); err != nil {
+			t.Fatalf("the sweep deleted %s: %v", name, err)
+		}
+	}
+	if _, err := r.c.makeRunDir(runID); err == nil || !strings.Contains(err.Error(), "already at") {
+		t.Fatalf("a second create over the run's directory: %v", err)
+	}
+	if des, err := os.ReadDir(runs); err != nil || len(des) != len(keep)+1 {
+		t.Fatalf("the refused create left its own directory: %v, %v", des, err)
+	}
+}

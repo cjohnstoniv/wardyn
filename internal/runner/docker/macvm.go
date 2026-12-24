@@ -614,20 +614,32 @@ func (d *Driver) createMacVM(ctx context.Context, spec runner.SandboxSpec) (runn
 }
 
 // makeRunDir creates a run's directory, new: a directory already there (another run's whose id shares
-// the first 12 hex digits, or one a crash left) is refused, never reused. It says whose create it is.
+// the first 12 hex digits, or one a crash left) is refused, never reused. It appears under the run's name
+// already saying whose create it is, so a crash leaves either that or a macNewDirName directory.
 func (c *MacVMConfig) makeRunDir(runID uuid.UUID) (string, error) {
 	if err := os.MkdirAll(c.Layout.RunsDir(), 0o700); err != nil {
 		return "", fmt.Errorf("docker: macOS VM run directory: %w", err)
 	}
+	pid := os.Getpid()
+	start, err := admission.Self(c.Host, pid)
+	if err != nil {
+		return "", fmt.Errorf("docker: macOS VM run directory: %w", err)
+	}
 	dir := c.runDir(runID)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	tmp, err := os.MkdirTemp(c.Layout.RunsDir(), macNewDirPrefix(filepath.Base(dir), pid, start))
+	if err != nil {
+		return "", fmt.Errorf("docker: macOS VM run directory: %w", err)
+	}
+	err = writeMacCreate(tmp, macCreate{RunID: runID.String(), RunnerID: c.RunnerID, OwnerPID: pid, OwnerStart: start})
+	if err == nil {
+		// os.Rename refuses a directory that is there, and the system one that holds anything if it came since.
+		err = os.Rename(tmp, dir)
+	}
+	if err != nil {
+		_ = os.RemoveAll(tmp)
 		if errors.Is(err, os.ErrExist) {
 			return "", fmt.Errorf("docker: a macOS VM run directory is already at %s", dir)
 		}
-		return "", fmt.Errorf("docker: macOS VM run directory: %w", err)
-	}
-	if err := c.writeMacCreate(dir, runID); err != nil {
-		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("docker: macOS VM run directory: %w", err)
 	}
 	return dir, nil
