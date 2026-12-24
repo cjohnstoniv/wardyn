@@ -12,7 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
+	"regexp"
 
 	"github.com/moby/moby/client"
 
@@ -22,11 +22,17 @@ import (
 // componentVMProbe is a start-up probe's container (ProbeVM, ProbeWindowsVM). No run owns one.
 const componentVMProbe = "vmprobe"
 
-// The marks os.MkdirTemp names carry: a probe's directory in the state directory, and an image conversion's in
-// its image cache.
+// What os.MkdirTemp puts its own digits after: a probe's directory in the state directory, and an image
+// conversion's, after the image id, in its image cache.
 const (
 	vmProbeDirPrefix = "probe-"
 	vmImageTmpMark   = ".tmp-"
+)
+
+// The whole names those make. A directory with any other name is not known to be a leftover.
+var (
+	vmProbeDirName = regexp.MustCompile(`^` + regexp.QuoteMeta(vmProbeDirPrefix) + `[0-9]+$`)
+	vmImageTmpName = regexp.MustCompile(`^[0-9a-f]{64}` + regexp.QuoteMeta(vmImageTmpMark) + `[0-9]+$`)
 )
 
 // probeLabels are a start-up probe container's, which name its runner and deployment.
@@ -58,16 +64,16 @@ func (d *Driver) SweepVMStartLeftovers(ctx context.Context, stateDir string) err
 		}
 	}
 	images := filepath.Join(stateDir, "images")
-	for _, p := range [][2]string{{stateDir, vmProbeDirPrefix}, {filepath.Join(images, vmImageCacheFormat), vmImageTmpMark}, {filepath.Join(images, winVMImageCacheFormat), vmImageTmpMark}} {
-		des, err := os.ReadDir(p[0])
+	for dir, name := range map[string]*regexp.Regexp{stateDir: vmProbeDirName, filepath.Join(images, vmImageCacheFormat): vmImageTmpName, filepath.Join(images, winVMImageCacheFormat): vmImageTmpName} {
+		des, err := os.ReadDir(dir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("docker: read the VM state directory: %w", err))
 		}
 		for _, de := range des {
-			if !de.IsDir() || !strings.Contains(de.Name(), p[1]) {
+			if !de.IsDir() || !name.MatchString(de.Name()) {
 				continue
 			}
-			if err := os.RemoveAll(filepath.Join(p[0], de.Name())); err != nil {
+			if err := os.RemoveAll(filepath.Join(dir, de.Name())); err != nil {
 				errs = append(errs, fmt.Errorf("docker: remove a leftover VM directory: %w", err))
 			}
 		}

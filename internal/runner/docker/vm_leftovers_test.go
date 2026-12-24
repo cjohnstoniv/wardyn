@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -40,12 +41,16 @@ func TestSweepVMStartLeftovers(t *testing.T) {
 		}
 		f.listItems = append(f.listItems, container.Summary{ID: name, Labels: l})
 	}
-	state := t.TempDir()
+	state, id := t.TempDir(), strings.Repeat("0a1b", 16)
 	dirs := map[string]bool{ // whether the start keeps it
 		"probe-123":                          false,
-		"images/v2/0a1b.tmp-99":              false,
-		"images/win1/0a1b.tmp-98":            false,
-		"images/v2/0a1b":                     true,
+		"images/v2/" + id + ".tmp-99":        false,
+		"images/win1/" + id + ".tmp-98":      false,
+		"images/v2/" + id:                    true,
+		"saved-probe-1":                      true,
+		"probe-1-output":                     true,
+		"images/v2/saved.tmp-1":              true,
+		"images/v2/" + id + ".tmp-copy":      true,
 		"runs/" + uuid.NewString():           true,
 		"runs/" + uuid.NewString() + "/disk": true,
 	}
