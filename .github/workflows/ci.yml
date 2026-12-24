@@ -4428,7 +4428,7 @@ jobs:
           title="ci: a push run failed on main"
           # Deduplicate by title: a lane that stays broken appends to one
           # issue, not one per push.
-          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number,title | jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Still failing: $RUN_URL"
           else

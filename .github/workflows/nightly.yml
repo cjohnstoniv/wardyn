@@ -3503,7 +3503,7 @@ jobs:
           set -euo pipefail
           failed="$(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS_JSON" | paste -sd ',' - | sed 's/,/, /g')"
           title="nightly: the published-image scan failed"
-          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number,title | jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Still failing (${failed:-no job reported failure}): $RUN_URL"
           else
@@ -4398,7 +4398,7 @@ jobs:
           title="nightly: a governed e2e lane is failing"
           # Deduplicate by title: a lane that stays broken for a week should
           # append to one issue, not open seven.
-          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number,title | jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Still failing (${failed:-no job reported failure}): $RUN_URL"
           else
