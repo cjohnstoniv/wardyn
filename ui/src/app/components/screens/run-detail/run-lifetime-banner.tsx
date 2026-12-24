@@ -288,9 +288,9 @@ export function RunLifetimeBanner({
     // ---- Lost (reboot / outage): kept, no network, Revive as the owner ----
     if (run.lost_reason === "reboot" || run.lost_reason === "outage") {
       const outage = run.lost_reason === "outage";
-      // M4 (PR #1317 review): no k8s revive in 0.8 (L6) — a node-restarted run
-      // keeps only what a drive holds, and there is nothing here to revive.
-      const k8s = run.runner_target === "k8s";
+      // A node restart on Kubernetes keeps only what a drive holds, so there is nothing to revive. A run lost
+      // to an outage there keeps its agent pod and can be.
+      const k8s = !outage && run.runner_target === "k8s";
       return (
         <Banner data-testid="run-lifetime-lost" tone="danger" title={RL.LOST_TITLE} body={outage || k8s ? undefined : run.ends_at ? RL.lostBody(weekdayClock(run.ends_at)) : undefined}>
           {k8s ? (
@@ -308,9 +308,6 @@ export function RunLifetimeBanner({
           )}
           {canAct && (
             <div className="mt-2.5 flex flex-wrap gap-2">
-              {/* F18 (PR #1317 round-2 review): no revive on k8s in 0.8 (L6) —
-                  Revive/Extend stay Docker-only, but the owner can still End
-                  the run either way. */}
               {!k8s && (
                 <>
                   <Button size="sm" onClick={() => void revive()} disabled={busy}>
