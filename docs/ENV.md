@@ -2537,7 +2537,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A missing file or content with no parseable certificate refuses boot naming the var; unset is byte-identical to today (system roots only).
 - A group- or world-writable file logs a boot warning naming the path, the mode and `chmod 644`; `WARDYN_TRUSTED_CA_REFUSE_WRITABLE` refuses it instead.
 - Reaches three trust boundaries.
-- `wardynd`'s OWN outbound TLS (mutates the shared `http.DefaultTransport` — GitHub App, OIDC, the audit webhook sink all ride it).
+- `wardynd`'s OWN outbound TLS (mutates the shared `http.DefaultTransport` — GitHub App, OIDC, the audit webhook sink all ride it). An issuer portal's discovery and key fetch does not: see [Portals with their own identity issuer](operations/api-tokens.md#portals-with-their-own-identity-issuer).
 - The `wardyn-proxy` sidecar's forwarding transport (forwarded per run as `trusted_ca_pem` in the proxy config).
 - And every sandbox's own CA trust (appended to `WARDYN_MITM_CA_PEM`, below).
 - **The re-originating proxy needs this too:** the Phase B AWS-SSO MITM lane (`WARDYN_AWS_SSO_PROXY_INJECT`, above) terminates and re-originates `portal.sso.<region>` on that SAME sidecar forwarding transport.
