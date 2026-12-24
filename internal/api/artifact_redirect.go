@@ -29,8 +29,11 @@ import (
 // a token can be injected on the wire (the sandbox never holds it). A zero plan
 // means "no redirect configured" — dispatch is unchanged.
 type artifactRedirectPlan struct {
-	env        map[string]string       // go GOPROXY/GOSUMDB (env-honoring)
-	configB64  string                  // per-tool config files, agent-run materializes
+	env       map[string]string // go GOPROXY/GOSUMDB (env-honoring)
+	configB64 string            // per-tool config files, agent-run materializes
+	// otherEnv and otherB64 are the same for the ecosystems the run's egress does not name (splitMirrorsByReach).
+	otherEnv   map[string]string
+	otherB64   string
 	injections []runner.InjectionGrant // proxy-side token injections (api_key grants)
 	// mitmHosts is "host:port" (net.JoinHostPort) — NOT a bare host — for each
 	// corp mirror to TLS-MITM for token injection, so the proxy's MITM-eligibility
@@ -203,6 +206,20 @@ func artifactBaseURLsFor(sc types.SiteConfig, decisions []redirectDecision) map[
 		out[eco] = r.To
 	}
 	return out
+}
+
+// splitMirrorsByReach splits bases (ecosystem -> mirror URL) by whether have, the run's egress host set, names one of
+// the ecosystem's public registries or the mirror itself.
+func splitMirrorsByReach(bases map[string]string, have map[string]bool) (reached, other map[string]string) {
+	reached, other = map[string]string{}, map[string]string{}
+	for eco, to := range bases {
+		if runReachesAny(have, hostrules.PublicRegistryHosts(eco)) || runReachesAny(have, []string{hostrules.HostOf(to)}) {
+			reached[eco] = to
+		} else {
+			other[eco] = to
+		}
+	}
+	return reached, other
 }
 
 // redirectVerdict is what the stored redirects' readers decide about one row. There is one answer per row,
@@ -464,13 +481,12 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 	// The run's verdicts decide its tool config and checksum-database setting too, not the stored rows alone: a
 	// row refused on this run supplies neither a mirror nor a GOSUMDB.
 	decisions := decideRedirects(sc, have)
-	files, env := hostrules.EmitArtifactConfig(artifactBaseURLsFor(sc, decisions), artifactGoSumDBOffFor(sc, decisions), proxyURL)
-	if len(env) > 0 {
-		plan.env = env
-	}
-	if len(files) > 0 {
-		plan.configB64 = encodeArtifactConfig(files)
-	}
+	reached, other := splitMirrorsByReach(artifactBaseURLsFor(sc, decisions), have)
+	goSumDBOff := artifactGoSumDBOffFor(sc, decisions)
+	files, env := hostrules.EmitArtifactConfig(reached, goSumDBOff, proxyURL)
+	plan.env, plan.configB64 = env, encodeArtifactConfig(files)
+	files, env = hostrules.EmitArtifactConfig(other, goSumDBOff, proxyURL)
+	plan.otherEnv, plan.otherB64 = env, encodeArtifactConfig(files)
 
 	// Which stored secrets exist: token injection degrades to redirect-only when
 	// the referenced secret is absent (never fail the run on a dangling ref).

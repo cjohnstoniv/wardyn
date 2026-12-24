@@ -1365,6 +1365,7 @@ What `approve_each` does not cover or costs:
 - A run names stored components by `components[].id`. It carries at most 8.
 - A definition holds `hosts` (up to 32), `secrets` (up to 8) and plain `config` variables (up to 32 keys). It may carry a `description`: one plain line of up to 500 characters that New Run shows on the component's card.
 - A definition may carry an `image`: the image a run must use to attach the component. A reference with a tag or a digest asks for that image, and one without asks for any tag or digest of its repository. A run whose image does not meet it is refused `component_image_unmet`. The requirement never changes the run's image.
+- That requirement is held against the organisation's default image for the run. On a runner of another architecture, that image's `@arm64` or `@amd64` entry in `WARDYN_AGENT_IMAGES` starts instead and is not checked again. An image named in the run is never swapped this way.
 - Each secret names one stored secret and one delivery:
 
 | `delivery.mode` | What the secret does | The grant it becomes |
@@ -1627,6 +1628,8 @@ In-kernel controls for the run. A layer below can only turn enforcement on, neve
   - a non-interactive run resolved to autonomy level `L1` under a governance profile's rubric has it derived down to `hold` regardless of what was requested,
   - and the 201 carries a warning saying so (an agent with no tool-approval lane is refused instead)
   - See [three-roles.md § Three roles, and who sets the walls](operations/three-roles.md#three-roles-and-who-sets-the-walls) for the rubric that decides it.
+- A held call is shown to the approver whole. One over 32 KiB can't be approved: it is refused, and the agent is told to split it. A rule can still allow it.
+- Held calls are asked about one at a time: the agent's next call waits until the first is decided.
 - The level never rewrites `tool_rules`, but it decides whether they take effect.
 - A background Claude Code run whose resolved policy holds, denies or sets `approve_each` on any tool is routed through the tool gate automatically. So is one where the person set a tool rule or default.
   - Tools the rules do not name keep running without a prompt: when the policy has no `*` rule of its own, the routed run's default is `*: allow`, with provenance `posture`. A policy `*` rule stays in force.

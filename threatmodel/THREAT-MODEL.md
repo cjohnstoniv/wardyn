@@ -699,8 +699,8 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
   - the route accepts kind `tool_call` and nothing else,
   - an approval naming neither a tool nor a command is refused rather than persisted as an
     undecidable card,
-  - and every field is capped for the human who reads it (64 KiB body, 4 KiB `cmd`, 128 B tool
-    name, 32 env NAMES — values never cross).
+  - and every field is capped for the human who reads it (512 KiB body, 32 KiB `cmd`, 128 B tool
+    name, 32 env NAMES — values never cross); a call longer than that is refused, never shown in part.
 - What is NOT bounded is VOLUME: nothing rate-limits how many approvals one run may raise, so
   approval flooding/fatigue (AGENT-THREAT-MODEL row 13) is the live attack here.
 - And the operator's lever is `tool_rules` — a `deny` answers proxy-side without waking anyone.
@@ -1771,7 +1771,7 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
         - Compose default: the dedicated `${WARDYN_NS:-wardyn}-envbuild` bridge (`WARDYN_ENVBUILD_BUILD_NETWORK` in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml)).
         - Bare-binary and host mode default to `none` (`effectiveBuildNetwork`, [`internal/envbuild/builder.go`](../internal/envbuild/builder.go)).
         - Never `host` by default — `host` would additionally reach the loopback-published control-plane Postgres and admin API, and stays a warned-against override.
-        - The registry sidecar is multi-homed and unauthenticated (the `registry` service in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml)): a named residual, reachable by the build container on the envbuild bridge.
+        - The registry sidecar is multi-homed and unauthenticated (the `registry` service in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml)): a named residual, reachable by the build container on the envbuild bridge. A build can read or remove another build's image, not replace it: each is pulled by the digest its own build logged (`pushedDigest`).
         - Accepted and structural: the same trust an operator places in any build step run on their behalf.
         - See §1's "Repo-supplied devcontainer/build content", boundary B8, and [`docs/OPERATIONS.md`](../docs/OPERATIONS.md) "A named Anthropic integration bakes the claude-code CLI".
       - **Wrap-only is enforced, not assumed** (the ONBUILD preflight + self-pull, §4) — that closes the ONBUILD class only.
@@ -4900,10 +4900,11 @@ multi-tenant deployment. Not an unconditional default: the shipped policy floor 
          shared-kernel runc/crun/sysbox, or gVisor/`runsc`, which is the CC2 tier.
        - Because that would be a silent downgrade rather than a choice.
 - Install floor at Kata **v3.31.0** (`wardyn setup vault`) **[shipped]**: refuses (fail closed) to
-  install an older release — whether resolved from GitHub's `latest` or an explicit
-  `WARDYN_KATA_VERSION` override —
+  install an older release, an explicit `WARDYN_KATA_VERSION` override included —
   - closing CVE-2026-44210/-47243 (a permissive virtio-fs config lets a compromised Kata guest
     reach host-root via virtiofsd).
+  - The default release's archive is checked against a pinned sha256 before it is unpacked as root; another
+    version is checked only when `WARDYN_KATA_SHA256` is set.
 - No pass-through for the dangerous
   `io.katacontainers.config.hypervisor.virtio_fs_extra_args` / `kernel_params`
   override annotations **[shipped]**:

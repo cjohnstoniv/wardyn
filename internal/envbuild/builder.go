@@ -15,6 +15,7 @@ package envbuild
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,7 +74,7 @@ const (
 
 	// envPushedRef overrides the repository ADDRESS the finalize stage pulls the pushed base from,
 	// when the host daemon reaches the registry differently than the build container (see
-	// docs/ENVBUILD.md); it names an address only — the per-build tag is always appended on top.
+	// docs/ENVBUILD.md); it names an address only — the pushed digest is always appended on top.
 	envPushedRef = "WARDYN_ENVBUILD_PUSHED_REF"
 
 	// envRegistryInsecure opts envbuilder's registry traffic out of TLS verification
@@ -94,6 +95,9 @@ type Builder struct {
 	liveBuilds liveBuildTracker // in-flight build container IDs; see reaper.go
 	// reuseIDs maps a reuse key to the ID of the image this process built for it (reuse.go).
 	reuseIDs sync.Map
+	// baseUses is the pushed bases' local references in use or being removed (holdPushedBase).
+	baseMu   sync.Mutex
+	baseUses map[string]*baseUse
 
 	// EnvbuilderImage is the envbuilder OCI image reference to use. Defaults to defaultEnvbuilderImage.
 	EnvbuilderImage string
@@ -184,8 +188,8 @@ func (b *Builder) Build(ctx context.Context, spec BuildSpec) (Built, error) {
 // runBuildAndFinalize drives the container lifecycle shared by Build and BuildFromDevcontainerFiles:
 // preflight, timeout, create/start/wait, always-force-remove, optional log streaming, and finalize.
 // contextTar, when non-nil, is streamed into the container at contextTarDest before start (a bind
-// mount cannot carry it). buildTag is this build's per-build push tag, pulled back via pushedBaseRef
-// so concurrent builds on one CacheRepo never collide.
+// mount cannot carry it). buildTag is this build's per-build push tag, so concurrent builds on one
+// CacheRepo never collide; the image is pulled back by the digest the build pushed (pushedDigest).
 func (b *Builder) runBuildAndFinalize(ctx context.Context, env []string, extraBinds []string, contextTar io.Reader, contextTarDest string, logSink io.Writer, outputTag, buildTag string) (Built, error) {
 	// Registry PUSH is the only delivery path; fail closed with no registry set.
 	if err := b.requireCacheRepo(); err != nil {
@@ -312,15 +316,74 @@ func (b *Builder) runBuildAndFinalize(ctx context.Context, env []string, extraBi
 		<-streamDone
 	}
 
-	// envbuilder has pushed the base to its per-build ref; layer Wardyn's runner tools onto it.
+	// envbuilder has pushed the base; layer Wardyn's runner tools onto exactly the image it reported pushing.
 	// pullParent=true: the base was just pushed, so finalize must pull it fresh.
-	baseRef := b.pushedBaseRef(buildTag)
-	defer b.untagPerBuildBase(ctx, baseRef)
+	digest, err := b.pushedDigest(ctx, containerID)
+	if err != nil {
+		return Built{}, err
+	}
+	baseRef := b.pushedBaseRef(digest)
+	release, err := b.holdPushedBase(ctx, baseRef)
+	if err != nil {
+		return Built{}, err
+	}
+	defer release()
 	return b.finalizeImage(ctx, baseRef, outputTag, toolsDir, logSink, true)
 }
 
-// untagPerBuildBase drops the local tag finalize pulled its FROM base under (docker rmi only untags;
-// shared layers and the output tag stay intact), else every build leaves a tag pinning a base image
+// baseUse is one pushed base's local reference: the builds that use it, 0 while the last one's removal of it runs,
+// and gone, closed once that removal is over.
+type baseUse struct {
+	users int
+	gone  chan struct{}
+}
+
+// holdPushedBase counts a build that uses baseRef locally until the returned func ends it. Builds that pushed an
+// identical image pull the same digest, so only the last one drops the reference; a build that starts meanwhile
+// waits for that, as long as its ctx lasts, and then pulls again. baseMu is never held through the daemon call, so a
+// slow removal delays no build of another image.
+func (b *Builder) holdPushedBase(ctx context.Context, baseRef string) (func(), error) {
+	for {
+		b.baseMu.Lock()
+		use := b.baseUses[baseRef]
+		if use == nil {
+			use = &baseUse{gone: make(chan struct{})}
+			if b.baseUses == nil {
+				b.baseUses = map[string]*baseUse{}
+			}
+			b.baseUses[baseRef] = use
+		} else if use.users == 0 {
+			b.baseMu.Unlock()
+			select {
+			case <-use.gone:
+				continue
+			case <-ctx.Done():
+				return nil, fmt.Errorf("envbuild: build cancelled or timed out while an earlier build's copy of the same image was removed: %w", ctx.Err())
+			}
+		}
+		use.users++
+		b.baseMu.Unlock()
+		return func() { b.releasePushedBase(ctx, baseRef, use) }, nil
+	}
+}
+
+func (b *Builder) releasePushedBase(ctx context.Context, baseRef string, use *baseUse) {
+	b.baseMu.Lock()
+	use.users--
+	last := use.users == 0
+	b.baseMu.Unlock()
+	if !last {
+		return
+	}
+	b.untagPerBuildBase(ctx, baseRef)
+	b.baseMu.Lock()
+	delete(b.baseUses, baseRef)
+	b.baseMu.Unlock()
+	close(use.gone)
+}
+
+// untagPerBuildBase drops the local reference finalize pulled its FROM base under (docker rmi only untags;
+// shared layers and the output tag stay intact), else every build leaves one pinning a base image
 // against prune. Best-effort, run on the failed path too, and detached from ctx with its own short bound.
 func (b *Builder) untagPerBuildBase(ctx context.Context, baseRef string) {
 	if strings.TrimSpace(baseRef) == "" {
@@ -604,8 +667,9 @@ var ErrRefUnsupported = errors.New("envbuild: a devcontainer build can't use a b
 var ErrDevcontainerPathUnsupported = errors.New("envbuild: a devcontainer build can't use a devcontainer path yet: the image builder always reads the repository's default devcontainer. Remove the path to build the default one")
 
 // validateBuildInput enforces a scheme allowlist on the caller-supplied git URL/ref: file://,
-// ext::<cmd>, and ssh:// transports enable host file disclosure, RCE, or key abuse. Only https://
-// and git:// clones are permitted; a ref or a devcontainer path is refused outright.
+// ext::<cmd>, and ssh:// transports enable host file disclosure, RCE, or key abuse, and git:// is
+// unauthenticated, so the network path could replace what the build runs. Only https:// clones are
+// permitted; a ref or a devcontainer path is refused outright.
 func validateBuildInput(spec BuildSpec) error {
 	// Bound every caller-supplied string so a pathological spec cannot smuggle a huge/crafted value into envbuilder's environment or git's argv.
 	for _, f := range []struct{ name, val string }{
@@ -631,11 +695,9 @@ func validateBuildInput(spec BuildSpec) error {
 	if strings.ContainsAny(u, " \t\r\n\x00") {
 		return fmt.Errorf("envbuild: RepoURL contains illegal whitespace/control characters")
 	}
-	lower := strings.ToLower(u)
-	allowed := strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "git://")
-	if !allowed {
-		return fmt.Errorf("envbuild: RepoURL scheme not allowed (%q); only https:// and git:// "+
-			"remote clones are permitted (file://, ssh://, and ext:: transports are rejected)", u)
+	if !strings.HasPrefix(strings.ToLower(u), "https://") {
+		return fmt.Errorf("envbuild: RepoURL scheme not allowed (%q); only https:// clones are permitted "+
+			"(git://, file://, ssh://, and ext:: transports are rejected): use the repository's https:// address", u)
 	}
 	// Reject `ext::`/`fd::`/any `<transport>::` helper smuggled past the prefix check, plus the scp-like `user@host:path` form git treats as ssh.
 	if strings.Contains(u, "::") {
@@ -796,18 +858,12 @@ func (b *Builder) newPushRef() (pushRepo, tag string) {
 	return repo + ":" + tag, tag
 }
 
-// pushedBaseRef is the registry reference the finalize stage pulls FROM: this build's own per-build
-// tag, resolved against whichever repository the host daemon reaches that registry at.
-// WARDYN_ENVBUILD_PUSHED_REF overrides only the repository address; buildTag is always appended on top.
-func (b *Builder) pushedBaseRef(buildTag string) string {
-	repo := strings.TrimSpace(os.Getenv(envPushedRef))
-	if repo == "" {
-		repo = strings.TrimSpace(b.CacheRepo)
-	}
-	if repo == "" || buildTag == "" {
-		return repo
-	}
-	return repo + ":" + buildTag
+// pushedBaseRef is the registry reference the finalize stage pulls FROM: the image with this digest in
+// whichever repository the host daemon reaches that registry at. WARDYN_ENVBUILD_PUSHED_REF overrides
+// only the repository address.
+func (b *Builder) pushedBaseRef(digest string) string {
+	repo := cmp.Or(strings.TrimSpace(os.Getenv(envPushedRef)), strings.TrimSpace(b.CacheRepo))
+	return repo + "@" + digest
 }
 
 // finalizeInput is one finalize stage's input: the base it builds FROM, the base digest it records, and the
@@ -844,18 +900,14 @@ func (b *Builder) prepareFinalize(ctx context.Context, baseRef, toolsDir string,
 	if err != nil {
 		return finalizeInput{}, err
 	}
-	// A BYOI wrap (pullBase=false) builds FROM the image ID the preflight inspected: its tag is shared, and a refresh
-	// that pulls it again in between must not hand the build an image the preflight never saw. The digest the image
-	// was pulled as, when it has one, is the record of what was wrapped. The stage-1 base is this build's own
-	// per-build push ref, which nothing else moves, and keeps its tag.
-	from, baseDigest := baseRef, ""
-	if !pullBase {
-		from = baseID
-		if digestRef != "" {
-			baseDigest = digestRef[strings.LastIndex(digestRef, "@")+1:]
-		}
+	// Build FROM the image ID the preflight inspected: a BYOI tag is shared, and a refresh that pulls it again in
+	// between must not hand the build an image the preflight never saw. The digest a BYOI image was pulled as, when
+	// it has one, is the record of what was wrapped.
+	baseDigest := ""
+	if !pullBase && digestRef != "" {
+		baseDigest = digestRef[strings.LastIndex(digestRef, "@")+1:]
 	}
-	tarCtx, err := buildFinalizeContext(from, toolsDir)
+	tarCtx, err := buildFinalizeContext(baseID, toolsDir)
 	if err != nil {
 		return finalizeInput{}, err
 	}
@@ -863,7 +915,7 @@ func (b *Builder) prepareFinalize(ctx context.Context, baseRef, toolsDir string,
 	if err != nil {
 		return finalizeInput{}, fmt.Errorf("envbuild: read the finalize context: %w", err)
 	}
-	return finalizeInput{from: from, baseDigest: baseDigest, context: data}, nil
+	return finalizeInput{from: baseID, baseDigest: baseDigest, context: data}, nil
 }
 
 // runFinalize builds in under outputTag, with labels on the image (nil for none).

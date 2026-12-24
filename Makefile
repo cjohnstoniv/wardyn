@@ -539,7 +539,7 @@ test-conformance-stub: ## Run the driver-agnostic conformance honesty stub (no c
 # ambient daemon and runs just that package, so the assumption is validated
 # automatically. Bounded to internal/envbuild (single test, 15m cap).
 #
-# Networking: the build container must reach the loopback git daemon + registry
+# Networking: the build container must reach the loopback git server + registry
 # the test stands up on 127.0.0.1. That only works under HOST networking, and
 # only when the daemon shares the host network namespace — a host-native dockerd
 # (ubuntu-latest CI, or a native local dockerd). The test defaults to "host"

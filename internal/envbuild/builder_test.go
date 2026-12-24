@@ -127,30 +127,126 @@ func TestBuildEnv_NoCacheVarsWhenCacheRepoEmpty(t *testing.T) {
 // pushedBaseRef newPushRef: per-build push-ref composition
 // ---------------------------------------------------------------------------
 
-func TestPushedBaseRef_NoOverrideUsesCacheRepoPlusTag(t *testing.T) {
+// The override names a REPOSITORY ADDRESS (e.g. compose's host-loopback path to the same registry the build
+// container reaches by service name), not a fixed ref: the pushed digest still goes on top.
+func TestPushedBaseRef(t *testing.T) {
 	b := newWithClient(newFakeEnvbuilderDocker(), "envbuilder:test", "registry.example.com/wardyn-cache")
-	t.Setenv(envPushedRef, "")
-
-	got := b.pushedBaseRef("deadbeef")
-	want := "registry.example.com/wardyn-cache:deadbeef"
-	if got != want {
-		t.Errorf("pushedBaseRef(%q) = %q, want %q", "deadbeef", got, want)
+	for override, repo := range map[string]string{
+		"":                                    "registry.example.com/wardyn-cache",
+		"127.0.0.1:5010/wardyn/devcontainers": "127.0.0.1:5010/wardyn/devcontainers",
+	} {
+		t.Setenv(envPushedRef, override)
+		if got, want := b.pushedBaseRef(fakePushedDigest), repo+"@"+fakePushedDigest; got != want {
+			t.Errorf("pushedBaseRef with override %q = %q, want %q", override, got, want)
+		}
 	}
 }
 
-// The override names a REPOSITORY ADDRESS (e.g. compose's host-loopback path
-// to the same registry the build container reaches by service name), not a
-// fixed ref — the per-build tag must still compose on top, or every build
-// would collapse back onto the override's one shared ref (again, just
-// relocated to the override instead of CacheRepo).
-func TestPushedBaseRef_EnvOverrideComposesWithPerBuildTag(t *testing.T) {
-	b := newWithClient(newFakeEnvbuilderDocker(), "envbuilder:test", "registry.example.com/wardyn-cache")
-	t.Setenv(envPushedRef, "127.0.0.1:5010/wardyn/devcontainers")
+// Every build can write to the cache registry, so finalize pulls by the digest this build's own log reports and
+// never by tag; a build whose log names none fails before anything is pulled.
+func TestBuild_PullsThePushedDigestNeverATag(t *testing.T) {
+	t.Setenv(envPushedRef, "")
+	layer, final := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	line := func(d string) string { return "#2: Pushed registry.example.com/wardyn-cache@" + d + "\n" }
+	for _, tc := range []struct{ name, log, want string }{
+		{"last push wins", line(layer) + line(final), final},
+		{"after an over-long line", strings.Repeat("x", 1<<20) + "\n" + line(final) + "=== No postCreateCommand", final},
+		{"split across the reader's parts", line(layer) + strings.Repeat("x", 4096-40) + " " + line(final), final},
+		{"no digest", "#2: Pushed image!\n", ""},
+		{"short digest", "#2: Pushed registry.example.com/wardyn-cache@sha256:abc\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeEnvbuilderDocker()
+			f.logsBody = dockerFrame(1, tc.log)
+			_, err := newPushBuilder(t, f).Build(t.Context(), BuildSpec{RepoURL: "https://github.com/example/repo", OutputImageTag: "wardyn-ws:abc"})
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "digest") || len(f.pulledRefs) != 0 || f.imageBuildCalled {
+					t.Fatalf("err = %v, pulled %v, wrapped %v; want a refusal before any pull", err, f.pulledRefs, f.imageBuildCalled)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if want := []string{"registry.example.com/wardyn-cache@" + tc.want}; !slices.Equal(f.pulledRefs, want) {
+				t.Fatalf("pulled %v, want %v", f.pulledRefs, want)
+			}
+		})
+	}
+}
 
-	got := b.pushedBaseRef("deadbeef")
-	want := "127.0.0.1:5010/wardyn/devcontainers:deadbeef"
-	if got != want {
-		t.Errorf("pushedBaseRef(%q) = %q, want %q (override must compose with the per-build tag, not replace it)", "deadbeef", got, want)
+// Two builds that pushed an identical image share its local reference: the one that ends first leaves it for the
+// other, here between that one's pull and its inspect, and the last one drops it.
+func TestBuild_IdenticalBasesShareTheLocalReference(t *testing.T) {
+	t.Setenv(envPushedRef, "")
+	f := newFakeEnvbuilderDocker()
+	b := newPushBuilder(t, f)
+	ref := b.pushedBaseRef(fakePushedDigest)
+	build := func(tag string) error {
+		_, err := b.Build(t.Context(), BuildSpec{RepoURL: "https://github.com/example/repo", OutputImageTag: tag})
+		return err
+	}
+	f.afterPull = func() {
+		f.afterPull = nil
+		if err := build("wardyn-ws:first"); err != nil {
+			t.Errorf("the build that ends first: %v", err)
+		}
+		if f.removedImage(ref) {
+			t.Error("the first build dropped the reference the other still uses")
+		}
+	}
+	if err := build("wardyn-ws:second"); err != nil {
+		t.Errorf("the build that was between its pull and its inspect: %v", err)
+	}
+	if !f.removedImage(ref) {
+		t.Error("the last build left the local reference")
+	}
+}
+
+// A slow removal of one base holds up only a build of the same base, and that one no longer than its own context.
+func TestHoldPushedBase_SlowRemovalDelaysNoOtherBase(t *testing.T) {
+	const slow, other = "reg/cache@sha256:slow", "reg/cache@sha256:other"
+	f := newFakeEnvbuilderDocker()
+	b := newPushBuilder(t, f)
+	hold := func(ref string) func() {
+		t.Helper()
+		release, err := b.holdPushedBase(t.Context(), ref)
+		if err != nil {
+			t.Fatalf("hold %s: %v", ref, err)
+		}
+		return release
+	}
+	started, finish := make(chan struct{}), make(chan struct{})
+	slowRemovals := 0
+	f.beforeRemove = func(ref string) {
+		if ref == slow {
+			if slowRemovals++; slowRemovals == 1 {
+				close(started)
+				<-finish
+			}
+		}
+	}
+	go hold(slow)()
+	<-started
+
+	hold(other)()
+	if !f.removedImage(other) {
+		t.Error("the other base was not removed while the slow removal ran")
+	}
+	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := b.holdPushedBase(short, slow); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a wait for the same base past its context = %v, want the deadline", err)
+	}
+
+	close(finish)
+	release := hold(slow) // waits for the removal, then uses the base afresh
+	if !f.removedImage(slow) {
+		t.Error("the base was handed out before its removal ended")
+	}
+	release()
+	if slowRemovals != 2 || len(b.baseUses) != 0 {
+		t.Errorf("%d removals, references left %v; want 2 and none", slowRemovals, b.baseUses)
 	}
 }
 
@@ -162,20 +258,8 @@ func TestNewPushRef_EmptyCacheRepoReturnsEmpty(t *testing.T) {
 	}
 }
 
-// TestBuild_ConcurrentBuildsUsePerBuildPushRef pins a confinement bypass
-// (HIGH): two builds sharing a Builder — and therefore its one CacheRepo —
-// must never resolve the same registry ref for envbuilder's push and
-// finalize's pull-back. If pushedBaseRef() were a pure function of
-// b.CacheRepo alone, identical on every call regardless of which build made
-// it, a workspace-B push landing between workspace A's envbuilder-push and
-// finalize-pull would get silently pulled and permanently tagged as workspace
-// A's image (finalizeImage's pullBase=true pull is unconditional "pull
-// fresh", so there is no re-validation step to catch it).
-//
-// This test needs no real goroutines: a CacheRepo-only ref is identical on
-// every call regardless of timing, so two sequential builds expose it
-// deterministically — both builds' push/pull refs would compare equal. Each
-// build gets its own random-tagged ref.
+// Two builds sharing a Builder, and so its one CacheRepo, must push to different refs. A CacheRepo-only ref is
+// identical on every call whatever the timing, so two sequential builds show it.
 func TestBuild_ConcurrentBuildsUsePerBuildPushRef(t *testing.T) {
 	f := newFakeEnvbuilderDocker()
 	b := newPushBuilder(t, f)
@@ -186,14 +270,12 @@ func TestBuild_ConcurrentBuildsUsePerBuildPushRef(t *testing.T) {
 		t.Fatalf("Build A: %v", err)
 	}
 	envA := append([]string(nil), f.lastEnv...)
-	pulledA := append([]string(nil), f.pulledRefs...)
 
 	specB := BuildSpec{RepoURL: "https://github.com/example/workspace-b", OutputImageTag: "wardyn-ws:b"}
 	if _, err := b.Build(t.Context(), specB); err != nil {
 		t.Fatalf("Build B: %v", err)
 	}
 	envB := f.lastEnv
-	pulledB := f.pulledRefs
 
 	pushRefA := envValue(envA, "ENVBUILDER_CACHE_REPO")
 	pushRefB := envValue(envB, "ENVBUILDER_CACHE_REPO")
@@ -206,21 +288,6 @@ func TestBuild_ConcurrentBuildsUsePerBuildPushRef(t *testing.T) {
 	const wantPrefix = "registry.example.com/wardyn-cache"
 	if !strings.HasPrefix(pushRefA, wantPrefix) || !strings.HasPrefix(pushRefB, wantPrefix) {
 		t.Fatalf("push refs must still target CacheRepo %q: A=%q B=%q", wantPrefix, pushRefA, pushRefB)
-	}
-
-	// finalizeImage's pullBase=true path (pull the freshly-pushed base before
-	// wrapping) must pull the SAME per-build ref THIS build was just told to
-	// push to — never the other workspace's ref, and never a bare/shared one.
-	lastPulledA := pulledA[len(pulledA)-1]
-	lastPulledB := pulledB[len(pulledB)-1]
-	if lastPulledA != pushRefA {
-		t.Errorf("workspace A finalize pulled %q, want its own push ref %q", lastPulledA, pushRefA)
-	}
-	if lastPulledB != pushRefB {
-		t.Errorf("workspace B finalize pulled %q, want its own push ref %q", lastPulledB, pushRefB)
-	}
-	if lastPulledA == lastPulledB {
-		t.Fatalf("workspace B finalize pulled the SAME ref as workspace A (%q): B's image could be built from A's push (or vice versa)", lastPulledA)
 	}
 }
 
@@ -417,7 +484,7 @@ func TestBuild_StreamLogsDemuxesMultiplexedFrames(t *testing.T) {
 	f := newFakeEnvbuilderDocker()
 	f.logsBody = append(
 		dockerFrame(1, "cloning repo\n"),
-		dockerFrame(2, "warning: shallow clone\n")...,
+		dockerFrame(2, "warning: shallow clone\nPushed reg.example.com/cache@"+fakePushedDigest+"\n")...,
 	)
 	b := newPushBuilder(t, f)
 	var logSink bytes.Buffer

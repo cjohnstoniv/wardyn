@@ -498,51 +498,96 @@ seed_claude_onboarding() {
 # injected proxy-side) in WARDYN_ARTIFACT_CONFIG_B64 as newline-delimited
 # "<home-relative-path>\t<base64(content)>" records. Materialize each under $HOME
 # before any clone/install so npm/pip/cargo/maven/nuget pull from the corp mirror
-# (go rides GOPROXY/GOSUMDB env, set directly on the sandbox). Paths are a fixed,
+# (go rides GOPROXY/GOSUMDB env, set directly on the sandbox). A file of the image's
+# or the user's own is kept beside it (write_home_record). Paths are a fixed,
 # control-plane-generated set; reject any "../" defensively (never sandbox input).
 # WARDYN_ARTIFACT_DEFAULTS_B64 has the same records, each created only where the
-# path does not exist yet and never replaced: a proxies-only ~/.m2/settings.xml,
-# so Maven reaches Maven Central through wardyn-proxy without touching the
-# image's or the user's own settings.
-# It runs second, so a mirror's settings.xml from the first set is kept.
+# path does not exist yet, and replacing only a file Wardyn wrote and nobody changed:
+# the mirrors of ecosystems the run's allowlist does not name, and a proxies-only
+# ~/.m2/settings.xml, so Maven reaches Maven Central through wardyn-proxy without
+# touching the image's or the user's own settings. Of all the records for one path
+# only the first is read, so a mirror's settings.xml from the first set is kept.
 # No-op when both are unset.
 install_artifact_config() {
-    write_home_records "${WARDYN_ARTIFACT_CONFIG_B64:-}" overwrite
+    local seen=$'\n'
+    write_home_records "${WARDYN_ARTIFACT_CONFIG_B64:-}" config
     write_home_records "${WARDYN_ARTIFACT_DEFAULTS_B64:-}" default
 }
 
 write_home_records() {
-    local records=$1 mode=$2 relpath b64 dst tmp
-    [[ -n "$records" ]] || return 0
+    local records=$1 mode=$2 relpath b64
     while IFS=$'\t' read -r relpath b64; do
         [[ -n "$relpath" && -n "$b64" ]] || continue
         case "$relpath" in
             /*|*..*) echo "agent-run: skipping unsafe artifact-config path: $relpath" >&2; continue ;;
         esac
-        dst="${HOME}/${relpath}"
-        if ! mkdir -p "$(dirname "$dst")" 2>/dev/null; then
-            echo "agent-run: WARNING failed to write artifact ${mode} ${relpath}" >&2
-            continue
-        fi
-        if [[ $mode == default ]]; then
-            if tmp=$(prepare_home_default "$dst" "$b64"); then
-                install_home_default "$tmp" "$dst"
-            else
-                echo "agent-run: WARNING failed to write artifact default ${relpath}" >&2
-            fi
-        elif printf '%s' "$b64" | base64 -d > "$dst" 2>/dev/null; then
-            chmod 0644 "$dst"
-        else
-            echo "agent-run: WARNING failed to write artifact config ${relpath}" >&2
-        fi
+        [[ "$seen" != *$'\n'"$relpath"$'\n'* ]] || continue
+        seen+="$relpath"$'\n'
+        write_home_record "$relpath" "$b64" "$mode" \
+            || echo "agent-run: WARNING failed to write artifact ${mode} ${relpath}; a file already there is unchanged, and this run sets no mirror for that tool" >&2
     done <<< "$records"
 }
 
-# prepare_home_default writes a default's whole content to a private temp file in
+# write_home_record puts a record's content at $HOME/<relpath>, whole or not at all.
+# ~/.wardyn/mirror-files/<relpath> is a copy of what was last written: a file still
+# equal to it is Wardyn's and is replaced. Any other file is a person's or the
+# image's: a default leaves it, and a config first moves it to <file>.wardyn-saved,
+# or .wardyn-saved.2 and so on where that name is taken. Fails, with what was there
+# in place, when it cannot be moved or the new file cannot be written. A default
+# kept out by a file that has no copy, so whose it is is unknown, says so once.
+write_home_record() {
+    local relpath=$1 b64=$2 mode=$3 dst="${HOME}/$1" copy="${HOME}/.wardyn/mirror-files/$1"
+    local told="${HOME}/.wardyn/mirror-kept/$1" tmp saved="" n=1 there="" ours=""
+    if [[ -e "$dst" || -L "$dst" ]]; then there=1; fi
+    if [[ -f "$dst" && ! -L "$dst" ]] && same_content "$dst" "$copy"; then ours=1; fi
+    if [[ -f "$dst" ]] && same_content "$dst" <(printf '%s' "$b64" | base64 -d 2>/dev/null); then return 0; fi
+    if [[ -n "$there" && -z "$ours" && $mode == default ]]; then
+        if [[ ! -r "$copy" && ! -e "$told" ]]; then
+            echo "agent-run: WARNING Wardyn has no record of writing ${relpath}, so that file stays as it is and may not name the organisation's current mirror or proxy; to have Wardyn write it, move the file away and start again" >&2
+            { mkdir -p "$(dirname "$told")" && : > "$told"; } 2>/dev/null || true
+        fi
+        return 0
+    fi
+    if [[ -d "$dst" ]]; then return 1; fi
+    mkdir -p "$(dirname "$dst")" 2>/dev/null || return 1
+    tmp=$(prepare_home_default "$dst" "$b64") || return 1
+    if [[ -z "$there" ]]; then
+        n=0
+        install_home_default "$tmp" "$dst" || n=$?
+        # Something else took the name meanwhile: it stays, and is not Wardyn's.
+        if [[ $n == 2 && $mode == default ]]; then return 0; fi
+        if [[ $n != 0 ]]; then return 1; fi
+    else
+        if [[ -z "$ours" ]]; then
+            saved="$dst.wardyn-saved"
+            while [[ -e "$saved" || -L "$saved" ]]; do n=$((n + 1)); saved="$dst.wardyn-saved.$n"; done
+            if ! mv -fT "$dst" "$saved" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+        fi
+        if ! mv -fT "$tmp" "$dst" 2>/dev/null; then
+            [[ -z "$saved" ]] || mv -fT "$saved" "$dst"
+            rm -f "$tmp"
+            return 1
+        fi
+        [[ -z "$saved" ]] || echo "agent-run: ${relpath} now names the organisation's mirror; the file that was there is ${saved#"$HOME"/}" >&2
+    fi
+    if ! { mkdir -p "$(dirname "$copy")" && tmp=$(prepare_home_default "$copy" "$b64") && mv -fT "$tmp" "$copy"; } 2>/dev/null; then
+        rm -f "$copy" 2>/dev/null || true
+        echo "agent-run: WARNING could not record that Wardyn wrote ${relpath}; a later start takes it for a person's file, so it may not follow a changed mirror; to have Wardyn write it again, move the file away and start again" >&2
+    fi
+}
+
+# same_content compares two files by their base64, since an image may have no cmp. One
+# that cannot be read is not the same as any other.
+same_content() {
+    local a b
+    a=$(base64 "$1" 2>/dev/null) && b=$(base64 "$2" 2>/dev/null) && [[ "$a" == "$b" ]]
+}
+
+# prepare_home_default writes a record's whole content to a private temp file in
 # dst's directory and prints its path, so the install below is one link or rename.
 prepare_home_default() {
     local dst=$1 b64=$2 tmp
-    tmp=$(mktemp "$(dirname "$dst")/.wardyn-default.XXXXXX") || return 1
+    tmp=$(mktemp "$(dirname "$dst")/.wardyn-default.XXXXXX" 2>/dev/null) || return 1
     if printf '%s' "$b64" | base64 -d > "$tmp" 2>/dev/null && chmod 0644 "$tmp"; then
         printf '%s\n' "$tmp"
         return 0
@@ -554,14 +599,15 @@ prepare_home_default() {
 # install_home_default puts tmp at dst only if nothing has that name: ln -T creates
 # dst itself, never a link inside a directory dst names, and fails if any file,
 # directory or symlink holds the name, even one that appeared after the temp file
-# was written. What is there stays. tmp is removed, and a failure that leaves
-# nothing at dst is reported.
+# was written. What is there stays. tmp is removed. It returns 0 when it created dst,
+# 2 when something else is there, and 1 when nothing is.
 install_home_default() {
-    local tmp=$1 dst=$2
-    if [[ ! -d "$dst" ]] && ! ln -T "$tmp" "$dst" 2>/dev/null && [[ ! -e "$dst" && ! -L "$dst" ]]; then
-        echo "agent-run: WARNING failed to write artifact default ${dst#"$HOME"/}" >&2
+    local tmp=$1 dst=$2 rc=0
+    if [[ -d "$dst" ]] || ! ln -T "$tmp" "$dst" 2>/dev/null; then
+        if [[ -e "$dst" || -L "$dst" ]]; then rc=2; else rc=1; fi
     fi
     rm -f "$tmp"
+    return $rc
 }
 
 # ── AWS SSO session (containerized `aws sso login`) ──────────────────────────

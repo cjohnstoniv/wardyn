@@ -163,15 +163,14 @@ func TestBuild_PullsBaseItselfSoTheDaemonCannotRePullPastThePreflight(t *testing
 	}); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	// The pushed base is still fetched fresh, from THIS build's own per-build
-	// push ref: a bare/shared ref would let a concurrent build's push resolve
-	// here instead — see TestBuild_ConcurrentBuildsUsePerBuildPushRef.
+	// The pushed base is still fetched fresh, by the digest THIS build pushed: see
+	// TestBuild_PullsThePushedDigestNeverATag.
 	if len(f.pulledRefs) == 0 {
 		t.Fatal("finalize did not pull the freshly pushed base")
 	}
 	pulledRef := f.pulledRefs[len(f.pulledRefs)-1]
-	if !strings.HasPrefix(pulledRef, "reg.example.com/cache:") {
-		t.Fatalf("pulled ref = %q, want it under the reg.example.com/cache repo with a per-build tag", pulledRef)
+	if want := "reg.example.com/cache@" + fakePushedDigest; pulledRef != want {
+		t.Fatalf("pulled ref = %q, want %q", pulledRef, want)
 	}
 	if f.lastBuildPullParent {
 		t.Fatal("wrap build set PullParent: the daemon could resolve a base the ONBUILD preflight never saw")
@@ -272,16 +271,16 @@ func TestFinalizeBase_AbsentDigestBasePullsExactlyOnce(t *testing.T) {
 }
 
 // TestBuild_UntagsThePerBuildBaseAfterFinalize is every devcontainer
-// build pulls its own per-build base (newPushRef gives each one a fresh uuid
-// tag) and then wraps it into the output image. The base's layers are shared
-// with that output, so what is left behind is a TAG — one per build, forever,
+// build pulls its own base (each has its own digest)
+// and then wraps it into the output image. The base's layers are shared
+// with that output, so what is left behind is a REFERENCE — one per build, forever,
 // each holding a full base image's worth of layers pinned against any prune. On
 // a busy builder that is the disk.
 //
-// `docker rmi <tag>` untags; it deletes nothing an output image still
+// `docker rmi <ref>` untags; it deletes nothing an output image still
 // references. Both arms assert that directly: the output tag still resolves
 // after the base is dropped. The reclaim also has to run on the FAILED finalize
-// path — a build that fails after the pull leaves exactly the same tag.
+// path — a build that fails after the pull leaves exactly the same reference.
 func TestBuild_UntagsThePerBuildBaseAfterFinalize(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -309,8 +308,8 @@ func TestBuild_UntagsThePerBuildBaseAfterFinalize(t *testing.T) {
 				t.Fatal("finalize never pulled the per-build base — nothing to reclaim")
 			}
 			baseRef := f.pulledRefs[len(f.pulledRefs)-1]
-			if !strings.HasPrefix(baseRef, "reg.example.com/cache:") {
-				t.Fatalf("pulled ref = %q, want this build's own per-build push ref", baseRef)
+			if want := "reg.example.com/cache@" + fakePushedDigest; baseRef != want {
+				t.Fatalf("pulled ref = %q, want %q", baseRef, want)
 			}
 			if !f.removedImage(baseRef) {
 				t.Errorf("the per-build base %q was left tagged after finalize (removed: %v)", baseRef, f.removedImages)

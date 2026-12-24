@@ -3112,7 +3112,7 @@ Other changes:
 | `WARDYN_ENVBUILD_BUILD_MEMORY_MB` | int | (builder default) | build memory limit (MB) |
 | `WARDYN_ENVBUILD_MAX_CONTEXT_MB` | int | (builder default) | max build-context size (MB) |
 | `WARDYN_ENVBUILD_TOOLS_DIR` | string | **binary: (unset)**; compose: `/wardyn-tools` | host tools dir injected into the built image |
-| `WARDYN_ENVBUILD_PUSHED_REF` | string | (unset) | pushed image ref recorded after a daemonless push |
+| `WARDYN_ENVBUILD_PUSHED_REF` | string | (unset) | repository address the pushed image is pulled from, by digest |
 | `WARDYN_ENVBUILD_REGISTRY_INSECURE` | bool | `false` | skip TLS verification against CacheRepo (`ENVBUILDER_INSECURE`); only for a registry that never spoke TLS |
 
 ## Sidecar / sandbox-injected (read inside the run container)
@@ -3175,7 +3175,7 @@ Other changes:
 | `WARDYN_SCAN_ONLY` | bool | (unset) | scan-only run flag |
 | `WARDYN_ASSISTANT` | bool | (unset) | `1` marks the run of an assistant session, set by dispatch only, never on a workspace or source run (`applyDispatchModeEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)) |
 | `WARDYN_ARTIFACT_CONFIG_B64` 🔒 | base64 | (unset) | artifact config blob |
-| `WARDYN_ARTIFACT_DEFAULTS_B64` | base64 | (unset) | artifact config written only where absent: Maven's proxy |
+| `WARDYN_ARTIFACT_DEFAULTS_B64` | base64 | (unset) | artifact config written only where absent: Maven's proxy, and mirrors the run's allowlist does not name |
 | `WARDYN_CLAUDE_MANAGED_B64` 🔒 | base64 | (unset) | managed Claude credential blob |
 | `WARDYN_AWS_SSO_CONFIG_B64` | base64 | (unset) | captured AWS SSO session as a synthetic `~/.aws`, materialized by `agent-run`. Always a placeholder in plain env with no token; the sign-in token stays at the proxy. The resident form that made it a secret was removed in 0.10.0 |
 | `WARDYN_AZURE_CLI_CONFIG_B64` | base64 | (unset) | the `~/.azure` an Azure CLI component or an Azure DevOps Services run gets, materialized by `agent-run` on Linux and macOS: a profile (its subscriptions, else one tenant-level account) and a token cache of inert placeholders. No credential ([`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)) |
@@ -3242,7 +3242,7 @@ Other changes:
 
 - A `codex-cli` run's remote MCP servers: `{"<server key>":"<broker URL>"}`, where each URL is `<proxy>/wardyn/mcp/<token>/<server key>` (`dispatchMCP`, [`internal/api/run_mcp.go`](../internal/api/run_mcp.go)).
 - Set by dispatch only when an MCP component's server is turned on for Codex CLI. The token is Codex's own; the proxy holds only its digest, so the variable rides the secret env.
-- The codex image's `prepare_codex_config` ([`deploy/images/codex-cli/agent-run`](../deploy/images/codex-cli/agent-run)) writes one `[mcp_servers.<key>]` table with that `url` per entry, replacing a table of the same key.
+- The codex image's `prepare_codex_config` ([`deploy/images/codex-cli/agent-run`](../deploy/images/codex-cli/agent-run)) writes one `[mcp_servers.<key>]` table with that `url` per entry, replacing a table of the same key and removing broker tables no longer listed.
 - Never a server's own address or credential: the broker route is the only path to a server, and it decides which servers Codex reaches whatever `config.toml` says.
 
 ### `WARDYN_MCP_STDIO_TOML`
@@ -3424,7 +3424,8 @@ Other changes:
 | `WARDYN_SCM_SSH_HOSTS` | string (space-separated) | `github.com` | hosts [`scripts/setup.sh`](../scripts/setup.sh) fetches SSH host keys for while importing SCM credentials, e.g. `"github.com dev.azure.com"` |
 | `WARDYN_GEN_DEPLOY_KEY` | bool | (unset = ask) | `1` makes [`scripts/setup.sh`](../scripts/setup.sh) generate a per-repo deploy key headlessly instead of prompting for one |
 | `WARDYN_DEPLOY_KEY_HOST` | string | `github.com` | the host that deploy key is generated for ([`scripts/setup.sh`](../scripts/setup.sh)); read only when a key is actually being generated |
-| `WARDYN_KATA_VERSION` | string | (unset = the Kata Containers GitHub API's latest release tag) | `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the resolved Kata Containers version. FLOORED at the security floor either way, so an old mirror or an explicit downgrade below it refuses the install. [Details](#wardyn_kata_version) |
+| `WARDYN_KATA_VERSION` | string | `4.5.0` | `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: the Kata Containers version. A version below the security floor refuses the install. [Details](#wardyn_kata_version) |
+| `WARDYN_KATA_SHA256` | string | (unset = the pinned digest of `4.5.0`) | the same script: the sha256 of the release archive, checked before it is unpacked. Set it with `WARDYN_KATA_VERSION`. [Details](#wardyn_kata_version) |
 | `WARDYN_VERSION` | string | (unset = newest release) | `install.sh` only: which release the one-line installer resolves, e.g. `v0.6.6`. Unset asks the GitHub releases API |
 | `WARDYN_HOME` | string (path) | `~/.wardyn` (`~/.<WARDYN_NS>`) | `install.sh` only: where the one-line install puts `.env`, the compose file and the data. Re-running the installer at a newer version reads the same directory — that is the upgrade path ([OPERATIONS.md](OPERATIONS.md#upgrading-a-one-line-install)) |
 | `WARDYN_PORT` | int | `8080` | `install.sh` only: the loopback host port the one-line install publishes the console on. It is written once, as `WARDYN_UP_PORT` in `.env`; an upgrade re-run deliberately does **not** rewrite the ports, so change the port in `.env` rather than here |
@@ -3434,9 +3435,10 @@ Other changes:
 
 ### `WARDYN_KATA_VERSION`
 
-- `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the resolved Kata Containers version.
+- `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the Kata Containers version it installs.
+- The archive is checked against a sha256 before it is unpacked: `WARDYN_KATA_SHA256` when set, else the digest pinned for the default version on amd64 and arm64. A mismatch refuses the install. With neither, the script prints a note and trusts TLS to `github.com`.
 - FLOORED at the security floor (`kataMinVersion`, `sort -V`) either way.
-- An old mirror, a GitHub API hiccup, or an explicit downgrade override below the floor refuses the install (exit 1) rather than silently reintroducing CVE-2026-44210/-47243 (virtio-fs guest-root → host-root via virtiofsd).
+- An explicit downgrade override below the floor refuses the install (exit 1) rather than silently reintroducing CVE-2026-44210/-47243 (virtio-fs guest-root → host-root via virtiofsd).
 
 ### `WARDYN_DEFAULT_POLICY_AUTO`
 

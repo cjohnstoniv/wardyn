@@ -268,6 +268,19 @@ func TestMintScopes(t *testing.T) {
 	}
 }
 
+// TestUnqualified: the id form, the App ID URI form and the bare name of a scope are one scope; another
+// resource's is not.
+func TestUnqualified(t *testing.T) {
+	for in, want := range map[string]string{
+		"vso.code": "vso.code", ResourceID + "/vso.code": "vso.code", strings.ToUpper(ResourceID) + "/VSO.Code": "vso.code",
+		"https://app.vssps.visualstudio.com/vso.code": "vso.code", "https://example.com/vso.code": "https://example.com/vso.code",
+	} {
+		if got := Unqualified(in); got != want {
+			t.Errorf("Unqualified(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestIsTokenScope: the five scopes that let a token create tokens, qualified
 // or not, in any case; and nothing a capability needs.
 func TestIsTokenScope(t *testing.T) {

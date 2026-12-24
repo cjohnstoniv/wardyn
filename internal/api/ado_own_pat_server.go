@@ -36,7 +36,7 @@ var adoServerTokenScopes = []string{"Code (Read & write)"}
 // isADOServiceHost reports whether host is Azure DevOps Services': dev.azure.com,
 // one of its service subdomains (vssps.dev.azure.com and the like) or a legacy
 // *.visualstudio.com, the hosts isADOEntraHost and the capability catalogue
-// treat as Services.
+// treat as Services. Services has no token lane.
 func isADOServiceHost(host string) bool {
 	return isADOEntraHost(host)
 }

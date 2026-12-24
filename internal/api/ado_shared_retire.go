@@ -21,13 +21,6 @@ import (
 // two SSH endpoints (dev.azure.com's and the legacy visualstudio.com one).
 var adoWellKnownHosts = []string{"dev.azure.com", "ssh.dev.azure.com", "vs-ssh.visualstudio.com"}
 
-// adoServicesHost reports whether host is an Azure DevOps Services address
-// (dev.azure.com or <org>.visualstudio.com), which has no token lane.
-func adoServicesHost(host string) bool {
-	host = strings.ToLower(strings.TrimSpace(host))
-	return host == "dev.azure.com" || strings.HasSuffix(host, ".visualstudio.com")
-}
-
 // adoSharedHosts is every host a shared Azure DevOps credential could sit
 // under: the well-known ones, every host an azure_devops row names (a disabled
 // row counts) and every visualstudio.com scm_hosts entry.
@@ -104,7 +97,7 @@ func adoGrantHost(sc types.SiteConfig, host string) bool {
 	}
 	// Every Services address is Azure DevOps, named by a row or not: an
 	// organisation's <org>.visualstudio.com host is not known from any row.
-	if adoServicesHost(host) {
+	if isADOServiceHost(host) {
 		return true
 	}
 	return slices.ContainsFunc(adoSharedHosts(sc), func(h string) bool { return slugHost(h) == slug })
@@ -176,7 +169,7 @@ func (s *Server) requireADOOwnToken(ctx context.Context, subject string, rows []
 // pat lane).
 func adoRowsTakeOwnToken(rows []types.GitProvider, host string) bool {
 	return len(rows) > 0 && !slices.ContainsFunc(rows, func(row types.GitProvider) bool {
-		return row.Kind != types.GitProviderAzureDevOps || !(adoServicesHost(host) || isADOOwnTokenRow(row))
+		return row.Kind != types.GitProviderAzureDevOps || !(isADOServiceHost(host) || isADOOwnTokenRow(row))
 	})
 }
 

@@ -12,8 +12,8 @@ import (
 )
 
 // The envbuild SSRF/RCE rule: caller-supplied git URLs/refs
-// flow into envbuilder (ENVBUILDER_GIT_URL/REF). Only https://git:// remote
-// clones are allowed; file://, ssh://, scp-like, and ext:: transports — and any
+// flow into envbuilder (ENVBUILDER_GIT_URL/REF). Only https:// remote
+// clones are allowed; git://, file://, ssh://, scp-like, and ext:: transports — and any
 // control chars / leading-dash refs — must be rejected.
 func TestValidateBuildInput(t *testing.T) {
 	cases := []struct {
@@ -22,7 +22,7 @@ func TestValidateBuildInput(t *testing.T) {
 		wantErr bool
 	}{
 		{"https ok", BuildSpec{RepoURL: "https://github.com/example/repo", OutputImageTag: "x"}, false},
-		{"git ok", BuildSpec{RepoURL: "git://example.com/repo.git", OutputImageTag: "x"}, false},
+		{"git scheme refused", BuildSpec{RepoURL: "git://example.com/repo.git", OutputImageTag: "x"}, true},
 		{"any ref is refused: the builder cannot check one out", BuildSpec{RepoURL: "https://github.com/example/repo", Ref: "main", OutputImageTag: "x"}, true},
 		{"empty url", BuildSpec{RepoURL: "", OutputImageTag: "x"}, true},
 		{"file scheme", BuildSpec{RepoURL: "file:///etc/passwd", OutputImageTag: "x"}, true},

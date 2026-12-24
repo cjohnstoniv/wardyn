@@ -102,6 +102,51 @@ func TestCodexAgentRun_MCPServersRenderedOnceAfterTables(t *testing.T) {
 	}
 }
 
+// A start whose server list is shorter, or empty, removes the tables an earlier start wrote for the servers that are
+// gone, with what codex keeps under them, and leaves the person's own.
+func TestCodexAgentRun_RemovesTablesOfServersNoLongerListed(t *testing.T) {
+	const (
+		mine   = "model = \"x\"\n[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\" # not http://p/wardyn/mcp/t/mine\n[mcp_servers.other]\nurl = \"https://mcp.example/?next=/wardyn/mcp/t/other\"\n[projects.\"/w\"]\ntrust_level = \"trusted\"\n"
+		github = "[mcp_servers.github]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/github\" # ours\r\n[mcp_servers.github.tools.search]\napproval_mode = \"approve\"\n"
+		linear = "[mcp_servers.linear]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/new/linear\"\n"
+	)
+	for name, tc := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"one left":  {[]string{`WARDYN_MCP_SERVERS_JSON={"linear":"http://wardyn-proxy:3128/wardyn/mcp/new/linear"}`}, mine + linear},
+		"none left": {nil, mine},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, binDir, codexLog := cxFakeCodex(t)
+			cfgPath := filepath.Join(home, ".codex", "config.toml")
+			cxWrite(t, cfgPath, mine+github)
+			cxRunTask(t, home, binDir, codexLog, tc.env...)
+			if got, want := ccRead(t, cfgPath), tc.want; got != want {
+				t.Fatalf("config.toml:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
+// Every spelling of a listed server's table header is replaced, a second start changes nothing, an IPv6 broker
+// address is kept, and the image's other settings stay as they are.
+func TestCodexAgentRun_MCPHeaderSpellingsAndIPv6(t *testing.T) {
+	const url = "http://[fd00::1]:3128/wardyn/mcp/new/linear"
+	const other = "model = \"x\" # mine\n[projects.\"/w]#\"] # kept\ntrust_level = \"trusted\"\n[mcp_servers.\"Mine\"] # own\nurl = \"https://mcp.example/mcp\"\n"
+	for _, header := range []string{"[mcp_servers.linear] # old", `[mcp_servers."linear"]`, "[ mcp_servers . 'linear' ]#c", "\t[\"mcp_servers\".linear]"} {
+		home, binDir, codexLog := cxFakeCodex(t)
+		cfgPath := filepath.Join(home, ".codex", "config.toml")
+		cxWrite(t, cfgPath, other+header+"\nurl = \"old\"\n")
+		for range 2 {
+			cxRunTask(t, home, binDir, codexLog, `WARDYN_MCP_SERVERS_JSON={"linear":"`+url+`"}`)
+			if got, want := ccRead(t, cfgPath), other+"[mcp_servers.linear]\nurl = \""+url+"\"\n"; got != want {
+				t.Fatalf("%s: config.toml:\n%s\nwant:\n%s", header, got, want)
+			}
+		}
+	}
+}
+
 // TestCodexAgentRun_IgnoresMCPStdioTOML: an MCP server that starts from a command never runs inside the agent's
 // sandbox, so agent-run writes no table from WARDYN_MCP_STDIO_TOML, alone or beside the broker's servers.
 func TestCodexAgentRun_IgnoresMCPStdioTOML(t *testing.T) {

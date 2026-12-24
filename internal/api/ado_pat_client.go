@@ -174,7 +174,7 @@ func (s *Server) mintAccess(ctx context.Context, cfg ADOEntraConfig, owner strin
 		return ADOEntraAccess{}, err
 	}
 	for _, want := range adoscope.MintScopes() {
-		if !slices.ContainsFunc(a.Scopes, func(g string) bool { return adoUnqualified(g) == adoUnqualified(want) }) {
+		if !slices.ContainsFunc(a.Scopes, func(g string) bool { return adoscope.Unqualified(g) == adoscope.Unqualified(want) }) {
 			return ADOEntraAccess{}, fmt.Errorf("%w: the sign-in was not granted %s", ErrADOEntraConsentRequired, want)
 		}
 	}
@@ -291,11 +291,6 @@ func (c ADOEntraConfig) validateTokenMode() error {
 		return fmt.Errorf("azure devops sign-in: token mode %q has no sign-in", c.TokenMode)
 	}
 	return nil
-}
-
-// adoUnqualified strips the Azure DevOps resource from a scope, lower-cased.
-func adoUnqualified(scope string) string {
-	return strings.TrimPrefix(strings.ToLower(scope), adoscope.ResourceID+"/")
 }
 
 // adoBearerMintScopeRefusal is S2: "" when a bearer whose authority reported

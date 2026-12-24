@@ -94,7 +94,7 @@ COPY licenses/texts/ /usr/share/doc/wardyn/licenses/
 # it, and a bare "Apache-2.0" here would be a false declaration.
 LABEL org.opencontainers.image.title="agent-oracle" \
       org.opencontainers.image.description="Wardyn agent image: conformance oracle" \
-      org.opencontainers.image.licenses="Apache-2.0 AND GPL-2.0-or-later" \
+      org.opencontainers.image.licenses="Apache-2.0 AND GPL-2.0-or-later AND GPL-3.0-or-later" \
       org.opencontainers.image.source="https://github.com/cjohnstoniv/wardyn" \
       org.opencontainers.image.documentation="https://github.com/cjohnstoniv/wardyn/blob/main/THIRD-PARTY-NOTICES.md"
 
@@ -102,7 +102,8 @@ LABEL org.opencontainers.image.title="agent-oracle" \
 # curl + ca-certificates: the egress-boundary oracle probes the proxy.
 # python3: several task solutions rewrite files via a python heredoc.
 # git: parity with the real images (some solutions may init/inspect a repo).
-RUN apk add --no-cache curl ca-certificates python3 git
+# bash: agent-run installs the run's CA bundle with the shared bash library.
+RUN apk add --no-cache bash curl ca-certificates python3 git
 
 # Create user `agent` (uid 1000, /home/agent, work /home/agent/work) to satisfy
 # the sandbox contract. alpine's adduser/addgroup (no useradd) create it cleanly.
