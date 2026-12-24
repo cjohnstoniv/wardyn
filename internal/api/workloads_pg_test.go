@@ -889,8 +889,9 @@ func TestPG_Workload_ReplacingAStartingReplacementKeepsTheRunningRun(t *testing.
 	first := apply("t2")
 	e.free(occupant)
 	e.waitStarted(first)
-	e.settles(first)                                                        // its start is over, so nothing moves its state now
-	e.exec(`UPDATE agent_runs SET state = 'STARTING' WHERE id = $1`, first) // promoted, not up yet
+	e.settles(first) // its start is over, so nothing moves its state now
+	const notUpYet = `UPDATE agent_runs SET state = 'STARTING', usage_unobserved = false, usage_observed_at = NULL WHERE id = $1`
+	e.exec(notUpYet, first)
 
 	second := apply("t3")
 	if got := e.run(first).State; got != types.RunKilled {
@@ -898,7 +899,7 @@ func TestPG_Workload_ReplacingAStartingReplacementKeepsTheRunningRun(t *testing.
 	}
 	e.waitStarted(second) // in the slot the first one freed
 	e.settles(second)
-	e.exec(`UPDATE agent_runs SET state = 'STARTING' WHERE id = $1`, second)
+	e.exec(notUpYet, second)
 	e.settleWorkloadRunEnds()
 	if got := e.run(running.ID).State; got != types.RunRunning {
 		t.Fatalf("running run state = %s while its second replacement starts, want RUNNING", got)
@@ -921,6 +922,112 @@ func TestPG_Workload_ReplacingAStartingReplacementKeepsTheRunningRun(t *testing.
 	}
 }
 
+// TestPG_Workload_ReplacementKilledWhileItStartedKeepsTheRunningRun: a replacement admitted from its queue and
+// ended before it was running never took over: the workload takes the running run back.
+func TestPG_Workload_ReplacementKilledWhileItStartedKeepsTheRunningRun(t *testing.T) {
+	e := newQueueEnv(t)
+	pool := e.cappedPool("Busy", 1)
+	occupant, running := e.occupy(pool), e.occupy(e.cappedPool("Old", 1))
+	queued := e.queuedWorkloadReplacement(pool, running)
+
+	e.free(occupant)
+	e.waitStarted(queued)
+	e.settles(queued)
+	e.exec(`UPDATE agent_runs SET state = 'KILLED', status_detail = '', usage_unobserved = false, usage_observed_at = NULL WHERE id = $1`, queued)
+	e.settleWorkloadRunEnds()
+	if got := e.run(running.ID).State; got != types.RunRunning {
+		t.Fatalf("old run state = %s after its replacement was killed while it started, want RUNNING", got)
+	}
+	v, err := e.pg.GetWorkload(context.Background(), e.personP, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.CurrentRunID == nil || *v.CurrentRunID != running.ID || v.CurrentGeneration != 0 || v.LastRefusal == nil || v.LastRefusal.Reason != "killed" {
+		t.Fatalf("workload run=%v generation=%d refusal=%+v, want %s back, a launch owed and the refusal killed", v.CurrentRunID, v.CurrentGeneration, v.LastRefusal, running.ID)
+	}
+}
+
+// TestPG_Workload_AQueuedLaunchIsTheWorkloadsFromItsCommit: a server that stops as soon as a launch's queued run is
+// committed leaves the workload holding that run and the replaced run's end waiting on it, with no launch to claim
+// again, so a retry starts no second run and a delete ends both.
+func TestPG_Workload_AQueuedLaunchIsTheWorkloadsFromItsCommit(t *testing.T) {
+	e := newQueueEnv(t)
+	pool := e.cappedPool("Busy", 1)
+	e.occupy(pool)
+	running := e.occupy(e.cappedPool("Old", 1))
+	prev := queuedRunCommitted
+	t.Cleanup(func() { queuedRunCommitted = prev })
+	var seen bool
+	queuedRunCommitted = func(ctx context.Context, id uuid.UUID) {
+		seen = true
+		v, err := e.pg.GetWorkload(ctx, e.personP, "web")
+		if err != nil || v.CurrentRunID == nil || *v.CurrentRunID != id || v.CurrentGeneration != 2 {
+			t.Errorf("workload at the commit = run %v generation %d (%v), want %s at 2", v.CurrentRunID, v.CurrentGeneration, err, id)
+			return
+		}
+		if n := e.count(`SELECT count(*) FROM workload_run_ends WHERE run_id = $1 AND after_run_id = $2`, running.ID, id); n != 1 {
+			t.Errorf("ends of the running run that wait on the new one = %d, want 1", n)
+		}
+		if _, ok, err := e.pg.ClaimWorkloadLaunch(ctx, v.ID); err != nil || ok {
+			t.Errorf("a second claim = %v, %v; want none owed", ok, err)
+		}
+	}
+	e.queuedWorkloadReplacement(pool, running)
+	if !seen {
+		t.Fatal("no queued run was committed")
+	}
+}
+
+// TestPG_Workload_ACreateThatFailsAfterItsCommitGivesTheRunBack: a launch whose create fails once its queued run is
+// committed leaves the workload's own run, which that record had handed back to end, running and current.
+func TestPG_Workload_ACreateThatFailsAfterItsCommitGivesTheRunBack(t *testing.T) {
+	e := newQueueEnv(t)
+	pool := e.cappedPool("Solo", 1)
+	running := e.occupy(pool)
+	intent := e.holdingWorkload(pool, running)
+	put, invalid := normalizeWorkload(client.WorkloadDocument{APIVersion: client.TemplateDocumentVersion, Kind: client.WorkloadDocumentKind,
+		Name: "web", Intent: decodeIntent(t, intent("t2"))})
+	if invalid != nil {
+		t.Fatalf("normalize: %+v", invalid)
+	}
+	ctx := context.Background()
+	put.Owner, put.Source, put.By = e.personP, store.WorkloadSourceAPI, e.personP
+	wl, _, err := e.pg.PutWorkload(ctx, put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := e.pg.ClaimWorkloadLaunch(ctx, wl.ID)
+	if err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	launch := &store.WorkloadLaunch{Workload: wl.ID, Claim: claimed.ClaimToken, Generation: claimed.Generation}
+	id, now := uuid.New(), time.Now().UTC()
+	pool = e.reread(pool)
+	if _, err := e.pg.CreateQueuedRun(store.WithWorkloadLaunch(ctx, launch), types.AgentRun{ID: id, CreatedAt: now, UpdatedAt: now, CreatedBy: e.personP,
+		Agent: "claude-code", ConfinementClass: types.CC2, State: types.RunQueued, RunnerTarget: "docker", RunnerPoolID: &pool.ID,
+		RunnerPoolRevision: pool.Revision, RunnerPoolSelection: types.RunnerPoolSelectedExplicit},
+		store.RunQueueEntry{QueuedAt: now, DeadlineAt: now.Add(time.Hour)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if launch.RunID != id || launch.Replaced == nil || *launch.Replaced != running.ID {
+		t.Fatalf("launch = %+v, want %s recorded and %s handed back", launch, id, running.ID)
+	}
+	e.srv.abortQueuedRun(ctx, id, createRunComponentsAbortHint)
+	if _, err := e.srv.refuseCreatedLaunch(httptest.NewRequest(http.MethodPut, "/api/v1/workloads/web", nil), e.pg, claimed, launch, reasonInternalError, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.pg.GetWorkload(ctx, e.personP, "web")
+	if err != nil || v.CurrentRunID == nil || *v.CurrentRunID != running.ID || v.CurrentGeneration != 0 || v.LastRefusal == nil {
+		t.Fatalf("workload = %+v (%v), want %s back, a launch owed and a refusal", v.Workload, err, running.ID)
+	}
+	if n := e.count(`SELECT count(*) FROM workload_run_ends`); n != 0 {
+		t.Fatalf("owed ends left = %d, want 0", n)
+	}
+	if got := e.run(running.ID).State; got != types.RunRunning {
+		t.Fatalf("running run state = %s, want RUNNING", got)
+	}
+}
+
 // TestPG_Workload_ReplacementThatRanThenEndedStillReplaces: a queued replacement that started and then
 // ended before the sweep saw it running ended normally: the old run is still ended, with no restore and no
 // refusal.
@@ -932,7 +1039,8 @@ func TestPG_Workload_ReplacementThatRanThenEndedStillReplaces(t *testing.T) {
 
 	e.free(occupant)
 	e.waitStarted(queued)
-	e.exec(`UPDATE agent_runs SET state = 'FAILED', status_detail = 'agent exited' WHERE id = $1`, queued) // ran, then crashed
+	e.settles(queued)
+	e.exec(`UPDATE agent_runs SET state = 'FAILED', status_detail = 'agent exited', usage_unobserved = true WHERE id = $1`, queued) // ran, then crashed
 	e.settleWorkloadRunEnds()
 	if got := e.run(running.ID).State; got != types.RunKilled {
 		t.Fatalf("old run state = %s after its replacement ran and ended, want KILLED", got)

@@ -35,6 +35,7 @@ func TestInsertRefusedBeforeCommit(t *testing.T) {
 		&store.ConcurrentRunLimitError{Limit: 1, Active: 1}, &store.RunnerAtCapacityError{Runner: "alpha", Max: 1},
 		errOrgRevoked, store.ErrRunCapReached, store.ErrRunnerPoolStale, store.ErrPortalRevoked,
 		store.ErrRunCreateKeySuperseded, store.ErrRunQueueFull, store.ErrRunnerDraining, store.ErrRunUnitGone,
+		store.ErrWorkloadSuperseded, store.ErrWorkloadBindingGone,
 	} {
 		if wrapped := fmt.Errorf("create scan run: %w", err); !insertRefusedBeforeCommit(wrapped) {
 			t.Errorf("%v: read back, want a refusal before the commit", wrapped)

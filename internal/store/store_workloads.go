@@ -463,10 +463,11 @@ func (s PG) ClaimWorkloadLaunch(ctx context.Context, id uuid.UUID) (Workload, bo
 }
 
 // workloadRunRanSQL is whether the agent_runs row tbl took its slot: it holds one now (a state in the
-// array parameter states), or it was admitted from its queue and the start did not refuse it ("queue: "
-// status detail). A run that waited and ended without either never ran.
+// array parameter states), or it was RUNNING once, which UpdateRunStateIf marks as a usage observation owed
+// and ObserveRunUsage as one taken. A run that ended before that never ran, admitted from its queue or not: a
+// refused start, a sandbox that did not come up, a kill while it started.
 func workloadRunRanSQL(tbl, states string) string {
-	return `(` + tbl + `.state = ANY(` + states + `) OR (` + tbl + `.admitted_at IS NOT NULL AND ` + tbl + `.status_detail NOT LIKE 'queue: %'))`
+	return `(` + tbl + `.state = ANY(` + states + `) OR ` + tbl + `.usage_unobserved OR ` + tbl + `.usage_observed_at IS NOT NULL)`
 }
 
 // SetWorkloadRun records that runID is the run of the workload's given generation, launched under claim: it
@@ -488,17 +489,17 @@ func workloadRunRanSQL(tbl, states string) string {
 // (it lapsed and was taken again, its holder already recorded, or a changed spec released it) or that
 // generation, or a later one, was recorded first; the caller ends runID (OweWorkloadRunEnd).
 func (s PG) SetWorkloadRun(ctx context.Context, id, claim uuid.UUID, generation int64, runID uuid.UUID) (*uuid.UUID, error) {
-	return s.setWorkloadRun(ctx, nil, id, claim, generation, runID)
+	return setWorkloadRun(ctx, s.inTx, nil, id, claim, generation, runID)
 }
 
-// setWorkloadRun is SetWorkloadRun with fence, when set, run first in its transaction: an error from it is
-// returned and nothing is written.
-func (s PG) setWorkloadRun(ctx context.Context, fence func(q Querier) error, id, claim uuid.UUID, generation int64, runID uuid.UUID) (*uuid.UUID, error) {
+// setWorkloadRun is SetWorkloadRun in the transaction inTx runs it on. binding, when set, is locked first
+// (lockWorkloadBinding): once it is deleted nothing is written.
+func setWorkloadRun(ctx context.Context, inTx func(context.Context, func(q Querier) error) error, binding *uuid.UUID, id, claim uuid.UUID, generation int64, runID uuid.UUID) (*uuid.UUID, error) {
 	var prev *uuid.UUID
 	var deferred bool
-	err := s.inTx(ctx, func(q Querier) error {
-		if fence != nil {
-			if err := fence(q); err != nil {
+	err := inTx(ctx, func(q Querier) error {
+		if binding != nil {
+			if err := lockWorkloadBinding(ctx, q, *binding); err != nil {
 				return err
 			}
 		}
@@ -825,8 +826,10 @@ func (s PG) ListWorkloadRunEnds(ctx context.Context, olderThan time.Duration, li
 // RestoreWorkloadRun gives a workload back the run e is owed to end, because e.AfterRunID, the queued run
 // that was to replace it, ended before it ran: e's run is the current run again, the generation is owed a
 // launch again (current_generation 0, as a restart leaves it) and refusal is recorded. It reports whether
-// it restored. Nothing is written when e no longer waits on that run. When no workload holds that run any
-// more, e's run is owed its end at once instead.
+// it restored. Nothing is written when e no longer waits on that run, unless the workload still holds that run
+// and e's run was handed back to end at once (SetWorkloadRun) but is not ended yet. When no workload holds that
+// run any more, e's run is owed its end at once instead. The workload row is locked before the owed end, the
+// order every other writer of the two takes.
 func (s PG) RestoreWorkloadRun(ctx context.Context, e WorkloadRunEnd, refusal WorkloadRefusal) (bool, error) {
 	if e.AfterRunID == nil {
 		return false, nil
@@ -837,20 +840,24 @@ func (s PG) RestoreWorkloadRun(ctx context.Context, e WorkloadRunEnd, refusal Wo
 	}
 	restored := false
 	err = s.inTx(ctx, func(q Querier) error {
-		tag, err := q.Exec(ctx, `DELETE FROM workload_run_ends WHERE run_id = $1 AND after_run_id = $2`, e.RunID, *e.AfterRunID)
+		locked, err := q.Exec(ctx, `SELECT 1 FROM workloads WHERE current_run_id = $1 FOR UPDATE`, *e.AfterRunID)
+		if err != nil {
+			return err
+		}
+		held := locked.RowsAffected() > 0
+		tag, err := q.Exec(ctx, `DELETE FROM workload_run_ends WHERE run_id = $1 AND (after_run_id = $2 OR $3 AND after_run_id IS NULL)`,
+			e.RunID, *e.AfterRunID, held)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		if tag, err = q.Exec(ctx, `UPDATE workloads SET current_run_id = $2, current_generation = 0, last_refusal = $3 WHERE current_run_id = $1`,
-			*e.AfterRunID, e.RunID, b); err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
+		if !held {
 			e.AfterRunID = nil
 			return oweWorkloadRunEnd(ctx, q, e)
 		}
-		restored = true
-		return nil
+		_, err = q.Exec(ctx, `UPDATE workloads SET current_run_id = $2, current_generation = 0, last_refusal = $3 WHERE current_run_id = $1`,
+			*e.AfterRunID, e.RunID, b)
+		restored = err == nil
+		return err
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: restore a workload's run: %w", err)

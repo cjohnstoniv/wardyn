@@ -24,7 +24,46 @@ var ErrWorkloadBindingGone = errors.New("store: the namespace binding the launch
 // commits first refuses the record (ErrWorkloadBindingGone); a later one waits for the record to commit. Once a
 // binding's delete has returned, no launch under it is recorded.
 func (s PG) SetBoundWorkloadRun(ctx context.Context, id, claim uuid.UUID, generation int64, runID, binding uuid.UUID) (*uuid.UUID, error) {
-	return s.setWorkloadRun(ctx, func(q Querier) error { return lockWorkloadBinding(ctx, q, binding) }, id, claim, generation, runID)
+	return setWorkloadRun(ctx, s.inTx, &binding, id, claim, generation, runID)
+}
+
+// WorkloadLaunch is the claimed launch a create is made for (WithWorkloadLaunch): the workload, its claim and
+// generation, and the namespace binding it was authorised under, if any. CreateQueuedRun sets RunID to the run
+// it recorded as the workload's and Replaced to the run that record hands back to end (SetWorkloadRun).
+type WorkloadLaunch struct {
+	Workload, Claim uuid.UUID
+	Generation      int64
+	Binding         *uuid.UUID
+
+	RunID    uuid.UUID
+	Replaced *uuid.UUID
+}
+
+type workloadLaunchCtx struct{}
+
+// WithWorkloadLaunch makes CreateQueuedRun record the run it inserts as l's workload's current run in the
+// insert's own transaction, so no run waits that its workload does not hold. A launch the record refuses
+// (ErrWorkloadSuperseded, for a deleted workload too, or ErrWorkloadBindingGone) stores no run.
+func WithWorkloadLaunch(ctx context.Context, l *WorkloadLaunch) context.Context {
+	return context.WithValue(ctx, workloadLaunchCtx{}, l)
+}
+
+// recordQueuedWorkloadRun records runID, which tx has just queued, as the run of ctx's workload launch, if any.
+func recordQueuedWorkloadRun(ctx context.Context, tx Querier, runID uuid.UUID) error {
+	l, ok := ctx.Value(workloadLaunchCtx{}).(*WorkloadLaunch)
+	if !ok {
+		return nil
+	}
+	onTx := func(_ context.Context, fn func(q Querier) error) error { return fn(tx) }
+	replaced, err := setWorkloadRun(ctx, onTx, l.Binding, l.Workload, l.Claim, l.Generation, runID)
+	if errors.Is(err, ErrNotFound) {
+		return ErrWorkloadSuperseded
+	}
+	if err != nil {
+		return err
+	}
+	l.RunID, l.Replaced = runID, replaced
+	return nil
 }
 
 // lockWorkloadBinding locks the binding row id FOR KEY SHARE on q until q's transaction ends, the weakest

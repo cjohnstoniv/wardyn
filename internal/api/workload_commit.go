@@ -32,7 +32,8 @@ var errWorkloadRecordUnknown = errors.New("the outcome of the workload's record 
 const workloadHoldsReadTimeout = 5 * time.Second
 
 // recordWorkloadRun records runID, the run a launch under claimed's claim has just created, as the workload's
-// run, and returns the run it replaced for the caller to end. binding, set for a custom resource's launch, is the
+// run, and returns the run it replaced for the caller to end. A run that waited in its queue was recorded by its
+// insert (launch.RunID, store.WithWorkloadLaunch). launch.Binding, set for a custom resource's launch, is the
 // namespace binding the launch was authorised under: the record holds only while it exists
 // (store.ErrWorkloadBindingGone). Any other error may come from a commit that landed, since the record's
 // transaction returns its commit's own error, so the outcome is read back under the workload's row lock, on a
@@ -40,12 +41,15 @@ const workloadHoldsReadTimeout = 5 * time.Second
 // error; the run it replaced was owed its end in the record, so sweepWorkloadRunEnds ends it. So is a run the
 // workload took that a later launch has already replaced with a queued run: its end waits on that run, and
 // sweepWorkloadRunEnds settles it.
-func (s *Server) recordWorkloadRun(r *http.Request, ws store.WorkloadStore, claimed store.Workload, binding *uuid.UUID, runID uuid.UUID) (*uuid.UUID, error) {
+func (s *Server) recordWorkloadRun(r *http.Request, ws store.WorkloadStore, claimed store.Workload, launch *store.WorkloadLaunch, runID uuid.UUID) (*uuid.UUID, error) {
+	if launch.RunID == runID {
+		return launch.Replaced, nil
+	}
 	ctx := r.Context()
 	var prev *uuid.UUID
 	var err error
-	if binding != nil {
-		prev, err = ws.SetBoundWorkloadRun(ctx, claimed.ID, claimed.ClaimToken, claimed.Generation, runID, *binding)
+	if launch.Binding != nil {
+		prev, err = ws.SetBoundWorkloadRun(ctx, claimed.ID, claimed.ClaimToken, claimed.Generation, runID, *launch.Binding)
 	} else {
 		prev, err = ws.SetWorkloadRun(ctx, claimed.ID, claimed.ClaimToken, claimed.Generation, runID)
 	}
@@ -64,6 +68,21 @@ func (s *Server) recordWorkloadRun(r *http.Request, ws store.WorkloadStore, clai
 		return nil, nil
 	}
 	return nil, err
+}
+
+// refuseCreatedLaunch records a claimed launch's refusal by the create path. A create that failed after it queued
+// its run ended that run, already the workload's (store.WithWorkloadLaunch), so the refusal finds no claim. The run
+// it was to replace, when the record handed that one back to end now, is given back to the workload instead; one
+// left to run until its replacement does is restored by sweepWorkloadRunEnds.
+func (s *Server) refuseCreatedLaunch(r *http.Request, ws store.WorkloadStore, claimed store.Workload, launch *store.WorkloadLaunch, reason, msg string, pin *policyPinCheck) (client.WorkloadLaunch, error) {
+	out, err := s.refuseWorkloadLaunch(r, ws, claimed, reason, msg, pin)
+	if launch.Replaced != nil && out.State != client.WorkloadRefused {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), killCascadeTimeout)
+		defer cancel()
+		s.restoreWorkloadRun(ctx, ws, store.WorkloadRunEnd{RunID: *launch.Replaced, Owner: claimed.Owner, Name: claimed.Name,
+			Generation: claimed.Generation, Reason: workloadKillReplaced, AfterRunID: &launch.RunID, AfterState: types.RunFailed})
+	}
+	return out, err
 }
 
 // untakenWorkloadLaunch answers a claimed launch whose run, runID, recordWorkloadRun did not make the

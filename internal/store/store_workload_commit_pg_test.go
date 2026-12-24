@@ -317,3 +317,98 @@ func TestPG_Workload_HoldsRunReadsAReplacementCommittedDuringItsWait(t *testing.
 		t.Fatal("the read-back did not answer once the later record committed")
 	}
 }
+
+// A launch's queued run is recorded as its workload's in the insert's own transaction. A launch whose claim is no
+// longer the workload's, whose workload is gone or whose namespace binding was deleted stores no run.
+func TestPG_Workload_AQueuedInsertRecordsItsLaunchOrStoresNothing(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := t.Context()
+	p := queuePool(t, st)
+	now := time.Now().UTC()
+	insert := func(l *store.WorkloadLaunch) (types.AgentRun, error) {
+		return st.CreateQueuedRun(store.WithWorkloadLaunch(ctx, l), poolRun(p, types.RunQueued, "sub-a"),
+			store.RunQueueEntry{QueuedAt: now, DeadlineAt: now.Add(time.Hour)}, 0)
+	}
+	w := mustPutWorkload(t, st, workloadPut("sub-a", "svc", "d1"))
+	claim, gone := mustClaim(t, st, w.ID), uuid.New()
+	for name, c := range map[string]struct {
+		launch store.WorkloadLaunch
+		want   error
+	}{
+		"another claim":     {store.WorkloadLaunch{Workload: w.ID, Claim: uuid.New(), Generation: 1}, store.ErrWorkloadSuperseded},
+		"deleted workload":  {store.WorkloadLaunch{Workload: uuid.New(), Claim: claim, Generation: 1}, store.ErrWorkloadSuperseded},
+		"deleted namespace": {store.WorkloadLaunch{Workload: w.ID, Claim: claim, Generation: 1, Binding: &gone}, store.ErrWorkloadBindingGone},
+	} {
+		if _, err := insert(&c.launch); !errors.Is(err, c.want) || c.launch.RunID != uuid.Nil {
+			t.Errorf("%s: insert = %v, recorded %s; want %v and nothing recorded", name, err, c.launch.RunID, c.want)
+		}
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM agent_runs`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("runs stored by refused launches = %d (%v), want 0", n, err)
+	}
+	launch := store.WorkloadLaunch{Workload: w.ID, Claim: claim, Generation: 1}
+	run, err := insert(&launch)
+	if err != nil || launch.RunID != run.ID || launch.Replaced != nil {
+		t.Fatalf("insert = %v, launch %+v; want the run recorded and none replaced", err, launch)
+	}
+	if v, err := st.GetWorkload(ctx, "sub-a", "svc"); err != nil || v.CurrentRunID == nil || *v.CurrentRunID != run.ID || v.CurrentGeneration != 1 {
+		t.Fatalf("workload = %+v (%v), want it to hold %s at generation 1", v.Workload, err, run.ID)
+	}
+}
+
+// A restore takes the workload's row before the owed end, as a record does: while another writer holds the
+// workload, that writer can still take the owed end.
+func TestPG_Workload_ARestoreLocksTheWorkloadBeforeTheOwedEnd(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := t.Context()
+	running := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	queued := persistRun(t, ctx, pool, newRun(types.RunQueued)).ID
+	w := mustPutWorkload(t, st, workloadPut("sub-a", "svc", "d1"))
+	if _, err := st.SetWorkloadRun(ctx, w.ID, mustClaim(t, st, w.ID), 1, running); err != nil {
+		t.Fatal(err)
+	}
+	mustPutWorkload(t, st, workloadPut("sub-a", "svc", "d2"))
+	if _, err := st.SetWorkloadRun(ctx, w.ID, mustClaim(t, st, w.ID), 2, queued); err != nil {
+		t.Fatal(err)
+	}
+	end := owedEndsByRun(t, st)[running]
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // a no-op after Commit
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM workloads WHERE id = $1 FOR UPDATE`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error, 1)
+	go func() {
+		ok, err := st.RestoreWorkloadRun(ctx, end, store.WorkloadRefusal{Generation: 2, Reason: "killed", At: time.Now().UTC()})
+		if err == nil && !ok {
+			err = errors.New("nothing restored")
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		t.Fatalf("restore = %v while another writer held the workload, want it to wait", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM workload_run_ends WHERE run_id = $1 FOR UPDATE NOWAIT`, running); err != nil {
+		t.Fatalf("the owed end is locked by a restore that waits for the workload: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restore did not answer once the workload was free")
+	}
+}

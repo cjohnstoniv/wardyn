@@ -362,20 +362,21 @@ func (s *Server) launchClaimed(r *http.Request, ws store.WorkloadStore, claimed 
 	if err != nil {
 		return none, err
 	}
+	launch := &store.WorkloadLaunch{Workload: claimed.ID, Claim: claimed.ClaimToken, Generation: claimed.Generation, Binding: binding}
 	cw := newQueueRefusalCapture()
-	s.handleCreateRun(cw, cr)
+	s.handleCreateRun(cw, cr.WithContext(store.WithWorkloadLaunch(cr.Context(), launch)))
 	if cw.status != http.StatusCreated {
 		reason, msg, _ := cw.refused()
 		if reason == "" {
 			reason = reasonInternalError
 		}
-		return s.refuseWorkloadLaunch(r, ws, claimed, reason, workloadRefusalMsg(reason, msg), pin)
+		return s.refuseCreatedLaunch(r, ws, claimed, launch, reason, workloadRefusalMsg(reason, msg), pin)
 	}
 	var created createRunResponse
 	if err := json.Unmarshal(cw.body, &created); err != nil {
 		return none, fmt.Errorf("read the launched run: %w", err)
 	}
-	prev, err := s.recordWorkloadRun(r, ws, claimed, binding, created.ID)
+	prev, err := s.recordWorkloadRun(r, ws, claimed, launch, created.ID)
 	if err != nil {
 		return s.untakenWorkloadLaunch(r, ws, claimed, created.ID, err)
 	}
