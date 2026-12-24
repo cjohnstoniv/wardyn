@@ -14,8 +14,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 )
 
-// A forwarded chain longer than either bound is not a real proxy path; the
-// request keeps its TCP peer.
+// A walk of the forwarded chain past either bound before the client is found is not
+// a real proxy path; the request keeps its TCP peer.
 const (
 	maxForwardedHops  = 32
 	maxForwardedBytes = 2048
@@ -66,9 +66,9 @@ func (s *Server) trustedProxyClient(next http.Handler) http.Handler {
 // forwardedClient is the chain rule. Headers count only when the TCP peer is
 // trusted; the chain is walked right to left, from the hop the peer itself
 // appended, and the first address outside the trusted list is the client.
-// Everything left of it was written by that client and is never read. An
-// oversized chain, a malformed hop met before the client, or a chain made only
-// of trusted addresses keeps the peer (ok false).
+// Everything left of it was written by that client and is never read, nor
+// counted. A client past the walk's bounds, a malformed hop met before it, or a
+// chain made only of trusted addresses keeps the peer (ok false).
 func forwardedClient(peer string, xff []string, trusted []netip.Prefix) (string, bool) {
 	host := peer
 	if h, _, err := net.SplitHostPort(peer); err == nil {
@@ -79,18 +79,23 @@ func forwardedClient(peer string, xff []string, trusted []netip.Prefix) (string,
 		return "", false
 	}
 	raw := strings.Join(xff, ",")
-	hops := strings.Split(raw, ",")
-	if len(raw) > maxForwardedBytes || len(hops) > maxForwardedHops {
-		return "", false
-	}
-	for i := len(hops) - 1; i >= 0; i-- {
-		a, ok := forwardedHop(strings.TrimSpace(hops[i]))
+	end := len(raw)
+	for range maxForwardedHops {
+		start := strings.LastIndexByte(raw[:end], ',') + 1
+		if len(raw)-start > maxForwardedBytes {
+			return "", false
+		}
+		a, ok := forwardedHop(strings.TrimSpace(raw[start:end]))
 		if !ok {
 			return "", false
 		}
 		if !inPrefixes(a, trusted) {
 			return a.String(), true
 		}
+		if start == 0 {
+			break
+		}
+		end = start - 1
 	}
 	return "", false
 }
