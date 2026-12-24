@@ -20,6 +20,7 @@ import (
 	yaml "gopkg.in/yaml.v3"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/internal/yamlstrict"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -65,7 +66,10 @@ func readWorkloadDocs(cmd *cobra.Command, file string) ([]sdk.WorkloadDocument, 
 		} else if err != nil {
 			return nil, fmt.Errorf("document %d: parse (accepts JSON or YAML): %w", n, err)
 		}
-		datesAsWritten(&node)
+		if err := yamlstrict.CheckInts(&node); err != nil {
+			return nil, fmt.Errorf("document %d: %w", n, err)
+		}
+		yamlstrict.DatesAsText(&node)
 		var v any
 		if err := node.Decode(&v); err != nil {
 			return nil, fmt.Errorf("document %d: parse (accepts JSON or YAML): %w", n, err)
@@ -91,17 +95,6 @@ func readWorkloadDocs(cmd *cobra.Command, file string) ([]sdk.WorkloadDocument, 
 		return nil, errors.New("the workload file holds no document")
 	}
 	return docs, nil
-}
-
-// datesAsWritten retags every plain scalar YAML resolves as a timestamp as a string, so it decodes
-// as the text it was written as.
-func datesAsWritten(n *yaml.Node) {
-	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!timestamp" {
-		n.Tag = "!!str"
-	}
-	for _, c := range n.Content {
-		datesAsWritten(c)
-	}
 }
 
 func workloadApplyCmd(client clientFn) *cobra.Command {

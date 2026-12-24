@@ -112,7 +112,7 @@ func main() {
 }
 ```
 
-- `KillRun` answers 202 with the run `KILLED`. On Kubernetes, in process or on a Kubernetes runner, `resp.Teardown` is `"confirming"` when the sandbox's pods were still terminating at the end of the kill's wait.
+- `KillRun` answers 202 with the run `KILLED`, after teardown and revocation. That can take 45 seconds, longer for a run with child runs: an `HTTPClient` with a `Timeout` needs one longer than that. On Kubernetes, in process or on a Kubernetes runner, `resp.Teardown` is `"confirming"` when the sandbox's pods were still terminating at the end of the kill's wait.
 - The run is `KILLED` in that case. Wardyn revokes the run's credentials; a revoke step that failed or is still owed is a `run.revoke` `failure` row. Wardyn confirms the stop in the background and writes one `run.kill.confirm` audit row per confirm, within 60 seconds of the kill; a kill made on the same server replica while one runs adds none.
 
 ## Naming server types
@@ -552,6 +552,16 @@ call of that remote MCP tool. Its `requested_scope`:
   integer past 2^53 and shortens a long decimal, while the approval binds the exact value. `wardyn approval get`
   prints the same text, with the tool, the server's own tool name and the server.
 
+## Answering a takeover request
+
+A `human_takeover` ("Needs you") request is not approved or denied. These calls answer it, for a caller who may enter the run:
+
+- `TakeOverApproval(ctx, id)` gives you control. The `TakeoverResult` says where you drive: `Surface` is `desktop` or `terminal`.
+- `HandBackApproval(ctx, id)` returns control to the agent. Only the person holding it may.
+- `DeclineTakeover(ctx, id)` says no; the agent carries on.
+
+`CloseStaleApproval(ctx, id, reason)` closes a request still pending under an earlier policy, without deciding it. A `human_takeover` or `credential_reauth` request is refused with `409`: it is answered its own way.
+
 ## Run end
 
 `POST /api/v1/runs` sets when the run ends with `ends_after_sec` or `no_end` on `CreateRunRequest`; `wardyn run` spells them `--ends-in` and `--no-end`.
@@ -718,7 +728,7 @@ A person's own walls are limits they set on every run they start; they only narr
 - The admin token, local mode and a service identity are refused `400` `walls_need_person`. A deployment whose store keeps no personal settings answers `501` `walls_unavailable`.
 - A body that names a wider value, a site that is not a DNS name or `*.` wildcard, or a list over its cap is `400` `walls_invalid`, naming the first path. A body with an unknown key is refused by the strict decode.
 - A write is audited as `person.walls.set` or `person.walls.delete`: the knobs named, the length of each list and the kinds kept out, never the lists.
-- `wardyn walls` prints your walls as YAML, `wardyn walls set --file walls.yaml` (`-` reads stdin) replaces them and `wardyn walls clear` removes them. The file holds the knobs at the top level, and one that names no limit is refused: use `clear`.
+- `wardyn walls` prints your walls as YAML, `wardyn walls set --file walls.yaml` (`-` reads stdin) replaces them and `wardyn walls clear` removes them. The file holds the knobs at the top level, and one that names no limit is refused: use `clear`. A number with a leading zero or a base prefix (`010`) is refused too.
 - A run that your walls narrowed records `policy_source.personal_walls` on its `run.create` row, read back by `GET /runs/{id}/policy` as the cause `walls`.
 
 ### Walls for a runner

@@ -416,7 +416,12 @@ func (s *storedSession) refresh(ctx context.Context, st sessionStore) error {
 	req := types.CLISessionRefreshRequest{Secret: s.item.Secret,
 		Proof: cliProof(key, s.origin, route, s.item.SessionID, s.item.Secret, time.Now())}
 	var g types.CLISessionGrant
-	err = cliCall(ctx, s.origin, http.MethodPost, route, "", req, &g)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf(errRenew, s.origin, err)
+	}
+	// The server rotates the secret as it answers, so a renewal once sent is not cut short by the request that
+	// needed it: an unread answer signs this computer out. cliCall's own timeout bounds it.
+	err = cliCall(context.WithoutCancel(ctx), s.origin, http.MethodPost, route, "", req, &g)
 	var ae *sdk.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusUnauthorized && ae.Reason == "cli_session_invalid" {
 		// The secret, the key and the tokens are of no further use: only the session id and why stay.

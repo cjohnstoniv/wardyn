@@ -266,6 +266,31 @@ func TestSSHKeyEnsure_EmptyList_RegistersAndReportsJSONShape(t *testing.T) {
 	}
 }
 
+// A key outside the default path is one the other commands do not read, and ensure says so on stderr.
+func TestSSHKeyEnsure_OtherPathSaysWhatDoesNotReadIt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := newSSHKeyTestServer(t, []sdk.SSHPublicKey{}, 0, nil)
+	for _, tc := range []struct {
+		args []string
+		note bool
+	}{
+		{[]string{"ensure"}, false},
+		{[]string{"ensure", "--path", "~/.ssh/wardyn_gw"}, true},
+	} {
+		cmd := sshKeyCmd(func() *sdk.Client { return &sdk.Client{BaseURL: srv.Server.URL} })
+		var out, errOut strings.Builder
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs(tc.args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		if got := strings.Contains(errOut.String(), "`wardyn sync` does not read this key"); got != tc.note {
+			t.Errorf("%v: stderr %q, want note %v", tc.args, errOut.String(), tc.note)
+		}
+	}
+}
+
 func TestSSHKeyEnsure_FingerprintAlreadyListed_NoPOST(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "id_ed25519")
 	pub, _, err := ensureLocalSSHKey(path) // pre-create the key so its fingerprint is known up front

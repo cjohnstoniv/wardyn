@@ -26,7 +26,8 @@ chmod +x "$WORK/repo/scripts/run-host.sh"
 export HOME="$WORK/home"; mkdir -p "$HOME/.wardyn"
 PIDFILE="$HOME/.wardyn/host-wardynd.pid"
 
-run() { "$SRC/scripts/stop-host.sh" "$WORK/repo" >"$WORK/out" 2>&1 || fail "stop-host.sh exited non-zero: $(cat "$WORK/out")"; }
+# run [exit]: the exit stop-host.sh must have, 0 by default.
+run() { local rc=0; "$SRC/scripts/stop-host.sh" "$WORK/repo" >"$WORK/out" 2>&1 || rc=$?; [ "$rc" = "${1:-0}" ] || fail "stop-host.sh exited $rc, want ${1:-0}: $(cat "$WORK/out")"; }
 start() { "$@" & PIDS+=("$!"); LAST="$!"; sleep 0.3; alive "$LAST" || fail "the test process $* did not start"; }
 alive() { kill -0 "$1" 2>/dev/null; }
 # stop-host.sh sends TERM and returns without waiting, and the launcher's trap stops its child first.
@@ -48,8 +49,11 @@ check "an editor-like command naming wardynd in an argument is left alone" left 
 start bash -c 'exec -a "bash ./scripts/run-host.sh.bak" perl -e "sleep 300"'
 check "a bash with another script is left alone" left "$LAST"
 cd "$WORK/other"; start ./bin/wardynd -e 'sleep 300'; cd "$SRC"
-check "another checkout's wardynd is left alone" left "$LAST"
-[ ! -e "$PIDFILE" ] || fail "another checkout's wardynd: the stale pidfile was kept"
+echo "$LAST" > "$PIDFILE"; run 1
+alive "$LAST" || fail "another checkout's wardynd was signalled"
+[ "$(cat "$PIDFILE")" = "$LAST" ] || fail "another checkout's live wardynd lost its pidfile, so reset-all cannot see it"
+grep -qF "$WORK/other" "$WORK/out" || fail "the checkout to stop it in is not named: $(cat "$WORK/out")"
+echo "ok   another checkout's wardynd keeps running and keeps its pidfile, and the stop fails"
 start "$SLEEP" 300
 check "a pidfile with more than one number signals nothing" left "$LAST extra"
 check "a non-numeric pidfile signals nothing" left "abc"

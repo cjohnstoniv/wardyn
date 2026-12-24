@@ -4,6 +4,7 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,7 +39,7 @@ var funcDeclRe = regexp.MustCompile(`^func (?:\([^)]*\) )?(\w+)`)
 // returns is passed through redactSecrets before it reaches a bundle.
 var scrubbedEnvExceptions = map[string]string{
 	"supportbundle.go:gatherComposeConfig": "gatherComposeConfig resolves ${WARDYN_*} on purpose; its output is redacted by redactSecrets",
-	"runner_setup.go:runRunnerdSetup":      "wardyn-runnerd is this project's own runner and reads its WARDYN_* settings (WARDYN_ORG_CA_FILE among them); withoutCLICredentials drops WARDYN_TOKEN, WARDYN_ADMIN_TOKEN, WARDYN_ASSISTANT_TOKEN and ANTHROPIC_API_KEY (TestRunnerSetupTokenGoesOnlyOverThePipe)",
+	"runner_setup.go:runRunnerdSetup":      "wardyn-runnerd is this project's own runner and reads its WARDYN_* settings (WARDYN_ORG_CA_FILE among them); withoutCredentials drops the runnerdWithheld credentials (TestRunnerdEnvWithholdsEveryCredentialVariable, TestRunnerSetupTokenGoesOnlyOverThePipe)",
 }
 
 func TestEveryHostExecChildGetsTheScrubbedEnv(t *testing.T) {
@@ -98,5 +99,59 @@ func TestEveryHostExecChildGetsTheScrubbedEnv(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatal("no exec sites found in cmd/wardyn — the guard is scanning nothing")
+	}
+}
+
+// credentialVarRe matches a quoted WARDYN_ variable name whose ending says its value is a credential.
+var credentialVarRe = regexp.MustCompile(`"(WARDYN_[A-Z0-9_]*(?:_TOKEN|_TOKEN_NEXT|_SECRET|_PASSWORD|_DSN|_KEY|_KEYS|_KEY_PLATFORM|_KEY_PREVIOUS))["=]`)
+
+// notCredentials names the variables that end like a credential and hold none.
+var notCredentials = map[string]string{
+	"WARDYN_ALLOW_MEMBER_ENV_SECRET":        "a switch",
+	"WARDYN_ALLOW_USER_ENV_SECRET":          "a switch",
+	"WARDYN_AWS_KMS_KEY":                    "a KMS key's ARN",
+	"WARDYN_AZURE_KEK_KEY":                  "a Key Vault key's id",
+	"WARDYN_AZURE_KEK_KEY_PLATFORM":         "a Key Vault key's id",
+	"WARDYN_AZURE_KEK_KEY_PREVIOUS":         "a Key Vault key's id",
+	"WARDYN_AZURE_KEK_SIGNING_KEY":          "a Key Vault key's id",
+	"WARDYN_AZURE_KEK_SIGNING_KEY_PLATFORM": "a Key Vault key's id",
+	"WARDYN_AZURE_KEK_SIGNING_KEY_PREVIOUS": "a Key Vault key's id",
+	"WARDYN_DAEMON_PROXY_SECRET":            "a file path",
+	"WARDYN_GEN_AGE_KEY":                    "a switch",
+	"WARDYN_GROUNDTRUTH_TOKEN_SECRET":       "a Kubernetes Secret's name",
+	"WARDYN_K8S_IMAGE_PULL_SECRET":          "a Kubernetes Secret's name, which runnerd reads",
+	"WARDYN_PRINCIPAL_KEYS":                 "a switch",
+	"WARDYN_PRINT_GROUNDTRUTH_TOKEN":        "a switch",
+	"WARDYN_TLS_KEY":                        "a file path",
+	"WARDYN_VAULT_TRANSIT_KEY":              "a Vault key's name",
+	"WARDYN_VAULT_TRANSIT_KEY_PLATFORM":     "a Vault key's name",
+}
+
+// Every WARDYN_ variable the Go sources name as a credential is kept from wardyn-runnerd, or listed above with
+// why it holds none.
+func TestRunnerdEnvWithholdsEveryCredentialVariable(t *testing.T) {
+	found := map[string]bool{}
+	for _, root := range []string{"../../cmd", "../../internal", "../../pkg"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			src, err := os.ReadFile(path)
+			for _, m := range credentialVarRe.FindAllStringSubmatch(string(src), -1) {
+				found[m[1]] = true
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+	if !found["WARDYN_AGE_KEY"] {
+		t.Fatal("WARDYN_AGE_KEY was not found: the guard is scanning nothing")
+	}
+	for name := range found {
+		if notCredentials[name] == "" && len(withoutCredentials([]string{name + "=x"})) != 0 {
+			t.Errorf("%s reaches wardyn-runnerd: add it to runnerdWithheld, or to notCredentials with why it holds no credential", name)
+		}
 	}
 }

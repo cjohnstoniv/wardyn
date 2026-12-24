@@ -13,6 +13,7 @@ import (
 	yaml "gopkg.in/yaml.v3"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/internal/yamlstrict"
 )
 
 // policyToJSON accepts a policy document as either JSON or YAML and returns its
@@ -24,10 +25,13 @@ import (
 // ponytail: YAML is a JSON superset and yaml.v3 decodes mappings into
 // map[string]interface{} (JSON-marshalable), so this one bridge covers both
 // formats and needs no extension/content sniff.
+//
+// A date stays the text it was written as, and a number with a leading zero or a
+// base prefix is refused (yamlstrict).
 func policyToJSON(raw []byte) ([]byte, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	var doc any
-	if err := dec.Decode(&doc); err != nil && err != io.EOF {
+	var node yaml.Node
+	if err := dec.Decode(&node); err != nil && err != io.EOF {
 		return nil, fmt.Errorf("parse policy (accepts JSON or YAML): %w", err)
 	}
 	// A policy is one document; ignoring a trailing document can silently
@@ -37,6 +41,16 @@ func policyToJSON(raw []byte) ([]byte, error) {
 		return nil, fmt.Errorf("policy input must contain exactly one document")
 	} else if err != io.EOF {
 		return nil, fmt.Errorf("parse policy after first document: %w", err)
+	}
+	if err := yamlstrict.CheckInts(&node); err != nil {
+		return nil, fmt.Errorf("parse policy: %w", err)
+	}
+	yamlstrict.DatesAsText(&node)
+	var doc any
+	if node.Kind != 0 { // empty input is no document: null, as before
+		if err := node.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("parse policy (accepts JSON or YAML): %w", err)
+		}
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {

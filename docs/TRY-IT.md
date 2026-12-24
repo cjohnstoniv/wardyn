@@ -260,6 +260,7 @@ make reset               # start over from an empty Runs list: wipes Postgres + 
   - interactively, a separate y/N prompt (never lumped into the wipe's own confirmation);
   - headlessly, only if you *also* set `WARDYN_FORCE_STOP_HOST=1`
   - (`WARDYN_FORCE_RESET=1` alone confirms the volume wipe and nothing else, so it never silently kills a host-mode daemon it wasn't asked to touch).
+- Another checkout's live daemon is named and left alone; `make reset-all` removes nothing until you stop it there.
 - To reset host mode instead, `make stop-host && make setup`.
 - `make doctor` is read-only — it creates and changes nothing on this host — so re-run it any time to re-check this host's capabilities.
 - (Its one container is a throwaway `alpine:3.20 test -S`, run `--pull=never` to check whether your docker socket is bind-mountable, and skipped outright when that image isn't already local.)

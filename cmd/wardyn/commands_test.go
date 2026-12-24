@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1748,6 +1749,56 @@ func TestKillCmd(t *testing.T) {
 	want := "/api/v1/runs/" + runID.String() + "/kill"
 	if got.method != http.MethodPost || got.path != want {
 		t.Errorf("got %s %s, want POST %s", got.method, got.path, want)
+	}
+}
+
+// A kill is answered only after the server's teardown, so `run kill` outwaits the deadline and the header
+// wait other calls get. One that still gets no answer is an error that never reads as a finished kill.
+func TestKillCmd_WaitsForASlowTeardown(t *testing.T) {
+	runID := uuid.New()
+	var headersFirst atomic.Bool // the status goes out at once and only the body waits for the teardown
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if headersFirst.Load() {
+			w.WriteHeader(http.StatusAccepted)
+			w.(http.Flusher).Flush()
+		}
+		time.Sleep(300 * time.Millisecond)
+		if !headersFirst.Load() {
+			w.WriteHeader(http.StatusAccepted)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": runID, "state": types.RunKilled})
+	}))
+	t.Cleanup(srv.Close)
+	kill := func() (string, error) {
+		cmd := runKillCmd(func() *sdk.Client {
+			hc := orgClient(srv.URL, 50*time.Millisecond)
+			hc.Transport = withHeaderWait(headerBoundTransport, 50*time.Millisecond)
+			return &sdk.Client{BaseURL: srv.URL, Token: "tok", HTTPClient: hc}
+		})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{runID.String()})
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	if out, err := kill(); err != nil || !strings.Contains(out, "kill requested for run "+runID.String()) {
+		t.Fatalf("slow kill: out %q, err %v; want success", out, err)
+	}
+
+	old := killWait
+	killWait = 50 * time.Millisecond
+	t.Cleanup(func() { killWait = old })
+	for _, first := range []bool{false, true} {
+		headersFirst.Store(first)
+		out, err := kill()
+		if err == nil || !strings.Contains(err.Error(), "wardyn run get "+runID.String()) || exitCodeFor(err) != 5 {
+			t.Fatalf("unanswered kill (headers first: %v): err %v; want a transport error naming run get", first, err)
+		}
+		if strings.Contains(out, "kill requested") {
+			t.Errorf("unanswered kill (headers first: %v) printed %q", first, out)
+		}
 	}
 }
 

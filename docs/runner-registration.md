@@ -260,7 +260,7 @@ Both run `serve --config <path to runnerd.json>` and hold no setting themselves.
 | Package runner | The macOS package's `/usr/local/wardyn/bin/wardyn-runnerd` needs no hash while it and its directory are root-owned and nobody else can write them |
 | Download | `<base>/v<version>/wardyn-runnerd-<os>-<arch>`. The base is `--artifact-base` (then saved in `cli.json`), the macOS managed preference `ArtifactBase`, the saved one, `/healthz.cli_artifact_base`, else the release |
 | Registration token | Minted only when this computer has no runner identity: single use, 1 hour, yours only. It reaches `wardyn-runnerd setup --token-file /dev/fd/3` over a pipe: never on disk, in an argument or in an environment variable |
-| Service | `wardyn-runnerd setup --org <url>`, with `--org-ca-file` when `wardyn ca` holds a root for the organisation. Your shell's environment goes along without `WARDYN_TOKEN`, `WARDYN_ADMIN_TOKEN` and `ANTHROPIC_API_KEY` |
+| Service | `wardyn-runnerd setup --org <url>`, with `--org-ca-file` when `wardyn ca` holds a root for the organisation and the runner binary is 0.10.0 or later. If the flag is missing, check that `wardyn-runnerd --version` answers with such a version. Your shell's environment goes along without the CLI's tokens, `ANTHROPIC_API_KEY` and control-plane secrets such as `WARDYN_AGE_KEY` and `WARDYN_PG_DSN` |
 | Claim and pool | The CLI claims the runner with your own credential, then applies `--pool` and `--default` |
 | Wait | Up to 60 s for *My runners* to show it connected. Otherwise it prints the runner's last error and, after an upgrade, the line that starts `wardyn-runnerd.previous` |
 

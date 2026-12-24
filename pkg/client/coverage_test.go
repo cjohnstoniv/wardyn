@@ -45,6 +45,7 @@ var (
 	_ client.ProviderHarness
 	_ client.ApprovalScope
 	_ client.DecisionOpts
+	_ client.TakeoverResult
 	_ []client.SSHPublicKey
 	_ client.PersonList
 	_ client.PersonSummary
@@ -123,7 +124,7 @@ func routeFamilies() map[string][]string {
 		"runs":        {"CreateRun", "CreateRunWith", "Preflight", "GetRun", "ListGrants", "ListGrantsPage", "KillRun", "PauseRun", "ResumeRun", "ResumeRunResult", "EditRunEgress", "ExecRun", "SynthesizeProfile", "GetRecording", "RunFiles", "RunEvents", "RunOutput", "RunOutputStream", "RunSignIn", "GetRunPolicy", "GetRunSyncRules", "GetRunDetail", "GetRunAllowedModels", "GetRunWallPreset", "GetRunAgentConfigLoad", "RunContainment", "RecordRunNode", "OpenMacWindow", "GetMacWindow", "OpenLocalWindow", "GetRunMachine", "RequestSupport", "SupportStatus", "AcceptSupport", "DeclineSupport", "EndSupport"},
 		"runs.list":   {"ListRuns", "ListRunsPage"},
 		"run-inputs":  {"UploadRunInput", "DeleteRunInput"},
-		"approvals":   {"ListApprovals", "ListApprovalsPage", "ListApprovalsDecidable", "Approve", "Deny"},
+		"approvals":   {"ListApprovals", "ListApprovalsPage", "ListApprovalsDecidable", "Approve", "Deny", "TakeOverApproval", "HandBackApproval", "DeclineTakeover", "CloseStaleApproval"},
 		"policies":    {"CreatePolicy", "GetPolicy", "GetPolicyDocument", "GetDefaultPolicy", "ListPolicies", "ListPoliciesPage", "UpdatePolicy", "DeletePolicy"},
 		"workspaces":  {"CreateWorkspace", "GetWorkspace", "ListWorkspaces", "ListWorkspacesPage", "UpdateWorkspace", "DeleteWorkspace", "ScanWorkspace", "RecordWorkspaceTask", "GetWorkspaceBuild", "BuildWorkspace", "SetWorkspaceOwningUnit", "SetWorkspaceOwningUnitStrict"},
 		"sources":     {"ListSources", "CreateSource", "GetSource", "ScanSource", "DeleteSource"},

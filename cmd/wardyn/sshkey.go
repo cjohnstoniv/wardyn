@@ -72,6 +72,10 @@ Generates an ed25519 keypair at --path when none exists, then registers the
 public key via POST /api/v1/me/ssh-keys unless its fingerprint is already on
 the account. Safe to run on every launch: a second call changes nothing.
 
+A key at another --path is for your own ssh configuration: 'wardyn sync' reads
+only ~/.wardyn/id_ed25519, and 'wardyn run ssh', 'exec', 'forward' and 'editor'
+pass no other key file to ssh.
+
 Under SSO the key must be registered by YOU, not by the deployment's admin
 token (a key on the admin-token principal can never open a run you created):
 authenticate the CLI with your own API token (WARDYN_TOKEN) or add the key in
@@ -124,6 +128,11 @@ func runSSHKeyEnsure(cmd *cobra.Command, c *sdk.Client, path, name string, asJSO
 			return fmt.Errorf("ssh-key: register %s: %w", fp, err)
 		}
 		registered = true
+	}
+	// On stderr, so --json output stays parseable.
+	if def, err := expandHome(defaultSSHKeyPath); err == nil && filepath.Clean(path) != def {
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: `wardyn sync` does not read this key, only %s; `run ssh`, `exec`, `forward` and `editor` "+
+			"use it only while that file is absent and your ssh agent or ssh config offers it\n", def)
 	}
 
 	res := sshKeyEnsureResult{Path: path, PublicKey: line, Fingerprint: fp, Generated: generated, Registered: registered}
