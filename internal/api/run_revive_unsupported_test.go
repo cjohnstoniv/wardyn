@@ -6,7 +6,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -68,6 +70,33 @@ func TestReviveRun_UnsupportedSubstrateNamesItsReason(t *testing.T) {
 				t.Error("a refused revive of a live run marked it lost")
 			}
 		})
+	}
+}
+
+// movedFolderRunner answers CanReplaceProxy for a stopped agent one of whose host folders resolves elsewhere.
+type movedFolderRunner struct{ *reviveRunner }
+
+func (movedFolderRunner) CanReplaceProxy(context.Context, string) error {
+	return fmt.Errorf("%w: the host folder mounted at /work is not where it was", runner.ErrAgentNotStarted)
+}
+
+// A rebooted run whose agent could not be started is refused before the revive changes anything, and the answer says
+// what to put back: no proxy is replaced and the run keeps its lost mark.
+func TestReviveRun_AgentThatCannotStartIsRefusedBeforeTheClaim(t *testing.T) {
+	f := newReviveFixture(t)
+	f.st.run.LostReason = types.LostReboot
+	f.srv.cfg.Runner = movedFolderRunner{f.rr}
+	before, _ := f.st.lost()
+	w := do(t, f.srv, http.MethodPost, "/api/v1/runs/"+f.run.ID.String()+"/revive", adminToken, "")
+	var body errorBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusBadGateway || body.Reason != "revive_substrate_unreadable" || !strings.Contains(body.Error, "host folder") {
+		t.Errorf("revive: %d %+v; want 502 revive_substrate_unreadable naming the host folder", w.Code, body)
+	}
+	if after, _ := f.st.lost(); len(f.rr.replaced) != 0 || after == nil || !after.Equal(*before) {
+		t.Errorf("%d proxies replaced, lost at %v; want 0 and still %v", len(f.rr.replaced), after, before)
 	}
 }
 

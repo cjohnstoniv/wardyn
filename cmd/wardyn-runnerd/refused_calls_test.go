@@ -1,0 +1,257 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/offline"
+	"github.com/cjohnstoniv/wardyn/internal/runner/runneragent"
+	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// revivingSub is a runner's substrate whose start answers startErr. during, when set, runs inside the call.
+type revivingSub struct {
+	substrate.Substrate
+	startErr      error
+	during        func()
+	starts, stops int
+}
+
+func (s *revivingSub) Name() string { return "docker" }
+
+func (s *revivingSub) StopProxy(context.Context, string) error { s.stops++; return nil }
+
+func (s *revivingSub) StartSandbox(context.Context, string) error {
+	if s.during != nil {
+		s.during()
+	}
+	if s.startErr == nil {
+		s.starts++
+	}
+	return s.startErr
+}
+
+// refusedCalls is one run on a registered runner: its dispatcher and lifecycle manager wired as runnerRuntimeWith
+// wires them, over sub.
+type refusedCalls struct {
+	t        *testing.T
+	dir      string
+	runnerID uuid.UUID
+	id       uuid.UUID
+	ref      string
+	sub      *revivingSub
+	m        *offline.Manager
+	d        *runneragent.Dispatcher
+	peer     *runnerwire.Peer
+	lease    runnerwire.Lease
+}
+
+func newRefusedCalls(t *testing.T) *refusedCalls {
+	t.Helper()
+	f := &refusedCalls{t: t, dir: t.TempDir(), runnerID: uuid.New(), id: uuid.New(), sub: &revivingSub{}}
+	f.ref = placement.RunnerRefPrefix(f.runnerID.String()) + f.id.String()
+	a, b := runnerwire.Loopback()
+	f.peer = runnerwire.NewPeer(a, runnerwire.PeerConfig{})
+	t.Cleanup(func() { f.peer.Close(); b.Close() })
+	f.open()
+	t.Cleanup(func() { _ = f.m.Close() })
+	now := time.Now()
+	if err := errors.Join(f.m.Clock(runnerwire.Hello{ServerTime: now}, now), f.m.BeforeReady(t.Context(), f.peer, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.lease = runnerwire.Lease{RunID: f.id, TokenRenewedAt: now, EndsAt: now.Add(3 * time.Hour)}
+	spec := runner.SandboxSpec{RunID: f.id}
+	if err := f.m.Lease(t.Context(), f.lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.m.BeforeCreate(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(f.m.Created(t.Context(), spec, f.id.String()),
+		f.m.MutationFinished(t.Context(), runnerwire.MethodCreateSandbox, "", f.id, uuid.Nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// open opens the runner's saved state, as its process does at start.
+func (f *refusedCalls) open() {
+	f.t.Helper()
+	var err error
+	f.m, err = offline.New(f.dir, f.runnerID, f.sub, uuid.UUID.String,
+		func(context.Context, uuid.UUID, string) (int64, bool, error) { return 0, true, nil }, func(uuid.UUID) error { return nil })
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	m := f.m
+	f.d, err = runneragent.New(runneragent.Config{
+		RunnerID: f.runnerID.String(), Substrate: f.sub, HoldsSandbox: m.HoldsSandbox, Covered: m.CoversRef,
+		BeforeCreate: m.BeforeCreate, Created: m.Created, CreateFailed: m.CreateFailed,
+		BeforeRefCall: m.BeforeRefCall, AfterRefCall: m.AfterRefCall, CheckSelftest: m.CheckSelftest,
+		MutationFinished: m.MutationFinished, ExecutionResult: m.ExecutionResult,
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// call is one call's answer, as the organisation reads it off the wire.
+func (f *refusedCalls) call(method string, args any) error {
+	f.t.Helper()
+	data, err := runnerwire.Marshal(args)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.d.Call(f.t.Context(), f.peer, 1, method, data); err != nil {
+		return runnerwire.ErrorFor(err).Err()
+	}
+	return nil
+}
+
+func (f *refusedCalls) start(generation uuid.UUID) error {
+	f.t.Helper()
+	return f.call(runnerwire.MethodStart, runnerwire.RefArgs{Ref: f.ref, ExecutionGeneration: generation})
+}
+
+// generation leases the run a fresh execution generation; a contained run's lease is refused.
+func (f *refusedCalls) generation() uuid.UUID {
+	f.lease.ExecutionGeneration = uuid.New()
+	_ = f.m.Lease(f.t.Context(), f.lease)
+	return f.lease.ExecutionGeneration
+}
+
+// saved is the run as the runner's state file holds it.
+func (f *refusedCalls) saved() map[string]any {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.dir, "offline", "state.json"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var st struct {
+		Runs map[uuid.UUID]map[string]any `json:"runs"`
+	}
+	if err := json.Unmarshal(b, &st); err != nil {
+		f.t.Fatal(err)
+	}
+	if st.Runs[f.id] == nil {
+		f.t.Fatalf("the state file holds no run %s: %s", f.id, b)
+	}
+	return st.Runs[f.id]
+}
+
+// A start refused before the agent ran leaves the run as it was: the state file unchanged, its proxy left running,
+// and the next start, under a generation of its own, goes through, after a runner restart too. A generation that
+// started the agent is never started again.
+func TestAStartRefusedBeforeTheAgentRanIsTakenBack(t *testing.T) {
+	for name, tc := range map[string]struct{ executed, restart bool }{
+		"a run never executed":                    {},
+		"a run whose agent ran before":            {executed: true},
+		"a run whose agent ran before, restarted": {executed: true, restart: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRefusedCalls(t)
+			want := 1
+			if tc.executed {
+				want = 2
+				if err := f.start(f.generation()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.sub.startErr = fmt.Errorf("%w: a host folder is not where it was", runner.ErrAgentNotStarted)
+			refused := f.generation()
+			before := f.saved()
+			if err := f.start(refused); !errors.Is(err, runner.ErrAgentNotStarted) {
+				t.Fatalf("start = %v, want runner.ErrAgentNotStarted", err)
+			}
+			if err := f.m.CheckLapses(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if after := f.saved(); !reflect.DeepEqual(after, before) || f.sub.stops != 0 {
+				t.Fatalf("after the refusal: %d proxy stops, saved run %v; want 0 and %v", f.sub.stops, after, before)
+			}
+			if tc.restart {
+				if err := f.m.Close(); err != nil {
+					t.Fatal(err)
+				}
+				f.open()
+				now := time.Now()
+				if err := errors.Join(f.m.Clock(runnerwire.Hello{ServerTime: now}, now), f.m.BeforeReady(t.Context(), f.peer, false)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.sub.startErr = nil
+			gen := f.generation()
+			if err := f.start(gen); err != nil {
+				t.Fatalf("the start once the folder is back = %v", err)
+			}
+			res, err := f.m.ExecutionResult(t.Context(), f.id.String(), gen)
+			if err != nil || res.ExecID != runner.MainProcessExecID || f.sub.starts != want {
+				t.Fatalf("execution %+v, %v, %d starts; want the main process and %d", res, err, f.sub.starts, want)
+			}
+			if err := f.start(gen); err == nil || f.sub.starts != want {
+				t.Fatalf("the same generation again = %v, %d starts; want it refused", err, f.sub.starts)
+			}
+		})
+	}
+}
+
+// Any other failed start, and a refused one the runner cannot take back, keeps the attempt: the organisation is not
+// told the agent did not run, the proxy is stopped, and no later start is admitted.
+func TestAStartThatMayHaveRunStaysAttempted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		during func(f *refusedCalls)
+	}{
+		"the engine failed the start": {err: errors.New("docker: start agent: connection reset")},
+		"the state cannot be saved": {err: runner.ErrAgentNotStarted, during: func(f *refusedCalls) {
+			if err := os.MkdirAll(filepath.Join(f.dir, "offline", "state.tmp", "block"), 0o700); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		"the run was contained meanwhile": {err: runner.ErrAgentNotStarted, during: func(f *refusedCalls) {
+			ctx, cancel := context.WithCancel(f.t.Context())
+			f.peer.Close() // the action applies; only its receipt cannot be sent
+			_ = f.m.Pending(ctx, f.peer, []runnerwire.PendingAction{{ID: uuid.New(), RunID: f.id, Ref: f.ref, Kind: types.RunnerActionStopProxy}})
+			cancel()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRefusedCalls(t)
+			f.sub.startErr = tc.err
+			if tc.during != nil {
+				f.sub.during = func() { tc.during(f) }
+			}
+			gen := f.generation()
+			if err := f.start(gen); err == nil || errors.Is(err, runner.ErrAgentNotStarted) {
+				t.Fatalf("start = %v, want an error that does not say the agent was not started", err)
+			}
+			if err := os.RemoveAll(filepath.Join(f.dir, "offline", "state.tmp")); err != nil {
+				t.Fatal(err)
+			}
+			res, err := f.m.ExecutionResult(t.Context(), f.id.String(), gen)
+			if err != nil || !res.Attempted || res.ExecID != "" || res.MutationFailure == nil || f.sub.stops == 0 {
+				t.Fatalf("after the failure: %+v, %v, %d proxy stops; want the attempt kept as a failed change", res, err, f.sub.stops)
+			}
+			f.sub.startErr, f.sub.during = nil, nil
+			if err := f.start(f.generation()); err == nil || f.sub.starts != 0 {
+				t.Fatalf("the next start = %v, %d starts; want it refused", err, f.sub.starts)
+			}
+		})
+	}
+}

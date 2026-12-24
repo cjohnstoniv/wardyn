@@ -7,6 +7,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +84,58 @@ func TestStartSandbox_ChecksWhereItsHostFoldersResolve(t *testing.T) {
 				t.Errorf("refusal = %q, want the mount target and no host path", err)
 			}
 		})
+	}
+}
+
+// A stopped agent whose host folder resolves elsewhere is refused before its proxy is replaced, and a start refuses it
+// as one that never ran. With the folder back both go through, and a running agent's proxy is never held to it. A start
+// the engine itself failed says nothing of the sort.
+func TestCanReplaceProxy_StoppedAgentHostFolderMovedAndPutBack(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	d := newTestDriver(f)
+	ctx := context.Background()
+	inner, mounts := nestedMounts(t)
+	spec := testSpec()
+	spec.Mounts = mounts
+	sb, err := d.CreateSandbox(ctx, spec)
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	putBack := func() {
+		if err := errors.Join(os.Remove(inner), os.Mkdir(inner, 0o755)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	swapForLink(t, inner)
+	if err := d.CanReplaceProxy(ctx, sb.Ref); err != nil {
+		t.Errorf("CanReplaceProxy of a running agent = %v, want nil", err)
+	}
+	putBack()
+	if err := d.EndSandbox(ctx, sb.Ref); err != nil {
+		t.Fatalf("EndSandbox: %v", err)
+	}
+	swapForLink(t, inner)
+	if err := d.CanReplaceProxy(ctx, sb.Ref); !errors.Is(err, runner.ErrAgentNotStarted) {
+		t.Errorf("CanReplaceProxy with the folder moved = %v, want runner.ErrAgentNotStarted", err)
+	}
+	if err := d.ReplaceProxy(ctx, sb.Ref, renderedTestConfig(t, "fresh")); err != nil {
+		t.Fatalf("ReplaceProxy: %v", err)
+	}
+	if err := d.StartSandbox(ctx, sb.Ref); !errors.Is(err, runner.ErrAgentNotStarted) || f.containers[sb.Ref].state.Running {
+		t.Errorf("StartSandbox with the folder moved = %v, want runner.ErrAgentNotStarted and the agent stopped", err)
+	}
+	putBack()
+	if err := d.CanReplaceProxy(ctx, sb.Ref); err != nil {
+		t.Errorf("CanReplaceProxy with the folder back = %v, want nil", err)
+	}
+	f.failStartContainer = f.containers[sb.Ref].name
+	if err := d.StartSandbox(ctx, sb.Ref); err == nil || errors.Is(err, runner.ErrAgentNotStarted) {
+		t.Errorf("StartSandbox the engine failed = %v, want an error that is not runner.ErrAgentNotStarted", err)
+	}
+	f.failStartContainer = ""
+	if err := d.StartSandbox(ctx, sb.Ref); err != nil || !f.containers[sb.Ref].state.Running {
+		t.Errorf("StartSandbox with the folder back = %v, want the agent running", err)
 	}
 }
 

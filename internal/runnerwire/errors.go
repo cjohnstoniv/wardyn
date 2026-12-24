@@ -37,6 +37,7 @@ const (
 	CodeAgentDirNotMounted   Code = "agent_dir_not_mounted"
 	CodeAgentDirUnshared     Code = "agent_dir_unshared"
 	CodeTeardownConfirming   Code = "teardown_confirming"
+	CodeAgentNotStarted      Code = "agent_not_started"
 	CodeRefused              Code = "refused"
 	CodeInternal             Code = "internal"
 )
@@ -80,6 +81,9 @@ var codeSentinels = []struct {
 	{CodeAgentDirUnshared, runner.ErrAgentDirUnshared},
 	{CodeGateNotReleased, runner.ErrGateNotReleased},
 	{CodeGateGone, runner.ErrGateGone},
+	// After every other failure, so a chain that also holds one of them keeps that code: only an unmixed refusal says
+	// the agent did not run. An organisation older than this code reads it as internal (Err), an unclear start.
+	{CodeAgentNotStarted, runner.ErrAgentNotStarted},
 	// Last, so a chain that also holds an earlier sentinel keeps that code. An organisation older than this
 	// code reads it as internal (Err), the answer it had before.
 	{CodeTeardownConfirming, runner.ErrTeardownConfirming},

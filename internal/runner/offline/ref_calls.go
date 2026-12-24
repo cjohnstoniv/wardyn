@@ -114,6 +114,7 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 		}
 		return errors.New("runner reference has no durable binding")
 	}
+	before := r
 	if r.ContainmentOnly && method != runnerwire.MethodKill && method != runnerwire.MethodStopProxy {
 		return errors.New("containment-only identity refuses this operation")
 	}
@@ -143,7 +144,11 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 			return err
 		}
 	}
-	m.beginMutation(mutationKey{method, ref, generation, runner.CallID(ctx)})
+	key := mutationKey{method, ref, generation, runner.CallID(ctx)}
+	m.beginMutation(key)
+	if method == runnerwire.MethodStart {
+		m.noteBeforeStart(key, before)
+	}
 	return nil
 }
 

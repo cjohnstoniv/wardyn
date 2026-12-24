@@ -14,7 +14,8 @@ import (
 // and denies, and hands it to ReplaceProxy.
 //
 // CanReplaceProxy answers ErrReviveUnsupported when ref's substrate cannot
-// replace a proxy in place. ReplaceProxy removes the old proxy, then starts
+// replace a proxy in place, and an error wrapping ErrAgentNotStarted when ref's
+// agent is stopped and its start would be refused. ReplaceProxy removes the old proxy, then starts
 // the new one at the address the agent's hosts entry pins. An error wrapping
 // ErrProxyReplaceFailed means the old proxy is, or may be, gone; any other
 // error left it untouched.

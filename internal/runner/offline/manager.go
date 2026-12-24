@@ -63,6 +63,8 @@ type Manager struct {
 	pending       map[uuid.UUID]runnerwire.Lease
 	// overtaken holds each in-flight stop a proxy replace completed during (overtakeStops); guarded by mu.
 	overtaken map[mutationKey]bool
+	// beforeStart holds the run each in-flight start replaced the execution of (takeBackStart); guarded by mu.
+	beforeStart map[mutationKey]localRun
 	// selfLapse is Options.ProxySelfLapses (k8s runner): each proxy closes itself at its own
 	// deadline, so a restart keeps a running proxy on a provisional cleanup deadline instead of
 	// containing it, and the 30 s pod list records exits.

@@ -671,10 +671,15 @@ var ErrLocalAttachUnsupported = errors.New("runner: this runner does not support
 // stopped agent again (revive after a reboot). Files survive; the main
 // process re-runs from the start. Never starts the proxy itself: the caller
 // replaces that first (ProxyReviver). Idempotent. Kubernetes (a stopped pod
-// is gone) returns ErrReviveUnsupported.
+// is gone) returns ErrReviveUnsupported. An error wrapping ErrAgentNotStarted
+// asked the engine for no start; after any other the agent may be running.
 type SandboxStarter interface {
 	StartSandbox(ctx context.Context, ref string) error
 }
+
+// ErrAgentNotStarted marks a start refused before the engine was asked for it, so the agent did not run and a later
+// start is its first. Only a substrate that knows it says so; an unclear start never carries it.
+var ErrAgentNotStarted = errors.New("runner: the agent was not started")
 
 // GateRelease names one held agent pod and the start whose enforced policy readback releases it.
 type GateRelease struct {

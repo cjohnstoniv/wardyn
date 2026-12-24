@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -280,6 +281,22 @@ func TestPG_RunnerLease_StartNeverSentIsTakenBack(t *testing.T) {
 		t.Fatalf("start calls after the unsent Start = %d, want 0", n)
 	}
 	f.disconnect = f.connect(t)
+	f.startedOnce(t, run, g1)
+}
+
+// A Start the runner answers never started the agent is taken back on both sides: G1 is the run's execution again, its
+// runner records no failed change, and the next revive starts the agent once.
+func TestPG_RunnerLease_StartRefusedBeforeTheAgentRanIsTakenBack(t *testing.T) {
+	f := newRunnerLeaseFixture(t)
+	run, g1 := f.revivable(t)
+	f.fake.StartErr = fmt.Errorf("%w: a host folder is not where it was", runner.ErrAgentNotStarted)
+	if err := f.srv.startRevivedAgent(f.ctx, f.srv.cfg.Runner.(runner.SandboxStarter), run); !errors.Is(err, runner.ErrAgentNotStarted) {
+		t.Fatalf("revive = %v, want runner.ErrAgentNotStarted", err)
+	}
+	if cur := f.execution(t, run); cur != g1 {
+		t.Fatalf("execution after the refused Start = %+v, want G1 %+v put back", cur, g1)
+	}
+	f.fake.StartErr = nil
 	f.startedOnce(t, run, g1)
 }
 

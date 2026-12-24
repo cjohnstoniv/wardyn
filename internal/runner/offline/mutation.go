@@ -70,6 +70,13 @@ func (m *Manager) MutationFinished(ctx context.Context, method, ref string, runI
 		late = errors.New("mutation completed after run containment disposition")
 		cause = errors.Join(cause, late)
 	}
+	if late == nil && known && errors.Is(cause, runner.ErrAgentNotStarted) {
+		if m.takeBackStart(key, id, r) {
+			m.mu.Unlock()
+			return nil
+		}
+		late = errors.New("the refused start could not be taken back")
+	}
 	if cause != nil && known {
 		if method == runnerwire.MethodCreateSandbox {
 			r.FailedCreation = true
@@ -105,7 +112,37 @@ func (m *Manager) finishMutation(key mutationKey) {
 	if m.inflight[key] == 0 {
 		delete(m.inflight, key)
 		delete(m.overtaken, key)
+		delete(m.beforeStart, key)
 	}
+}
+
+// noteBeforeStart keeps the run as it was before the start key recorded its attempt. Callers hold m.mu.
+func (m *Manager) noteBeforeStart(key mutationKey, before localRun) {
+	if m.beforeStart == nil {
+		m.beforeStart = map[mutationKey]localRun{}
+	}
+	m.beforeStart[key] = before
+}
+
+// takeBackStart puts back the execution the start key replaced, once the substrate said the agent was not started
+// (runner.ErrAgentNotStarted), so the run's next start is not refused for this one. It reports false, and leaves the
+// attempt recorded, when the run changed since or the state cannot be saved; a runner that restarts first keeps the
+// attempt too. Callers hold m.mu.
+func (m *Manager) takeBackStart(key mutationKey, id uuid.UUID, r localRun) bool {
+	before, ok := m.beforeStart[key]
+	if !ok || key.method != runnerwire.MethodStart || r.Generation != key.generation || r.ExecID != "" || r.MutationFailure != nil {
+		return false
+	}
+	attempted := r
+	r.Generation, r.ExecID, r.Exit, r.ExitAcked = before.Generation, before.ExecID, before.Exit, before.ExitAcked
+	delete(r.Executions, key.generation)
+	m.state.Runs[id] = r
+	if m.save() == nil {
+		return true
+	}
+	attempted.Executions[key.generation] = key.method
+	m.state.Runs[id] = attempted
+	return false
 }
 
 // overtakeStops marks every stop, end or kill of ref still in flight as overtaken by the proxy replace whose

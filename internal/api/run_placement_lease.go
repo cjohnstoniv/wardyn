@@ -814,9 +814,9 @@ func (s *Server) leaseRunOnRunner(ctx context.Context, run types.AgentRun) (runn
 // startRunOnRunner is revive's Start of a stopped agent on a runner: a fresh generation after the run's
 // current one, sent in a lease first, carried by the Start, and bound from its result. open runs once the lease's
 // checks have passed, outside the owner's slot, and before the generation is written (leaseRunnerExecution). Only a Start that failed before its
-// generation was handed to the call is taken back. One that failed after is not: it may have reached the runner, and
-// the server cannot tell it from one refused before its send, so the generation stays unbound and the run's next
-// Start is refused.
+// generation was handed to the call, or that the runner answered never started the agent (runner.ErrAgentNotStarted), is
+// taken back. Any other is not: it may have reached the runner, and the server cannot tell it from one refused before
+// its send, so the generation stays unbound and the run's next Start is refused.
 func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxStarter, run types.AgentRun, open func(context.Context) error) error {
 	st, err := s.runnerExecutionStore()
 	if err != nil {
@@ -835,10 +835,10 @@ func (s *Server) startRunOnRunner(ctx context.Context, starter runner.SandboxSta
 	}
 	e.handed = new(atomic.Bool)
 	if err := starter.StartSandbox(e.bind(ctx), run.SandboxRef); err != nil {
-		if !e.handed.Load() {
+		if !e.handed.Load() || errors.Is(err, runner.ErrAgentNotStarted) {
 			// dispatchedGeneration never handed the generation to the call (the runner was not connected, the ref
-			// is not the run's, or the generation is no longer the run's): no Start carried it, so it is taken
-			// back as an unsent lease's is.
+			// is not the run's, or the generation is no longer the run's), or the runner took the attempt back: no
+			// agent runs under it, so it is taken back as an unsent lease's is.
 			s.retractRunnerExecution(ctx, st, e)
 		}
 		return err

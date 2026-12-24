@@ -88,6 +88,22 @@ func (d *Driver) checkKeptBindSources(ctx context.Context, ref string) error {
 	return checkAgentBindSources(insp.Container)
 }
 
+// checkStoppedAgentBinds is checkKeptBindSources for an agent container that is not running, whose next start would
+// be refused; a running one has its folders mounted already.
+func (d *Driver) checkStoppedAgentBinds(ctx context.Context, ref string) error {
+	insp, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("docker: inspect the agent before replacing its proxy: %w", err)
+	}
+	if st := insp.Container.State; st != nil && st.Running {
+		return nil
+	}
+	if err := checkAgentBindSources(insp.Container); err != nil {
+		return fmt.Errorf("%w: %w", runner.ErrAgentNotStarted, err)
+	}
+	return nil
+}
+
 func checkAgentBindSources(c container.InspectResponse) error {
 	if c.Config == nil || c.HostConfig == nil {
 		return nil
