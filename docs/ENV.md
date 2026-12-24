@@ -1261,6 +1261,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Unless wardynd serves TLS or `WARDYN_TLS_TERMINATED` is on, and when the value is under 32 bytes or equals `WARDYN_SCIM_TOKEN_NEXT` or `WARDYN_ADMIN_TOKEN`.
 - A request with any other bearer is a 401 and an `auth.fail` row with reason `invalid_scim_token`; admitted requests are limited per replica, and bodies to 64 KiB.
 - The token can only remove access: it can never grant it, rebind an identity or act as the admin token.
+- Unset it only once no leaver is pending: the purge sweeper stops with it, so a suspended person is not purged and an unfinished suspension, purge or group removal stays unfinished until it is set again. Each boot logs a warning with the counts.
 - Map the Entra `objectId` to `externalId`.
 - Whether or not SCIM is on, every sign-in now writes its identity row inside the gate and fails closed, so a database outage denies sign-ins, as an unreadable role-mapping store already does (flag `-scim-token`).
 

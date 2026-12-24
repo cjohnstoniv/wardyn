@@ -160,6 +160,7 @@ func startBackgroundWorkers(rootCtx context.Context, f *bootFlags, srv *api.Serv
 	if pool != nil {
 		startAuditRetention(rootCtx, f, st, leader)
 		warnSmallPool(pool.Config().MaxConns)
+		go goSafe("scim.off.check", func() { warnSCIMOffWithLeavers(rootCtx, f, st) })
 	}
 
 	if run != nil && *f.autoStopInterval > 0 {
