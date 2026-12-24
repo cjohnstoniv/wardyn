@@ -258,6 +258,11 @@ func (s *Server) recordingGap(ctx context.Context, ap types.ApprovalRequest, pau
 	}
 	data["approval_id"], data["reason"] = ap.ID, recordingGapReason
 	s.recordAudit(ctx, s.auditEvent(&ap.RunID, types.ActorSystem, "wardyn", action, ap.RunID.String(), "success", mustJSON(data)))
+	s.noticeRecordingGap(ap, paused)
+}
+
+// noticeRecordingGap is recordingGap's live-bus half, with no audit row: a repeated notice changes nothing.
+func (s *Server) noticeRecordingGap(ap types.ApprovalRequest, paused bool) {
 	s.publishNotice(livebus.KindRecordingGap, ap.RunID, recordingGapNotice{ApprovalID: ap.ID, Paused: paused, Reason: recordingGapReason,
 		DesktopHold: takeoverHold(ap.ID)})
 }
@@ -300,14 +305,17 @@ func writeTakeoverError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// takeoverTurnWait bounds the wait for a take over request's turn.
-const takeoverTurnWait = 5 * time.Second
+// takeoverTurnWait bounds the wait for a take over request's turn, a lock connection included. A var only so a test
+// need not wait it out.
+var takeoverTurnWait = 5 * time.Second
 
 // takeoverTurn waits until no take over of id, on any replica, is between its write and its audit rows. The turn
 // orders the rows and guards no write, so one that cannot be taken is logged and the request goes on: a person must
 // always be able to take over and to hand back. The caller keeps its own context, which ends with no lock.
 func (s *Server) takeoverTurn(ctx context.Context, id uuid.UUID) (end func()) {
-	_, end, err := s.locker().Lock(ctx, db.NewLockKey(db.TakeoverLockClass, id.String()), takeoverTurnWait)
+	wait, cancel := context.WithTimeout(ctx, takeoverTurnWait) // Lock's own wait starts only once it has a connection
+	defer cancel()
+	_, end, err := s.locker().Lock(wait, db.NewLockKey(db.TakeoverLockClass, id.String()), takeoverTurnWait)
 	if err != nil {
 		slog.WarnContext(ctx, "api: a take over's audit rows may be out of order: its turn could not be taken", "approval_id", id, "err", err)
 		return func() {}
@@ -367,10 +375,11 @@ func (s *Server) handleTakeOverApproval(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, takeoverResponse{ApprovalRequest: got, Surface: surface, App: app})
 }
 
-// endGapOfAHandBack ends the gap a first take over just opened when a hand back of the same request committed
-// while the take over was still answering: that hand back's resume may have run before this pause, and a pause
-// must never outlive a committed hand back. The row is read after the hold is taken, so a hand back that commits
-// after this read sends its own resume after the hold exists, on this replica or over the live bus.
+// endGapOfAHandBack ends the recorders' hold a first take over just opened when a hand back of the same request
+// committed while the take over was still answering: that hand back's resume may have run before this pause, and a
+// hold must never outlive a committed hand back. The row is read after the hold is taken, so a hand back that commits
+// after this read sends its own resume after the hold exists, on this replica or over the live bus. The hand back
+// alone writes the gap's recording.resume row, so one gap has one.
 func (s *Server) endGapOfAHandBack(ctx context.Context, run types.AgentRun, id uuid.UUID) {
 	cur, err := s.cfg.Approvals.Get(ctx, id)
 	if err != nil {
@@ -381,11 +390,7 @@ func (s *Server) endGapOfAHandBack(ctx context.Context, run types.AgentRun, id u
 		return
 	}
 	if s.takeoverRecorded(run) {
-		var held int64
-		if cur.DecidedAt != nil {
-			held = cur.HandedBackAt.Sub(*cur.DecidedAt).Milliseconds()
-		}
-		s.recordingGap(ctx, cur, false, map[string]any{"gap_ms": held})
+		s.noticeRecordingGap(cur, false)
 	}
 	s.ResumeDesktopRecording(ctx, run, takeoverHold(cur.ID))
 }
