@@ -58,8 +58,18 @@ type k8sEnv struct {
 	workloadNamespaces []string
 }
 
-// readK8sEnv parses environ (os.Environ's form). Every value is checked: a malformed or missing
-// security setting is an error, never a default.
+// hardDenyWarning is what startup logs when the chart set neither hard-deny setting, as a render without cluster
+// access (helm template, Argo CD) does unless its values name them; "" when either is set.
+func (e k8sEnv) hardDenyWarning() string {
+	if len(e.apiserverPeers) > 0 || len(e.hardDenyCIDRs) > 0 {
+		return ""
+	}
+	return "no API server, pod or Service addresses are in the proxies' hard deny: this chart was rendered without cluster access and its values name none. " +
+		"Set egress.hardDenyCIDRs to the API server's addresses and the cluster's pod and Service CIDRs"
+}
+
+// readK8sEnv parses environ (os.Environ's form). Every value is checked: a malformed setting, or a missing one the
+// chart always writes, is an error, never a default. The two hard-deny settings may be missing (hardDenyWarning).
 func readK8sEnv(environ []string) (k8sEnv, error) {
 	env := map[string]string{}
 	for _, kv := range environ {

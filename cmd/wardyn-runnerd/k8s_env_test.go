@@ -24,6 +24,26 @@ func k8sEnvFixture(extra ...string) []string {
 	}, extra...)
 }
 
+// Startup warns only when neither hard-deny setting is there.
+func TestHardDenyWarning(t *testing.T) {
+	for _, tc := range []struct {
+		extra []string
+		warns bool
+	}{
+		{nil, true},
+		{[]string{`WARDYN_RUNNERD_APISERVER_PEERS=[{"ipBlock":{"cidr":"172.20.0.1/32"}}]`}, false},
+		{[]string{"WARDYN_RUNNERD_HARD_DENY_CIDRS=10.96.0.0/12"}, false},
+	} {
+		e, err := readK8sEnv(k8sEnvFixture(tc.extra...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := e.hardDenyWarning(); (w != "") != tc.warns {
+			t.Errorf("%v: warning %q, want one: %v", tc.extra, w, tc.warns)
+		}
+	}
+}
+
 func TestReadK8sEnv(t *testing.T) {
 	e, err := readK8sEnv(k8sEnvFixture(
 		`WARDYN_RUNNERD_APISERVER_PEERS=[{"ipBlock":{"cidr":"172.20.0.1/32"}}]`,
