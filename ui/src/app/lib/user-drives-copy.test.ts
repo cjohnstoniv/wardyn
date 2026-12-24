@@ -549,8 +549,8 @@ describe("user-drives-prompt §7.7 — the member refusals match the Go source",
 });
 
 // §7.3 documents the preview as a five-row <dl> while POST /drives/preview
-// answers seven fields, and PREVIEW_OBJECT_HINT ("What the reclaim command
-// names — copy it when someone leaves") promises the object name UNCONDITIONALLY.
+// answers seven fields. The console renders no `warning`, so PREVIEW_OBJECT_HINT
+// itself says to paste the sign-in subject first.
 // For the one request shape the endpoint's own `warning` names — an address
 // pasted first against a `hash`/`sub` drive — that name is well-formed and names
 // an object no run will ever mount, and docs/OPERATIONS.md sends an operator to

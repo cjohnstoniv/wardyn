@@ -758,7 +758,7 @@ With the switch off nothing else on the screen changes.
 | `PREVIEW_TIER_USER_TYPE` | user type |
 | `PREVIEW_TIER_ALL` | everyone |
 | `PREVIEW_OBJECT_LABEL` | Storage object |
-| `PREVIEW_OBJECT_HINT` | What the reclaim command names — copy it when someone leaves. |
+| `PREVIEW_OBJECT_HINT` | What the reclaim command names — copy it when someone leaves. Unless the drive names directories by email, paste the sign-in subject first. |
 | `PREVIEW_ENFORCEMENT_LABEL` | Enforcement |
 
 **0.7.4 ADDITION (Appendix A B5-F2 residual):** `SIZE_OVERRIDE_HINT` gained its second sentence —
@@ -810,11 +810,11 @@ drive previewed with an address pasted first). Both are typed in the TS mirror a
 (`ui/src/app/lib/api/drives.ts`), because a new row is a new surface and a surface arrives
 through a mock round — the placement is `CONSOLE-RULES §12`'s to give, not this section's.
 
-Until it does, **`PREVIEW_OBJECT_HINT` is qualified by that omission and not by its own words**:
-for the one request shape the `warning` names, the object name shown is well-formed and names an
+Until it does, **`PREVIEW_OBJECT_HINT` carries the order to paste in** and not the server's
+sentence: for the one request shape the `warning` names, the object name shown is well-formed and names an
 object no run will ever mount, so copying it into the reclaim command reclaims nothing. That is
 also the promise `docs/OPERATIONS.md`'s offboarding step sends an operator here to collect, so
-the caveat belongs on both ends of it. The remedy is the admin's and takes no new copy: paste
+the caveat belongs on both ends of it. The remedy is the admin's: paste
 the sign-in subject first and preview again. `PREVIEW_LEAD`'s *"which drive and directory they
 would mount"* is answered for the claims **as typed**, never for the person behind them — but
 "as typed" bounds MATCHING, not the printed names: `FIELD_HOME` and `PREVIEW_OBJECT_LABEL` are

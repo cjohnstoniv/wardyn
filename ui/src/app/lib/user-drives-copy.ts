@@ -369,7 +369,7 @@ export const DRIVES = {
   PREVIEW_TIER_USER_TYPE: "user type",
   PREVIEW_TIER_ALL: "everyone",
   PREVIEW_OBJECT_LABEL: "Storage object",
-  PREVIEW_OBJECT_HINT: "What the reclaim command names — copy it when someone leaves.",
+  PREVIEW_OBJECT_HINT: "What the reclaim command names — copy it when someone leaves. Unless the drive names directories by email, paste the sign-in subject first.",
   PREVIEW_ENFORCEMENT_LABEL: "Enforcement",
 
   // ---- §7.4 write refusals and states ----
