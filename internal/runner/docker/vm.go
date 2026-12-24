@@ -730,7 +730,7 @@ func (d *Driver) removeVMSidecars(ctx context.Context, runID uuid.UUID) error {
 	for n := 0; n < maxVMShares; n++ {
 		remove(vmfsName(runID, n))
 	}
-	for _, what := range []string{"export", "image", "overlay", vmtpmStep} {
+	for _, what := range append([]string{"export", "image", "overlay", vmtpmStep}, vmSnapSteps...) {
 		remove(vmPrepName(runID, what))
 	}
 	return errors.Join(errs...)
