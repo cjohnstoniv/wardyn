@@ -248,6 +248,8 @@ export const SUMMARY = {
   // S-45
   off: "Off",
   on: "On",
+  // Traffic checks in alert mode: a finding is audited and the request goes on.
+  alertOnly: "Alerts only: nothing is refused",
   // Traffic checks on a run whose model gateway checks prompts itself (gateway_identity.inspection).
   onExcept: (providers: string) => `On, except prompts to ${providers}`,
   leftTo: (providers: string, secrets: boolean) =>

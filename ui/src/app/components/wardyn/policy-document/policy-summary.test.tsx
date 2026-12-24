@@ -76,7 +76,7 @@ describe("PolicySummary — plain names for every key", () => {
     );
     expect(row("Network", "Holds at once")).toHaveTextContent("3");
     expect(row("Network", "Request types")).toHaveTextContent("GET, POST");
-    expect(row("Network", SUMMARY.traffic)).toHaveTextContent("On");
+    expect(row("Network", SUMMARY.traffic).textContent).toBe("On");
     expect(row("Credentials", "Environment secret")).toHaveTextContent("registry-token");
     expect(row(SUMMARY.files, "Folders from the host")).toHaveTextContent(
       "/mnt/shared ← /srv/shared · Read-only" + "/mnt/out ← /srv/out",

@@ -266,6 +266,7 @@ describe("PolicySummary — traffic checks left to a model gateway", () => {
     render(<PolicySummary spec={spec({ mode: "alert", detect_pii: true })} facts={{ inspectionLeftTo: ["Corp gateway", "Lab gateway"] }} />);
     expect(row("Network", SUMMARY.traffic)).toHaveTextContent(
       "On, except prompts to Corp gateway, Lab gateway" +
+        SUMMARY.alertOnly +
         "Your organisation has assigned these checks to Corp gateway, Lab gateway. Wardyn does not check them.",
     );
   });
