@@ -192,4 +192,15 @@ describe("Add an MCP server", () => {
     await userEvent.click(dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }));
     await waitFor(() => expect(added()?.sandbox.policy.spec).toMatchObject({ allowed_domains: ["docs.example.com", "api.example.com"], resources: { cpu_millis: 500, memory_mib: 512 } }));
   });
+
+  it("Its own policy reaches the host the secret's header is for, listed or not", async () => {
+    on();
+    const dialog = await openMcp();
+    await fill(dialog);
+    await userEvent.selectOptions(dialog.getByLabelText(NR_TOOLS.SECRET_LABEL), SAVED_SECRETS[0]);
+    await userEvent.type(dialog.getByLabelText(NR_TOOLS.SECRET_HOST_LABEL), "auth.example.com");
+    await userEvent.click(dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_OWN }));
+    await userEvent.click(dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }));
+    await waitFor(() => expect(added()?.sandbox.policy.spec.allowed_domains).toEqual(["docs.example.com", "api.example.com", "auth.example.com"]));
+  });
 });

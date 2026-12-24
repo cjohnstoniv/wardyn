@@ -78,6 +78,8 @@ export function AddMcpDialog({ names, namesFailure, localMode = "soon", resident
     file: FILE_NAME.test(file.trim()) ? "" : NR_TOOLS.SECRET_ERR_FILE,
   };
   const deliveryError = secret ? deliveryErrors[mode] : "";
+  // A header goes to one of the component's hosts, so the one it names is among them.
+  const reach = secret && mode === "header" && !deliveryError && !hosts.includes(headerHost.trim()) ? [...hosts, headerHost.trim()] : hosts;
   const shown = (e: string) => (submitted ? e : "");
 
   const confirm = () => {
@@ -86,9 +88,7 @@ export function AddMcpDialog({ names, namesFailure, localMode = "soon", resident
       if (commandError || hostsError || deliveryError || widens(policy) || noMethods(policy)) return;
       const delivery: ComponentDelivery =
         mode === "header" ? { mode, host: headerHost.trim() } : mode === "env" ? { mode, var: variable.trim() } : { mode, file: file.trim() };
-      // A header goes to one of the component's hosts, so the one it names is among them.
-      const reach = secret && mode === "header" && !hosts.includes(headerHost.trim()) ? [...hosts, headerHost.trim()] : hosts;
-      onAdd(mcpLocalRef(name.trim() || defaultName(command), command, reach, secret ? { secret_name: secret, delivery } : undefined, policyOf(policy, hosts)));
+      onAdd(mcpLocalRef(name.trim() || defaultName(command), command, reach, secret ? { secret_name: secret, delivery } : undefined, policyOf(policy, reach)));
       return;
     }
     const ref = mcpRef(name.trim() || host || "", url, token || undefined);
@@ -128,7 +128,7 @@ export function AddMcpDialog({ names, namesFailure, localMode = "soon", resident
             <p className="text-sm">{NR_TOOLS.MCP_WHERE_OWN}</p>
             <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_WHERE_OWN_HINT}</p>
           </div>
-          <McpSandboxPolicy idPrefix={field("policy")} value={policy} onChange={setPolicy} hosts={hosts} />
+          <McpSandboxPolicy idPrefix={field("policy")} value={policy} onChange={setPolicy} hosts={reach} />
           <ToolField id={field("name")} label={NR_TOOLS.MCP_NAME}>
             <Input id={field("name")} value={name} placeholder={NR_TOOLS.MCP_LOCAL_NAME_PLACEHOLDER} autoComplete="off" onChange={(e) => setName(e.target.value)} />
           </ToolField>
