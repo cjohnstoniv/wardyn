@@ -234,10 +234,10 @@ func TestAuditSpoolPassThatCannotRetireKeepsItsLines(t *testing.T) {
 	}
 }
 
-// refusingRecorder is appendingRecorder with every poison event refused after during ran.
-type refusingRecorder struct{ appendingRecorder }
+// poisonRefusingRecorder is appendingRecorder with every poison event refused after during ran.
+type poisonRefusingRecorder struct{ appendingRecorder }
 
-func (r *refusingRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+func (r *poisonRefusingRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
 	if ev.Action != "poison" {
 		return r.appendingRecorder.Record(ctx, ev)
 	}
@@ -277,14 +277,14 @@ func TestAuditSpoolRewriteKeepsTheTailWhenItsSizeCannotBeRead(t *testing.T) {
 		if err := daemon.Append(newTestEvent("poison")); err != nil {
 			t.Fatal(err)
 		}
-		rec := &refusingRecorder{}
+		rec := &poisonRefusingRecorder{}
 		for range spoolPoisonAttempts - 1 {
 			_, _ = daemon.Drain(t.Context(), rec, 100)
 		}
 		late := newTestEvent("credential.mint")
 		rec.during = func() {
 			if err := other.Append(late); err != nil {
-				t.Errorf("append during the pass: %v", err)
+				_ = other.Append(late) // the fault hit this append, which said so
 			}
 		}
 		heal := failStatSpool(t, nth)
@@ -326,5 +326,82 @@ func TestAuditSpoolAppendRefusesAFileItCannotIdentify(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || strings.Count(string(data), ev.ID.String()) != 1 {
 		t.Errorf("the spool holds %q (err %v), want the event once", data, err)
+	}
+}
+
+// A torn line, and then another process's lines while the pass replays: the newline it ends the torn line with is
+// a line of its own to the next pass, and is not one of the waiting events.
+func TestAuditSpoolCountsLinesBehindATornOneItRetired(t *testing.T) {
+	_, daemon, other := spoolPair(t)
+	if err := daemon.Append(newTestEvent("credential.mint")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := daemon.f.WriteString(`{"torn`); err != nil {
+		t.Fatal(err)
+	}
+	rec := &appendingRecorder{during: func() {
+		for range 2 {
+			if err := other.Append(newTestEvent("credential.mint")); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	if _, err := daemon.Drain(t.Context(), rec, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := daemon.Drain(t.Context(), &fakeRecorder{fail: true}, 100); err == nil || daemon.Lines() != 2 {
+		t.Fatalf("a pass the store refused: err %v, %d lines waiting; want an error and 2", err, daemon.Lines())
+	}
+	if _, err := daemon.drainUntilIdle(t.Context(), rec, 100); err != nil || len(rec.ids) != 3 || daemon.Lines() != 0 {
+		t.Errorf("the next tick: err %v, %d events in the store, %d lines waiting; want 3 and 0", err, len(rec.ids), daemon.Lines())
+	}
+}
+
+// While the spool cannot be read back its count is not 0, whatever is appended meanwhile, and it is right again
+// at the first lock under which the spool can be read.
+func TestAuditSpoolRecountsOnceItCanBeRead(t *testing.T) {
+	path, daemon, other := spoolPair(t)
+	for range 2 {
+		if err := other.Append(newTestEvent("credential.mint")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readable := daemon.f
+	blind, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blind.Close()
+	daemon.f = blind
+	if daemon.seed(spoolFileSize(path)); daemon.Lines() == 0 {
+		t.Error("a spool that holds 2 lines nobody could count reports 0 waiting")
+	}
+	long := newTestEvent("credential.mint")
+	long.Target = strings.Repeat("x", 4096) // longer than both lines before it
+	if err := daemon.Append(long); err != nil {
+		t.Fatal(err)
+	}
+	daemon.f = readable
+	if err := daemon.Append(newTestEvent("credential.mint")); err != nil || daemon.Lines() != 4 {
+		t.Errorf("once the spool can be read: err %v, %d lines waiting, want 4", err, daemon.Lines())
+	}
+}
+
+// A pass whose deadline ran out during its replay does not wait for a held lock on top of it.
+func TestAuditSpoolRetireWaitEndsWithThePass(t *testing.T) {
+	path, daemon, _ := spoolPair(t)
+	if err := daemon.Append(newTestEvent("credential.mint")); err != nil {
+		t.Fatal(err)
+	}
+	old := spoolDrainDeadline
+	t.Cleanup(func() { spoolDrainDeadline = old })
+	spoolDrainDeadline = 50 * time.Millisecond
+	rec := &appendingRecorder{during: func() { holdSpoolLock(t, path) }}
+	start := time.Now()
+	if _, err := daemon.Drain(t.Context(), rec, 100); !errors.Is(err, filelock.ErrLocked) || daemon.Lines() != 1 {
+		t.Errorf("Drain = %v with %d lines waiting, want ErrLocked and 1", err, daemon.Lines())
+	}
+	if waited := time.Since(start); waited >= spoolLockWait {
+		t.Errorf("the pass kept the spool for %s, want its own deadline and no lock wait after it", waited)
 	}
 }

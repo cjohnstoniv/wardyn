@@ -125,10 +125,9 @@ func seedSpoolCursor(cursorPath, spoolPath string, size int64) int64 {
 
 // countSpoolLinesIn counts the lines r yields, through one fixed buffer. Same
 // line semantics as Drain: a trailing newline is a terminator, and a torn tail
-// with no newline is still a line. Nothing but whitespace counts 0, and so does
-// a failed read. Streamed, not read whole: boot runs this before the drain starts,
+// with no newline is still a line. Nothing but whitespace counts 0. Streamed, not read whole: boot runs this before the drain starts,
 // over a spool that grows without bound while the store is down.
-func countSpoolLinesIn(r io.Reader) int64 {
+func countSpoolLinesIn(r io.Reader) (int64, error) {
 	buf := make([]byte, spoolCopyChunk)
 	var newlines, trailing int64
 	content := false
@@ -148,11 +147,11 @@ func countSpoolLinesIn(r io.Reader) int64 {
 			break
 		}
 		if err != nil {
-			return 0
+			return 0, err
 		}
 	}
 	if !content {
-		return 0
+		return 0, nil
 	}
-	return newlines - trailing + 1
+	return newlines - trailing + 1, nil
 }

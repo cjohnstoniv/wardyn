@@ -68,9 +68,11 @@ type AuditSpool struct {
 	lines atomic.Int64
 	// counted is how many bytes of the spool lines accounts for: past it is what another process appended
 	// (catchUp). moved: a.f was reopened on the file that replaced it, and the cursor and counts are not read
-	// again yet. Both are guarded by mu.
-	counted int64
-	moved   bool
+	// again yet. miscounted: lines may be wrong, and is counted again from the cursor under the next lock. All
+	// are guarded by mu.
+	counted    int64
+	moved      bool
+	miscounted bool
 	// appends counts the Appends that put bytes in the spool since it was opened (Appends).
 	appends atomic.Int64
 	// consumed is the byte offset of the first un-replayed line: everything
@@ -78,9 +80,10 @@ type AuditSpool struct {
 	// reclaimed. Drain advances it instead of rewriting the whole file on every
 	// pass - see the compaction rule in Drain. Guarded by mu.
 	consumed int64
-	// windowBase is the file offset the current Drain window was read from.
-	// Guarded by mu.
+	// windowBase is the file offset the current Drain window was read from, and
+	// windowTorn whether its last line had no newline. Guarded by mu.
 	windowBase int64
+	windowTorn bool
 	// poisonKey/poisonHits track consecutive rejections of ONE line, keyed by
 	// its exact bytes: a store that is DOWN fails every line and must keep
 	// retrying forever, while a line the store will NEVER accept fails
@@ -148,11 +151,11 @@ const spoolPoisonAttempts = 3
 const spoolRetireProbeEvery = 10
 
 // spoolDrainDeadline bounds ONE Drain pass, and with it how long the spool lock
-// can be held, up to the wait to retire what landed (spoolLockWait). Half the
+// can be held, the wait to retire what landed included. Half the
 // 30-second drain tick (auditSpoolDrainInterval, server.go), so a pass that is getting nowhere has released the lock well
 // before the next tick starts one, and the events it did not reach are simply
-// retried then.
-const spoolDrainDeadline = 15 * time.Second
+// retried then. A variable so a test can shrink it.
+var spoolDrainDeadline = 15 * time.Second
 
 // spoolReadWindow bounds how many bytes ONE Drain pass reads. A pass replays at
 // most `batch` events, so reading the WHOLE file to find them made a pass cost
@@ -243,7 +246,7 @@ func spoolFileSize(path string) int64 {
 // Append writes one event as a single JSON line and fsyncs it, so a crash right
 // after a primary-write failure still preserves the event. It returns an error
 // only when even the fallback write fails (the last-resort signal the event is lost), which a file lock
-// another process does not let go of within spoolLockWait is too.
+// another process does not let go of within spoolLockWait is too. A Drain pass under way is waited for first.
 func (a *AuditSpool) Append(ev types.AuditEvent) error {
 	return a.appendLine(context.Background(), ev, false)
 }
@@ -522,7 +525,7 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			move = suspectIdx
 		}
 	}
-	return replayed, a.settle(ctx, lines, drop, ends, chunkLen, move, suspect, replayErr)
+	return replayed, a.settle(passCtx, lines, drop, ends, chunkLen, move, suspect, replayErr)
 }
 
 // retire removes the lines drop marks from the spool: the dropped prefix by
@@ -552,8 +555,8 @@ func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen,
 	if prefix > 0 {
 		// The prefix is retired as the cursor moves past it, whatever a rewrite
 		// below does with the lines dropped behind a kept one.
-		a.lines.Add(-int64(prefix))
 		a.consumed += ends[prefix-1]
+		a.uncount(prefix)
 		// Persisted with the work it describes. This is the only record that
 		// these lines already reached the store until a compaction rewrites the
 		// file, which happens at most every other pass by design.
@@ -586,7 +589,7 @@ func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen,
 		return err
 	}
 	a.retireFailed, a.retireBlocked = false, 0
-	a.lines.Add(-int64(dropped - prefix))
+	a.uncount(dropped - prefix)
 	return nil
 }
 
@@ -647,7 +650,8 @@ func (a *AuditSpool) readWindow(size int64) ([][]byte, []int64, int64, error) {
 			start = i + 1
 		}
 	}
-	if start < len(buf) { // torn tail: only reachable at EOF, and still a line
+	a.windowTorn = start < len(buf)
+	if a.windowTorn { // torn tail: only reachable at EOF, and still a line
 		lines = append(lines, buf[start:])
 		ends = append(ends, int64(len(buf)))
 	}

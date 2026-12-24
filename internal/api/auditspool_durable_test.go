@@ -76,7 +76,7 @@ func TestAuditSpoolLineCountSemantics(t *testing.T) {
 		{"content after a buffer of newlines", nl(spoolCopyChunk+7) + "a", 0, spoolCopyChunk + 8},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := countSpoolLinesIn(strings.NewReader(c.body[c.from:])); got != c.want {
+			if got, err := countSpoolLinesIn(strings.NewReader(c.body[c.from:])); err != nil || got != c.want {
 				t.Errorf("countSpoolLinesIn from %d = %d, want %d", c.from, got, c.want)
 			}
 		})
