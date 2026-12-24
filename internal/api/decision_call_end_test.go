@@ -18,6 +18,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
+	"github.com/cjohnstoniv/wardyn/internal/tracectx"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -183,6 +184,34 @@ func TestDecisionEvents_SpanIDOnRow(t *testing.T) {
 		if tc.want && (d["span_id"] != testSpanID || d["evidence_source"] != "wardyn") {
 			t.Errorf("%s: data = %v", name, d)
 		}
+	}
+}
+
+// TestDecisionEvents_RunSpanIDRefused: on a traced run, a decision and a git transfer naming the run span's own id
+// store no span_id, and a call record naming it is call_invalid, as for a runner's spooled rows.
+func TestDecisionEvents_RunSpanIDRefused(t *testing.T) {
+	h := newHarness(t)
+	srv, _ := callEndServer(h, &batchDoorStore{}, false)
+	claims := &identity.Claims{RunID: uuid.New(), SPIFFEID: "spiffe://wardyn.local/run/x"}
+	runnerID := uuid.New()
+	run := &types.AgentRun{ID: claims.RunID, State: types.RunRunning, RunnerID: &runnerID, TraceID: "4bf92f3577b34da6a3ce929d0e0e4736"}
+	ctx := contextWithLiveRun(context.Background(), run)
+	runSpan := tracectx.RunSpanID(run.TraceID, run.ID)
+	call := testCallEnd()
+	call.SpanID = runSpan
+	allow := egress.DecisionLog{Request: egress.Request{Host: "api.example.com", Method: "GET"}, Decision: egress.Allow, SpanID: runSpan}
+	transfer := allow
+	transfer.GitTransfer = &egress.GitTransfer{Ending: egress.GitTransferComplete}
+	for name, dl := range map[string]egress.DecisionLog{"decision": allow, "git transfer": transfer, "call": testCallEndLog(call)} {
+		ev, _ := srv.decisionEvents(ctx, claims, "", dl)
+		d := callRowData(t, *ev)
+		if d["span_id"] != nil || (name == "call") != (d["call_invalid"] == true) {
+			t.Errorf("%s: data = %v; want no span_id, and call_invalid on the call record alone", name, d)
+		}
+	}
+	allow.SpanID = testSpanID
+	if ev, _ := srv.decisionEvents(ctx, claims, "", allow); callRowData(t, *ev)["span_id"] != testSpanID {
+		t.Errorf("a call span's own id was dropped: %s", ev.Data)
 	}
 }
 
