@@ -13,6 +13,7 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -155,6 +156,20 @@ func TestToolgateCredential_NotInContainerEnv(t *testing.T) {
 	}
 }
 
+// gzipArg is b as one exec argument, gzipped base64: Linux refuses a single argument of 128 KiB or more.
+func gzipArg(t *testing.T, b []byte) string {
+	t.Helper()
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if _, err := w.Write(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
 // The started harness's own process has the credential, and so does its MCP
 // child (the gate claude starts from --mcp-config), but neither a process the
 // launcher starts beside it nor one started by docker exec does. claude here is
@@ -174,14 +189,14 @@ func TestToolgateCredential_StartedHarnessOnly(t *testing.T) {
 	const shims = `set -e
 real=$(command -v claude)
 mkdir -p ~/t ~/fakebin
-printf %s "$1" | base64 -d > ~/t/agent-run
-printf %s "$2" | base64 -d > ~/t/agent-run-lib.sh
+printf %s "$1" | base64 -d | gunzip > ~/t/agent-run
+printf %s "$2" | base64 -d | gunzip > ~/t/agent-run-lib.sh
 printf '#!/bin/sh\nprintf %%s "${WARDYN_TOOLGATE_CREDENTIAL-}" > "$HOME/harness.cred"\nexec %s "$@"\n' "$real" > ~/fakebin/claude
 printf '#!/bin/sh\nprintf %%s "${WARDYN_TOOLGATE_CREDENTIAL-}" > "$HOME/mcp-child.cred"\nkill "$PPID"\n' > ~/fakebin/wardyn-toolgate
 printf '#!/bin/sh\nprintf %%s "${WARDYN_TOOLGATE_CREDENTIAL-}" >> "$HOME/sibling.cred"\nexec /bin/mkdir "$@"\n' > ~/fakebin/mkdir
 chmod +x ~/fakebin/*
 : > ~/sibling.cred`
-	c.exec(t, "bash", "-c", shims, "shims", base64.StdEncoding.EncodeToString(run), base64.StdEncoding.EncodeToString(lib))
+	c.exec(t, "bash", "-c", shims, "shims", gzipArg(t, run), gzipArg(t, lib))
 	out := c.exec(t, "bash", "-c", `PATH=$HOME/fakebin:$PATH timeout 90 bash ~/t/agent-run "say hi" >/dev/null 2>&1; echo "rc=$?"`)
 	t.Logf("agent-run: %s", strings.TrimSpace(out))
 	for file, want := range map[string]string{"harness.cred": c.cred, "mcp-child.cred": c.cred, "sibling.cred": ""} {
