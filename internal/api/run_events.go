@@ -131,6 +131,8 @@ func (h *runEventHub) openStream(who runEventStreamer) (func(), bool) {
 type runEventRing struct {
 	events []client.RunEvent
 	wake   chan struct{} // closed and replaced on every append
+	// overAt is when settle first saw the run ended while its events from another replica could still come.
+	overAt time.Time
 }
 
 func (r *runEventRing) ended() bool {
@@ -243,7 +245,10 @@ func (h *runEventHub) onWaiting(runID uuid.UUID, next func(string)) func(string)
 // window, or a keepalive re-read), and moved's failed+ended would then meet a
 // closed ring — so settle writes the failed event itself, with the phase the
 // ring's last event implies. An empty ring (a previous daemon's run) has no
-// phase to infer, and gets ended alone.
+// phase to infer, and gets ended alone. With a live bus, another replica may
+// have moved the run and its events may still be on their way: a ring that has
+// begun waits half a beat for them. If they do not come, only a last event of
+// ready tells the phase; any other leaves the reason out.
 func (h *runEventHub) settle(runID uuid.UUID, state types.RunState) {
 	if !state.IsTerminal() {
 		return
@@ -251,13 +256,25 @@ func (h *runEventHub) settle(runID uuid.UUID, state types.RunState) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.ringLocked(runID)
+	shared := h.publish != nil
+	if shared && len(r.events) > 0 && !r.ended() {
+		if r.overAt.IsZero() {
+			r.overAt = time.Now()
+		}
+		if time.Since(r.overAt) < cmp.Or(h.beat, runEventsBeat)/2 {
+			return
+		}
+	}
 	evs := []client.RunEvent{{Type: client.RunEventEnded, State: state}}
 	if state == types.RunFailed && len(r.events) > 0 {
-		from := types.RunStarting
-		if r.events[len(r.events)-1].Type == client.RunEventReady {
-			from = types.RunRunning
+		reason := failedPhase(types.RunStarting)
+		switch {
+		case r.events[len(r.events)-1].Type == client.RunEventReady:
+			reason = failedPhase(types.RunRunning)
+		case shared:
+			reason = ""
 		}
-		evs = append([]client.RunEvent{{Type: client.RunEventFailed, Reason: failedPhase(from)}}, evs...)
+		evs = append([]client.RunEvent{{Type: client.RunEventFailed, Reason: reason}}, evs...)
 	}
 	h.appendLocked(runID, r, evs...)
 }

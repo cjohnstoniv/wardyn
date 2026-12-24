@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -377,6 +378,52 @@ func TestRunEvents_SettleSynthesizesTheMissingFailed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRunEvents_SettleWaitsForAnotherReplicasEvents: with a live bus, a store that already says FAILED does not close
+// a ring whose events from the replica that moved the run may still come. If they never come, the phase is not guessed.
+func TestRunEvents_SettleWaitsForAnotherReplicasEvents(t *testing.T) {
+	begun := func(beat time.Duration) (*runEventHub, uuid.UUID) {
+		h := &runEventHub{beat: beat, publish: func(uuid.UUID, []client.RunEvent) {}}
+		id := uuid.New()
+		h.append(id, client.RunEvent{Type: client.RunEventProvisioning})
+		h.settle(id, types.RunFailed)
+		if got, _, _, ended := h.since(id, 0); len(got) != 1 || ended {
+			t.Fatalf("feed at the first look = %+v ended=%v, want provisioning alone, still open", got, ended)
+		}
+		return h, id
+	}
+	reason := func(h *runEventHub, id uuid.UUID, want ...string) string {
+		t.Helper()
+		got, _, _, ended := h.since(id, 0)
+		var typs []string
+		var failed string
+		for _, ev := range got {
+			typs = append(typs, ev.Type)
+			if ev.Type == client.RunEventFailed {
+				failed = ev.Reason
+			}
+		}
+		if !ended || !slices.Equal(typs, want) {
+			t.Fatalf("feed = %v ended=%v, want %v", typs, ended, want)
+		}
+		return failed
+	}
+
+	h, id := begun(time.Hour)
+	h.append(id, client.RunEvent{Type: client.RunEventReady})
+	h.append(id, client.RunEvent{Type: client.RunEventFailed, Reason: client.RunFailedRunFailed}, client.RunEvent{Type: client.RunEventEnded, State: types.RunFailed})
+	h.settle(id, types.RunFailed)
+	if got := reason(h, id, client.RunEventProvisioning, client.RunEventReady, client.RunEventFailed, client.RunEventEnded); got != client.RunFailedRunFailed {
+		t.Errorf("reason = %q, want the other replica's %q", got, client.RunFailedRunFailed)
+	}
+
+	h, id = begun(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	h.settle(id, types.RunFailed)
+	if got := reason(h, id, client.RunEventProvisioning, client.RunEventFailed, client.RunEventEnded); got != "" {
+		t.Errorf("reason = %q, want none: the phase is not known here", got)
 	}
 }
 

@@ -255,7 +255,7 @@ log or secret content:
 | `pulling` | the substrate reported an image pull (at most once) | |
 | `ready` | the sandbox is up (STARTING -> RUNNING) | |
 | `idle_stopped` | the idle reaper stopped the run (a stop at `WARDYN_RUN_MAX_AGE` ends the stream with `ended` alone) | |
-| `failed` | the run failed | `reason`: `not_started`, `start_failed` or `run_failed` (the phase it failed in) |
+| `failed` | the run failed | `reason`: `not_started`, `start_failed` or `run_failed` (the phase it failed in); absent when the replica serving the stream does not know it |
 | `ended` | always last; the stream then closes | `state`: the terminal run state |
 
 - Each event's `id` is monotonic per run on one replica; reconnect with `Last-Event-ID` (the SDK
