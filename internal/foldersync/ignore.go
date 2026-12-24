@@ -6,6 +6,7 @@ package foldersync
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path"
@@ -69,8 +70,42 @@ func parseSyncPattern(line string) (syncPattern, bool) {
 	if line == "" {
 		return syncPattern{}, false
 	}
-	p.segs = strings.Split(syncFold(line), "/")
+	p.segs = strings.Split(syncFold(caretClasses(line)), "/")
 	return p, true
+}
+
+// caretClasses rewrites git's negated class, [!x], as [^x], the one form path.Match negates.
+func caretClasses(pat string) string {
+	b, inClass := []byte(pat), false
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '\\':
+			i++
+		case inClass:
+			inClass = b[i] != ']'
+		case b[i] == '[':
+			if inClass = true; i+1 < len(b) && b[i+1] == '!' {
+				i++
+				b[i] = '^'
+			}
+		}
+	}
+	return string(b)
+}
+
+// CheckPattern refuses an ignore line this matcher cannot read as git does: a malformed one, such as an
+// unclosed [, matches nothing, and a named class such as [[:alpha:]] matches the wrong names.
+func CheckPattern(line string) error {
+	p, _ := parseSyncPattern(line)
+	for _, seg := range p.segs {
+		if _, err := path.Match(seg, ""); err != nil {
+			return errors.New("is malformed: check its [ ] and \\")
+		}
+		if strings.Contains(seg, "[:") {
+			return errors.New("uses a named class such as [:alpha:], which is not read: write the characters out")
+		}
+	}
+	return nil
 }
 
 // match reports whether rel (relative to the pattern's own directory) matches.
