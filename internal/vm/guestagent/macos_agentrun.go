@@ -286,8 +286,7 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 			}
 		}
 	}
-	a.homeRecords("artifact", a.Env["WARDYN_ARTIFACT_CONFIG_B64"], 0o644)
-	a.homeDefaults(a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"])
+	a.mirrorRecords()
 	a.homeRecords("aws-sso", a.Env["WARDYN_AWS_SSO_CONFIG_B64"], 0o600)
 	a.homeRecords("azure-cli", a.Env["WARDYN_AZURE_CLI_CONFIG_B64"], 0o600)
 	a.homeRecords("kubectl", a.Env["WARDYN_KUBECTL_CONFIG_B64"], 0o600)
@@ -325,35 +324,109 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// homeDefaults installs the "<home-relative path>\t<base64>" defaults as agent-run-lib.sh's install_home_default
-// does: each only where HOME has nothing at the path, and never over what is there.
-func (a *AgentRun) homeDefaults(records string) {
-	home := a.Env["HOME"]
-	for _, line := range strings.Split(records, "\n") {
-		rel, b64, _ := strings.Cut(line, "\t")
-		if rel == "" || b64 == "" {
-			continue
-		}
-		if filepath.IsAbs(rel) || strings.Contains(rel, "..") {
-			a.say("skipping unsafe artifact-default path: " + rel)
-			continue
-		}
-		dst := filepath.Join(home, rel)
-		b, err := base64.StdEncoding.DecodeString(b64)
-		if err == nil {
-			err = os.MkdirAll(filepath.Dir(dst), 0o755)
-		}
-		var tmp string
-		if err == nil {
-			tmp, err = prepareDefault(dst, b)
-		}
-		if err == nil {
-			err = installDefault(tmp, dst)
-		}
-		if err != nil {
-			a.say("WARNING failed to write artifact default " + rel)
+// mirrorRecords is agent-run-lib.sh's install_artifact_config: the "<home-relative path>\t<base64>" lines of the
+// mirrors the run's allowlist names, then of the defaults. Of all the records for one path only the first is read.
+func (a *AgentRun) mirrorRecords() {
+	seen := map[string]bool{}
+	for _, set := range []struct{ mode, records string }{
+		{"config", a.Env["WARDYN_ARTIFACT_CONFIG_B64"]}, {"default", a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"]}} {
+		for _, line := range strings.Split(set.records, "\n") {
+			rel, b64, _ := strings.Cut(line, "\t")
+			if rel == "" || b64 == "" {
+				continue
+			}
+			if filepath.IsAbs(rel) || strings.Contains(rel, "..") {
+				a.say("skipping unsafe artifact-config path: " + rel)
+				continue
+			}
+			if seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			b, err := base64.StdEncoding.DecodeString(b64)
+			if err == nil {
+				err = a.mirrorRecord(rel, b, set.mode == "default")
+			}
+			if err != nil {
+				a.say("WARNING failed to write artifact " + set.mode + " " + rel + "; a file already there is unchanged, and this run sets no mirror for that tool")
+			}
 		}
 	}
+}
+
+// mirrorRecord is agent-run-lib.sh's write_home_record: b at HOME/<rel>, whole or not at all.
+// ~/.wardyn/mirror-files/<rel> is a copy of what was last written: a file still equal to it is Wardyn's and is
+// replaced. Any other file is a person's: a default leaves it, and a config first moves it to <file>.wardyn-saved,
+// or .wardyn-saved.2 and so on where that name is taken. An error leaves what was there in place.
+func (a *AgentRun) mirrorRecord(rel string, b []byte, isDefault bool) error {
+	home := a.Env["HOME"]
+	dst, copied := filepath.Join(home, rel), filepath.Join(home, ".wardyn", "mirror-files", rel)
+	li, err := os.Lstat(dst)
+	there := err == nil
+	last, lastErr := os.ReadFile(copied)
+	ours := there && li.Mode().IsRegular() && lastErr == nil && holds(dst, last)
+	if there && !ours && isDefault {
+		return nil
+	}
+	if fi, err := os.Stat(dst); err == nil && fi.IsDir() {
+		return errors.New(dst + " is a directory")
+	}
+	if holds(dst, b) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp, err := prepareDefault(dst, b)
+	if err != nil {
+		return err
+	}
+	if !there {
+		if err := installDefault(tmp, dst); err != nil {
+			return err
+		}
+	} else {
+		defer os.Remove(tmp)
+		saved := ""
+		if !ours {
+			saved = dst + ".wardyn-saved"
+			for n := 2; ; n++ {
+				if _, err := os.Lstat(saved); errors.Is(err, os.ErrNotExist) {
+					break
+				} else if err != nil {
+					return err
+				}
+				saved = fmt.Sprintf("%s.wardyn-saved.%d", dst, n)
+			}
+			if err := os.Rename(dst, saved); err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			if saved != "" {
+				err = errors.Join(err, os.Rename(saved, dst))
+			}
+			return err
+		}
+		if saved != "" {
+			a.say(rel + " now names the organisation's mirror; the file that was there is " + strings.TrimPrefix(saved, home+"/"))
+		}
+	}
+	// Without the copy, the next start takes the file for a person's and saves it.
+	if os.MkdirAll(filepath.Dir(copied), 0o755) == nil {
+		_ = os.WriteFile(copied, b, 0o644)
+	}
+	return nil
+}
+
+// holds says whether path is a regular file, or a link to one, whose content is b.
+func holds(path string, b []byte) bool {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	old, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(old, b)
 }
 
 // prepareDefault writes b whole to a private temp file in dst's directory, so installDefault is one link or rename.
@@ -390,21 +463,6 @@ func installDefault(tmp, dst string) error {
 	return nil
 }
 
-// keepOriginal is agent-run-lib.sh's keep_home_original: a file that b is about to replace moves to
-// <dst>.wardyn-saved. Only the first one found is kept, so a later start never puts a file Wardyn wrote over it.
-func (a *AgentRun) keepOriginal(dst, rel string, b []byte) {
-	saved := dst + ".wardyn-saved"
-	if _, err := os.Lstat(saved); !errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	if old, err := os.ReadFile(dst); err != nil || bytes.Equal(old, b) {
-		return
-	}
-	if os.Rename(dst, saved) == nil {
-		a.say(rel + " now names the organisation's mirror; the file that was there is " + rel + ".wardyn-saved")
-	}
-}
-
 // homeRecords writes the "<home-relative path>\t<base64>" lines the control plane sends for a component's
 // files under HOME. A record is written for the run's home, so a Linux home in its content (an AWS
 // credential_process path) is the guest's.
@@ -412,7 +470,7 @@ func (a *AgentRun) homeRecords(label, records string, mode os.FileMode) {
 	home := a.Env["HOME"]
 	for _, line := range strings.Split(records, "\n") {
 		rel, b64, _ := strings.Cut(line, "\t")
-		if rel == "" || (mode == 0o644 && b64 == "") {
+		if rel == "" {
 			continue
 		}
 		if filepath.IsAbs(rel) || strings.Contains(rel, "..") {
@@ -426,9 +484,6 @@ func (a *AgentRun) homeRecords(label, records string, mode os.FileMode) {
 		dst := filepath.Join(home, rel)
 		if err == nil {
 			err = os.MkdirAll(filepath.Dir(dst), 0o755)
-		}
-		if err == nil && label == "artifact" {
-			a.keepOriginal(dst, rel, b)
 		}
 		if err == nil {
 			err = writeFileMode(dst, b, mode)

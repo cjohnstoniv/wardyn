@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -102,6 +103,78 @@ func TestInstallArtifactConfig_KeepsTheFileItReplaces(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(fresh, ".npmrc.wardyn-saved")); err == nil {
 		t.Error("Wardyn's own file was kept as if it were the image's")
+	}
+}
+
+// A file that cannot be kept first is not replaced: writable itself, in a folder that is not. The run goes on.
+func TestInstallArtifactConfig_KeepsAFileItCannotSave(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to any folder")
+	}
+	home := t.TempDir()
+	dir := filepath.Join(home, ".m2")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.xml"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o755) }()
+	record := ".m2/settings.xml\t" + base64.StdEncoding.EncodeToString([]byte("mirror"))
+	out, err := libRun(t, []string{"HOME=" + home, "WARDYN_ARTIFACT_CONFIG_B64=" + record}, "install_artifact_config\necho SURVIVED\n").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "SURVIVED") || !strings.Contains(string(out), "failed to write artifact config .m2/settings.xml") {
+		t.Errorf("err %v, output %q; want a warning with the path and the run going on", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "settings.xml")); string(b) != "mine" {
+		t.Errorf("settings.xml = %q, want it unchanged", b)
+	}
+}
+
+// On a home that is started again, a file still as Wardyn wrote it follows the mirror, a default included; a
+// person's edit stays, or is kept beside it before a config replaces it.
+func TestInstallArtifactConfig_RefreshesOnlyItsOwnFile(t *testing.T) {
+	home := t.TempDir()
+	npmrc := filepath.Join(home, ".npmrc")
+	record := func(c string) string {
+		if c == "" {
+			return ""
+		}
+		return ".npmrc\t" + base64.StdEncoding.EncodeToString([]byte(c))
+	}
+	for i, step := range []struct {
+		config, other, edit, want string
+		saved                     []string // .wardyn-saved, .wardyn-saved.2
+	}{
+		{config: "registry=a", edit: "mine=1", want: "registry=a", saved: []string{"mine=1"}},
+		{other: "registry=b", want: "registry=b", saved: []string{"mine=1"}},
+		{other: "registry=c", edit: "mine=2", want: "mine=2", saved: []string{"mine=1"}},
+		{config: "registry=c", want: "registry=c", saved: []string{"mine=1", "mine=2"}},
+		{config: "registry=d", want: "registry=d", saved: []string{"mine=1", "mine=2"}},
+	} {
+		if step.edit != "" {
+			if err := os.WriteFile(npmrc, []byte(step.edit), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, err := libRun(t, []string{"HOME=" + home, "WARDYN_ARTIFACT_CONFIG_B64=" + record(step.config),
+			"WARDYN_ARTIFACT_DEFAULTS_B64=" + record(step.other)}, "install_artifact_config\n").CombinedOutput(); err != nil {
+			t.Fatalf("step %d: %v\n%s", i, err, out)
+		}
+		if b, _ := os.ReadFile(npmrc); string(b) != step.want {
+			t.Errorf("step %d: .npmrc = %q, want %q", i, b, step.want)
+		}
+		var saved []string
+		for _, n := range []string{"", ".2", ".3"} {
+			if b, err := os.ReadFile(npmrc + ".wardyn-saved" + n); err == nil {
+				saved = append(saved, string(b))
+			}
+		}
+		if !slices.Equal(saved, step.saved) {
+			t.Errorf("step %d: saved %q, want %q", i, saved, step.saved)
+		}
 	}
 }
 

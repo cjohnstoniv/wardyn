@@ -331,6 +331,70 @@ func TestAgentRunHomeRecordsKeepTheFileTheyReplace(t *testing.T) {
 	}
 }
 
+// A file that cannot be kept first is not replaced: writable itself, in a folder that is not. The run goes on.
+func TestAgentRunMirrorKeepsAFileItCannotSave(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to any folder")
+	}
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec", "WARDYN_ARTIFACT_CONFIG_B64": homeRecord(".m2/settings.xml", "mirror")})
+	writeHome(t, r.home, ".m2/settings.xml", "mine")
+	dir := filepath.Join(r.home, ".m2")
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o755) }()
+	if code := r.a.Main([]string{"true"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "settings.xml")); string(b) != "mine" {
+		t.Errorf("settings.xml = %q, want it unchanged", b)
+	}
+	if !strings.Contains(r.stderr.String(), "failed to write artifact config .m2/settings.xml") {
+		t.Errorf("said %q, want the file's path", r.stderr.String())
+	}
+}
+
+// On a machine that is started again, a file still as Wardyn wrote it follows the mirror, a default included; a
+// person's edit stays, or is kept beside it before a config replaces it.
+func TestAgentRunMirrorRefreshesOnlyItsOwnFile(t *testing.T) {
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec"})
+	for i, step := range []struct {
+		config, other, edit, want string
+		saved                     []string // .wardyn-saved, .wardyn-saved.2
+	}{
+		{config: "registry=a", edit: "mine=1", want: "registry=a", saved: []string{"mine=1"}},
+		{other: "registry=b", want: "registry=b", saved: []string{"mine=1"}},
+		{other: "registry=c", edit: "mine=2", want: "mine=2", saved: []string{"mine=1"}},
+		{config: "registry=c", want: "registry=c", saved: []string{"mine=1", "mine=2"}},
+		{config: "registry=d", want: "registry=d", saved: []string{"mine=1", "mine=2"}},
+	} {
+		if step.edit != "" {
+			writeHome(t, r.home, ".npmrc", step.edit)
+		}
+		r.a.Env["WARDYN_ARTIFACT_CONFIG_B64"], r.a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"] = "", ""
+		if step.config != "" {
+			r.a.Env["WARDYN_ARTIFACT_CONFIG_B64"] = homeRecord(".npmrc", step.config)
+		} else {
+			r.a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"] = homeRecord(".npmrc", step.other)
+		}
+		if code := r.a.Main([]string{"true"}); code != 0 {
+			t.Fatalf("step %d: exit %d", i, code)
+		}
+		if b, _ := os.ReadFile(filepath.Join(r.home, ".npmrc")); string(b) != step.want {
+			t.Errorf("step %d: .npmrc = %q, want %q", i, b, step.want)
+		}
+		var saved []string
+		for _, n := range []string{"", ".2", ".3"} {
+			if b, err := os.ReadFile(filepath.Join(r.home, ".npmrc.wardyn-saved"+n)); err == nil {
+				saved = append(saved, string(b))
+			}
+		}
+		if !slices.Equal(saved, step.saved) {
+			t.Errorf("step %d: saved %q, want %q", i, saved, step.saved)
+		}
+	}
+}
+
 // The defaults land only where HOME has nothing at the path: the image's or user's own settings stay, customised
 // or not, a symlink stays, a directory or a symlink to one gets nothing inside, and a mirror's config sent for the
 // same path stays.
