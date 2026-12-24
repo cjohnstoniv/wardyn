@@ -378,6 +378,14 @@ export function useRunDetail(id: string) {
   // started. A generation counter only advances when a NEW fetch actually
   // starts, so it survives the effect's own idle->loading->ready churn.
   const recRequest = React.useRef(0);
+  // A new key leaves an earlier key's read behind, also when no read of the new one starts yet.
+  const keyRead = React.useRef(castKey);
+  React.useEffect(() => {
+    if (keyRead.current === castKey) return;
+    keyRead.current = castKey;
+    recRequest.current++;
+    setRecState("idle");
+  }, [castKey]);
   const justEnded = () => terminal && Math.abs(Date.now() - Date.parse(run?.ended_at ?? "")) < RECORDING_SETTLE_MS;
   const settled = terminal && !justEnded();
   const settledRef = React.useRef(settled);

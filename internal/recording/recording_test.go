@@ -143,6 +143,10 @@ func TestHandler_PlainLogServedAsText(t *testing.T) {
 	if err := store.SaveCast(ctx, jsonRun, strings.NewReader(jsonBody)); err != nil {
 		t.Fatal(err)
 	}
+	const shortRun, shortBody = "00000000-0000-0000-0000-0000000000c4", `{"version":"1.2"}`
+	if err := store.SaveCast(ctx, shortRun, strings.NewReader(shortBody)); err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(newTestRouter(store))
 	defer srv.Close()
 
@@ -150,6 +154,7 @@ func TestHandler_PlainLogServedAsText(t *testing.T) {
 		{"plain log", logRun, logBody, "text/plain; charset=utf-8"},
 		{"asciicast", castRun, castBody, "application/x-asciicast"},
 		{"plain log that opens with a JSON version", jsonRun, jsonBody, "text/plain; charset=utf-8"},
+		{"plain log of one JSON line that never ended", shortRun, shortBody, "text/plain; charset=utf-8"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, err := http.Get(srv.URL + "/api/v1/runs/" + tc.run + "/recording/" + tc.run)

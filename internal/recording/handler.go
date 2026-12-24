@@ -37,16 +37,22 @@ const receiptFailedMsg = "Wardyn could not record this replay in the audit log, 
 // body that does not start with it is served as plain text.
 const castHead = `{"version"`
 
-// opensLikeCast says whether head, the first bytes of a recording, opens an asciicast: castHead, and, when the whole
-// first line is in head, a version 2 header. A plain log can open with JSON that has a version of its own.
-func opensLikeCast(head []byte) bool {
+// opensLikeCast says whether head, the first bytes of a recording, opens an asciicast: castHead, and, when head holds
+// the whole first line (all says it holds the whole recording), a version 2 header. A plain log can open with JSON
+// that has a version of its own.
+func opensLikeCast(head []byte, all bool) bool {
 	if !bytes.HasPrefix(head, []byte(castHead)) {
 		return false
 	}
-	line, _, whole := bytes.Cut(head, []byte{'\n'})
+	line, _, ended := bytes.Cut(head, []byte{'\n'})
 	var h CastHeader
-	return !whole || (json.Unmarshal(line, &h) == nil && h.Version == 2)
+	return !(ended || all) || (json.Unmarshal(line, &h) == nil && h.Version == 2)
 }
+
+// failingReader answers every read with err.
+type failingReader struct{ err error }
+
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
 
 // refusal holds an authorizer's answer so Handler can tell one that answered from one that said nothing, and
 // can write it to the client under a type it chose: a refusal is never served as HTML.
@@ -149,20 +155,25 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 		// The first read and the type come before the receipt: a recording that cannot be read is refused with no
 		// read put on record. The store keeps no declared format, so only a body that opens like an asciicast is
 		// served as one.
-		head := make([]byte, 4<<10)
-		n, err := io.ReadAtLeast(rc, head, len(castHead)) // no further: a later read that fails cuts the transfer short
+		head, n := make([]byte, 4<<10), 0
+		var rerr error
+		for rerr == nil && n < len(head) && !bytes.Contains(head[:n], []byte{'\n'}) {
+			var k int
+			k, rerr = rc.Read(head[n:])
+			n += k
+		}
 		head = head[:n]
 		body := io.MultiReader(bytes.NewReader(head), rc)
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			body, err = bytes.NewReader(head), nil // all of it; rc is not read again after its end
+		if rerr != nil { // the end, or a failure after these bytes, which cuts the transfer short; rc is not read again
+			body = io.MultiReader(bytes.NewReader(head), failingReader{rerr})
 		}
-		if err != nil {
+		if err := rerr; n < len(castHead) && err != nil && !errors.Is(err, io.EOF) {
 			slog.ErrorContext(req.Context(), "recording: replay read failed at its start", "run", prefix, "error", err)
 			http.Error(w, "recording store error", http.StatusInternalServerError)
 			return
 		}
 		contentType := "text/plain; charset=utf-8"
-		if opensLikeCast(head) {
+		if opensLikeCast(head, errors.Is(rerr, io.EOF)) {
 			contentType = "application/x-asciicast"
 		}
 		// The receipt goes on record before any header or byte, and only for a recording that opened and could be read.

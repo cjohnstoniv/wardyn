@@ -133,6 +133,8 @@ type runEventRing struct {
 	wake   chan struct{} // closed and replaced on every append
 	// overAt is when settle first saw the run ended while its events from another replica could still come.
 	overAt time.Time
+	// followed: a reader had the stream open while the run was still going.
+	followed bool
 }
 
 func (r *runEventRing) ended() bool {
@@ -250,15 +252,16 @@ func (h *runEventHub) onWaiting(runID uuid.UUID, next func(string)) func(string)
 // begun, or that a reader followed while the run was going (followed), waits
 // half a beat for them. If they do not come, only a last event of
 // ready tells the phase; any other leaves the reason out.
-func (h *runEventHub) settle(runID uuid.UUID, state types.RunState, followed bool) {
-	if !state.IsTerminal() {
-		return
-	}
+func (h *runEventHub) settle(runID uuid.UUID, state types.RunState) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.ringLocked(runID)
 	shared := h.publish != nil
-	if shared && (followed || len(r.events) > 0) && !r.ended() {
+	if !state.IsTerminal() {
+		r.followed = true
+		return
+	}
+	if shared && (r.followed || len(r.events) > 0) && !r.ended() {
 		if r.overAt.IsZero() {
 			r.overAt = time.Now()
 		}
@@ -363,7 +366,7 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 	beat := time.NewTicker(cmp.Or(s.runEvents.beat, runEventsBeat))
 	defer beat.Stop()
 
-	s.runEvents.settle(id, run.State, false)
+	s.runEvents.settle(id, run.State)
 	for {
 		evs, next, wake, ended := s.runEvents.since(id, after)
 		after = next
@@ -399,7 +402,7 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if cur, err := s.cfg.Store.GetRun(ctx, id); err == nil {
-				s.runEvents.settle(id, cur.State, true)
+				s.runEvents.settle(id, cur.State)
 			}
 		case <-hold.C:
 			return

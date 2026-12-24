@@ -206,7 +206,7 @@ func TestRunEvents_IdleStopEmitsIdleStoppedThenEnded(t *testing.T) {
 	}
 	// Closed: a later move (a KILLED->KILLED re-kill, say) adds nothing.
 	srv.runEvents.moved(run.ID, types.RunKilled, types.RunKilled)
-	srv.runEvents.settle(run.ID, types.RunKilled, false)
+	srv.runEvents.settle(run.ID, types.RunKilled)
 	if evs, _, _, _ := srv.runEvents.since(run.ID, 0); len(evs) != 4 {
 		t.Fatalf("an ended feed grew to %d events", len(evs))
 	}
@@ -366,7 +366,7 @@ func TestRunEvents_SettleSynthesizesTheMissingFailed(t *testing.T) {
 			for _, m := range tc.moves {
 				h.moved(id, m[0], m[1])
 			}
-			h.settle(id, types.RunFailed, false)
+			h.settle(id, types.RunFailed)
 			h.moved(id, types.RunRunning, types.RunFailed) // the CAS's own emit, landing late
 			got, _, _, _ := h.since(id, 0)
 			if len(got) != len(tc.want) {
@@ -388,7 +388,7 @@ func TestRunEvents_SettleWaitsForAnotherReplicasEvents(t *testing.T) {
 		h := &runEventHub{beat: beat, publish: func(uuid.UUID, []client.RunEvent) {}}
 		id := uuid.New()
 		h.append(id, client.RunEvent{Type: client.RunEventProvisioning})
-		h.settle(id, types.RunFailed, false)
+		h.settle(id, types.RunFailed)
 		if got, _, _, ended := h.since(id, 0); len(got) != 1 || ended {
 			t.Fatalf("feed at the first look = %+v ended=%v, want provisioning alone, still open", got, ended)
 		}
@@ -414,14 +414,14 @@ func TestRunEvents_SettleWaitsForAnotherReplicasEvents(t *testing.T) {
 	h, id := begun(time.Hour)
 	h.append(id, client.RunEvent{Type: client.RunEventReady})
 	h.append(id, client.RunEvent{Type: client.RunEventFailed, Reason: client.RunFailedRunFailed}, client.RunEvent{Type: client.RunEventEnded, State: types.RunFailed})
-	h.settle(id, types.RunFailed, false)
+	h.settle(id, types.RunFailed)
 	if got := reason(h, id, client.RunEventProvisioning, client.RunEventReady, client.RunEventFailed, client.RunEventEnded); got != client.RunFailedRunFailed {
 		t.Errorf("reason = %q, want the other replica's %q", got, client.RunFailedRunFailed)
 	}
 
 	h, id = begun(50 * time.Millisecond)
 	time.Sleep(50 * time.Millisecond)
-	h.settle(id, types.RunFailed, false)
+	h.settle(id, types.RunFailed)
 	if got := reason(h, id, client.RunEventProvisioning, client.RunEventFailed, client.RunEventEnded); got != "" {
 		t.Errorf("reason = %q, want none: the phase is not known here", got)
 	}
@@ -432,13 +432,14 @@ func TestRunEvents_SettleWaitsForAnotherReplicasEvents(t *testing.T) {
 func TestRunEvents_SettleWaitsForTheFirstEventsOfARunBeingFollowed(t *testing.T) {
 	h := &runEventHub{beat: time.Hour, publish: func(uuid.UUID, []client.RunEvent) {}}
 	id := uuid.New()
-	h.settle(id, types.RunCompleted, true)
+	h.settle(id, types.RunRunning)   // the first reader opens
+	h.settle(id, types.RunCompleted) // a second one, once the store says the run is over
 	h.append(id, client.RunEvent{Type: client.RunEventReady}, client.RunEvent{Type: client.RunEventEnded, State: types.RunCompleted})
 	if got, _, _, ended := h.since(id, 0); len(got) != 2 || !ended {
 		t.Errorf("feed = %+v ended=%v, want ready and ended", got, ended)
 	}
 	over := uuid.New()
-	h.settle(over, types.RunCompleted, false)
+	h.settle(over, types.RunCompleted)
 	if got, _, _, ended := h.since(over, 0); len(got) != 1 || !ended {
 		t.Errorf("feed of a run already over = %+v ended=%v, want ended alone", got, ended)
 	}
