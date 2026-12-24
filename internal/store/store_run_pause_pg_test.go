@@ -464,8 +464,8 @@ func pauseCandidate(t *testing.T, pg store.PG, id uuid.UUID) *store.PauseCandida
 
 // TestPG_RunPauseSettles pins migration 0132 through store.PauseSettler: a note
 // is due only after its delay, a second note moves due_at forward and never
-// back, a clear naming a due_at that is no longer the row's leaves it, and the
-// run's deletion takes the row with it.
+// back, an extension or a clear naming a due_at that is no longer the row's
+// leaves it, and the run's deletion takes the row with it.
 func TestPG_RunPauseSettles(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()
@@ -489,12 +489,21 @@ func TestPG_RunPauseSettles(t *testing.T) {
 	if got := due(); len(got) != 0 {
 		t.Fatalf("a settle due in an hour is listed due now: %+v", got)
 	}
-	if again, err := pg.NotePauseSettle(ctx, run.ID, time.Minute); err != nil || !again.Equal(first) {
-		t.Errorf("a sooner note = %v, %v; want due_at kept at %v", again, err, first)
+	if again, err := pg.NotePauseSettle(ctx, run.ID, time.Minute); err != nil || !again.Equal(first.Add(time.Microsecond)) {
+		t.Errorf("a sooner note = %v, %v; want due_at a microsecond past %v", again, err, first)
+	}
+	if moved, held, err := pg.ExtendPauseSettle(ctx, run.ID, first, 3*time.Hour); err != nil || held {
+		t.Errorf("an extension naming a due_at another note moved = %v, %v, %v; want it refused", moved, held, err)
 	}
 	later, err := pg.NotePauseSettle(ctx, run.ID, 2*time.Hour)
 	if err != nil || !later.After(first) {
 		t.Fatalf("a later note = %v, %v; want due_at moved past %v", later, err, first)
+	}
+	if kept, held, err := pg.ExtendPauseSettle(ctx, run.ID, later, time.Minute); err != nil || !held || !kept.Equal(later) {
+		t.Errorf("the owner's sooner extension = %v, %v, %v; want due_at kept at %v", kept, held, err, later)
+	}
+	if moved, held, err := pg.ExtendPauseSettle(ctx, run.ID, later, 150*time.Minute); err != nil || !held || !moved.After(later) {
+		t.Errorf("the owner's later extension = %v, %v, %v; want due_at moved past %v", moved, held, err, later)
 	}
 	if err := pg.ClearPauseSettle(ctx, run.ID, first); err != nil {
 		t.Fatalf("ClearPauseSettle: %v", err)

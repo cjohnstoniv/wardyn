@@ -900,10 +900,14 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 // and nothing shows that row was never acted on (store.PG.RunnerExecutionUnsent). A run with no task has no row, even
 // while the runner holds its sandbox. A store that cannot say, or a read that fails, answers yes, so the receipt
 // worker keeps the run.
-func (s *Server) runnerReceived(ctx context.Context, runID uuid.UUID) bool {
+//
+// A runner reports what it holds once per session, so one that reconnected before the run's dispatcher was silent long
+// enough never says more. Its session is then ended, on whichever replica holds it, and a later pass reads the fresh
+// one's inventory, which began late enough to decide: one reconnect, not one per pass.
+func (s *Server) runnerReceived(ctx context.Context, runID, runnerID uuid.UUID) bool {
 	ex, ok := s.cfg.Store.(interface {
 		RunnerExecutionOf(context.Context, uuid.UUID) (store.RunnerExecution, error)
-		RunnerExecutionUnsent(context.Context, uuid.UUID, time.Duration) (bool, error)
+		RunnerExecutionUnsent(context.Context, uuid.UUID, time.Duration) (unsent, ask bool, err error)
 	})
 	if !ok {
 		return true
@@ -911,6 +915,13 @@ func (s *Server) runnerReceived(ctx context.Context, runID uuid.UUID) bool {
 	if _, err := ex.RunnerExecutionOf(ctx, runID); err != nil {
 		return !errors.Is(err, store.ErrNotFound)
 	}
-	unsent, err := ex.RunnerExecutionUnsent(ctx, runID, watcherLeaseStaleAfter)
+	unsent, ask, err := ex.RunnerExecutionUnsent(ctx, runID, watcherLeaseStaleAfter)
+	if st, ok := s.cfg.Store.(store.RunnerStore); ok && ask {
+		if err := s.runnerHub(st).Goaway(ctx, runnerID); err != nil {
+			slog.WarnContext(ctx, "wardynd: a run whose start was interrupted waits for its runner's next session",
+				slog.String("run_id", runID.String()), slog.Any("err", err))
+		}
+		s.announceRunnerGoaway(runnerID)
+	}
 	return err != nil || !unsent
 }

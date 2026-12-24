@@ -105,7 +105,7 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	// (an interactive run has no execution row: dispatch never Execs its task) and one handed a task (its durable exit
 	// receipt). One with neither (a crash between create and dispatch, or before the task was sent) has nothing on the
 	// runner to report, so it is finalized here like any other run that was never dispatched.
-	if cur.Placement == types.PlacementLocal && cur.RunnerID != nil && (cur.SandboxRef != "" || s.runnerReceived(ctx, runID)) {
+	if cur.Placement == types.PlacementLocal && cur.RunnerID != nil && (cur.SandboxRef != "" || s.runnerReceived(ctx, runID, *cur.RunnerID)) {
 		return false
 	}
 	if isTerminalRunState(cur.State) {

@@ -55,11 +55,16 @@ func retrying(ctx context.Context, fn func() error) error {
 // settle record before its freeze, so a replica that dies mid-way leaves the run to the pause sweep (settlePauses); writing
 // it again first moves its due past this compensation's own deadline. A row it cannot read is never a reason to thaw; a
 // read, runtime call or lock still failing after a few tries ends it with the sandbox as it is and the record kept. The
-// record is deleted only by a round that moved the sandbox to the row with its lock held throughout, and only when own says
-// the pause wrote it: an earlier record may be a cut call's, whose late look (pauseLateSettleAfter) is the sweep's.
+// record is deleted only by a round that moved the sandbox to the row with its lock held throughout, and only while it is
+// still the pause's alone: own says the pause wrote it, and due that nobody has since. An earlier record may be a cut
+// call's, whose late look (pauseLateSettleAfter) is the sweep's, and a newer one covers a pause or resume that took the
+// lock after this pause lost it.
 func (s *Server) undoFreeze(ctx, hold context.Context, f runner.Freezer, run types.AgentRun, reason types.PauseReason, due time.Time, own bool) {
-	if d, ok := s.notePauseSettle(ctx, run.ID); ok {
-		due = d
+	if own {
+		due, own = s.extendPauseSettle(ctx, run.ID, due)
+	}
+	if !own {
+		s.notePauseSettle(ctx, run.ID)
 	}
 	release := func() {}
 	defer func() { release() }()
@@ -83,7 +88,7 @@ func (s *Server) undoFreeze(ctx, hold context.Context, f runner.Freezer, run typ
 		}
 		paused := cur.PausedAt != nil
 		if paused && !thawed {
-			break // a newer pause holds the run frozen: nothing of this one is left to undo
+			return // the run is marked paused: nothing to undo, and nothing moved here that could clear the record
 		}
 		if db.LockHeld(hold) != nil {
 			continue
@@ -132,6 +137,26 @@ func (s *Server) readRunRetrying(ctx context.Context, id uuid.UUID) (types.Agent
 		return err
 	})
 	return run, err
+}
+
+// extendPauseSettle moves run id's settle record, which its caller wrote with due, past the compensation's own deadline
+// (store.ExtendPauseSettle). own is false once the record is not the caller's alone: the caller then deletes none. A
+// write that fails leaves due as it was, and a later delete naming it still deletes only the caller's record.
+func (s *Server) extendPauseSettle(ctx context.Context, id uuid.UUID, due time.Time) (moved time.Time, own bool) {
+	st, has := s.cfg.Store.(store.PauseSettler)
+	if !has {
+		return due, true
+	}
+	err := retrying(ctx, func() (err error) {
+		moved, own, err = st.ExtendPauseSettle(ctx, id, due, pauseCompensateTimeout)
+		return err
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "wardynd: a pause could not move its settle record forward",
+			slog.String("run_id", id.String()), slog.Any("err", err))
+		return due, true
+	}
+	return moved, own
 }
 
 // notePauseSettle writes run id's settle record, due once the compensation's
