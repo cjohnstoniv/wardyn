@@ -468,6 +468,25 @@ func TestGateSendsItsHarnessCredential(t *testing.T) {
 	}
 }
 
+// The reply to a raise is the whole stored row. One with the largest scope a server stores, 64 KiB, is read whole, so
+// the gate waits for the approval it raised.
+func TestCreateReadsARowWithTheLargestScope(t *testing.T) {
+	const scopeMax = 64 << 10
+	scope := `{"tool":"Bash","cmd":"` + strings.Repeat(`\u0001`, (scopeMax-24)/6) + `"}`
+	scope += strings.Repeat(" ", scopeMax-len(scope))
+	const id = "11111111-2222-3333-4444-555555555555"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"`+id+`","run_id":"`+id+`","kind":"tool_call","requested_scope":`+scope+
+			`,"state":"PENDING","requested_at":"2026-01-02T03:04:05.123456Z"}`)
+	}))
+	defer srv.Close()
+	g := &gate{base: srv.URL, client: directClient()}
+	if got, err := g.create(callArgs{ToolName: "Bash", Input: json.RawMessage(`{"command":"x"}`)}); err != nil || got != id {
+		t.Fatalf("create = %q, %v; want the row's id %s", got, err, id)
+	}
+}
+
 // TestCreateSendsInput: the gate sends the tool's full input beside the summary, so the proxy
 // can ask a person about an MCP call's exact arguments. An input over 32 KiB is left out,
 // never cut: the proxy then hands the question to the broker.

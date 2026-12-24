@@ -56,6 +56,9 @@ const maxCmdBytes = 32 << 10
 // maxInputBytes caps the tool input sent whole beside the summary (create).
 const maxInputBytes = 32 << 10
 
+// maxCreateReply caps the created approval's row (create): its scope, up to 64 KiB, and 64 KiB for the fields beside it.
+const maxCreateReply = 128 << 10
+
 // defaultDeadline is -deadline's fallback when neither the flag nor
 // WARDYN_APPROVAL_EXPIRY_AFTER says otherwise — the server's own default for
 // the ceiling this mirrors (cmd/wardynd/boot_flags.go's approval-expiry-after).
@@ -369,7 +372,7 @@ func (g *gate) create(a callArgs) (string, error) {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, maxCreateReply))
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return "", fmt.Errorf("approval create: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
