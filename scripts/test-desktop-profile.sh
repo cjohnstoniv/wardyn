@@ -577,6 +577,15 @@ f4829_ticks 2 "a refused file"
 rm "${md}/store.refuse"
 printf '{"branding":{"logo_path":"/etc/wardyn/logo.svg"}}\n' > "${md}/site-config.json"
 f4829_ticks 2 "a file that names a logo"
+# A file that is there and cannot be read is not one that was never delivered (cat fails on it, whoever runs this).
+printf '{"scm_hosts":["d.example"]}\n' > "${md}/site-config.json"; cp "${md}/site-config.applied" "${md}/applied.before"
+printf '#!/usr/bin/env bash\ncase "$*" in *site-config.json) echo "cat: Input/output error" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v cat)" > "${md}/bin/cat"; chmod +x "${md}/bin/cat"
+f4829_ticks 0 "an unreadable file"
+{ grep -q 'could not read .*/site-config.json' "${md}/out.log" && ! grep -q 'delivered yet' "${md}/out.log"; } || fail "an unreadable site-config.json was not reported as such: $(tail -2 "${md}/out.log")"
+cmp -s "${md}/site-config.applied" "${md}/applied.before" || fail "an unreadable site-config.json changed site-config.applied"
+rm "${md}/bin/cat"; f4829_ticks 1 "that file once readable"
+rm "${md}/site-config.json"; f4829_ticks 0 "no file"
+grep -q 'delivered yet' "${md}/out.log" || fail "a missing site-config.json was not reported as not delivered"
 echo "test-desktop-profile: site-config is applied only when something changed PASS"
 
 # ── #2151: an envelope naming a real IdP reaches it server-side too ─────────

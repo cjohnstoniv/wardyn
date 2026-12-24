@@ -517,7 +517,9 @@ log "wardynd healthy"
 # A file that names a logo is applied on every tick: the logo's bytes can change while the file and the settings do not.
 site_config() { compose exec -T wardynd /usr/local/bin/wardyn site-config "$@"; }
 SITE_APPLIED="${MANAGED_DIR}/site-config.applied"
-if [ -f "${SITE_CONFIG}" ] && site_file="$(cat "${SITE_CONFIG}")"; then
+if [ ! -f "${SITE_CONFIG}" ]; then
+  log "No ${SITE_CONFIG} delivered yet — skipping site-config set"
+elif site_file="$(cat "${SITE_CONFIG}")"; then
   if [[ "${site_file}" != *'"logo_path"'* ]] && [ -f "${SITE_APPLIED}" ] && stored="$(site_config get)" \
     && [ "$(cat "${SITE_APPLIED}")" = "$(printf '%s\n%s' "${site_file}" "${stored}")" ]; then
     log "${SITE_CONFIG} is in force already"
@@ -530,7 +532,7 @@ if [ -f "${SITE_CONFIG}" ] && site_file="$(cat "${SITE_CONFIG}")"; then
     warn "wardyn-desktop.sh: site-config set failed (non-fatal — the stack is up; see docker compose -p wardyn-desktop logs wardynd)"
   fi
 else
-  log "No ${SITE_CONFIG} delivered yet — skipping site-config set"
+  warn "wardyn-desktop.sh: could not read ${SITE_CONFIG}, so the settings stored before stay in force; the next run tries again"
 fi
 
 log "wardyn-desktop: up (${BASE_URL})"
