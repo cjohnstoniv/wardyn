@@ -35,6 +35,12 @@ func enableLinuxVM(ctx context.Context, sub *docker.Driver, stateDir string, get
 	if sub != nil {
 		left := sub.CaptureSnapshotLeftovers(vmStateDir(stateDir))
 		defer func() { go sub.SweepSnapshotTargets(context.WithoutCancel(ctx), left) }()
+		// What a crash left of a probe or an image conversion goes before this process makes its own.
+		sctx, cancel := context.WithTimeout(ctx, time.Minute)
+		if err := sub.SweepVMStartLeftovers(sctx, vmStateDir(stateDir)); err != nil {
+			slog.WarnContext(ctx, "could not remove all an earlier runner process left of its VM probes and image conversions", "error", err.Error())
+		}
+		cancel()
 	}
 	if getenv("WARDYN_RUNNER_LINUX_VM") != "1" {
 		return nil

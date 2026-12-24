@@ -305,12 +305,8 @@ func (d *Driver) EndSandboxAt(ctx context.Context, ref string, gen int) (endErr 
 		return err
 	}
 	wipeErr := d.wipeAWSCaches(ctx, ref)
-	if v := d.vmFor(ctx, ref); v != nil {
-		d.vmPowerdown(ctx, v, ref)
-		defer func() {
-			endErr = endAnswer(endErr, errors.Join(d.removeVMSidecars(ctx, v.runID), d.macVMStopUnconfirmed(v.runID)))
-		}()
-	}
+	left := d.endVMGuest(ctx, ref)
+	defer func() { endErr = endAnswer(endErr, left()) }()
 	timeout := int(stopTimeout.Seconds())
 	if _, err := d.cli.ContainerStop(ctx, ref, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: stop agent: %w", err)
@@ -319,6 +315,31 @@ func (d *Driver) EndSandboxAt(ctx context.Context, ref string, gen int) (endErr 
 		return err
 	}
 	return wipeErr
+}
+
+// endVMGuest is a VM's part of a lease end: it asks the guest to power down and answers what to run once the
+// QEMU container and the proxy have had their stop. That removes the VM's sidecars and reports what is left (a
+// sidecar that would not go, a macOS VM not known to have stopped), so the end is retried until it converges.
+// A Linux VM this runner can no longer reach loses its sidecars all the same, by the run's id. A ref the engine
+// could not say is a VM or not is asked again then; still not known, the end is not answered as done.
+func (d *Driver) endVMGuest(ctx context.Context, ref string) (left func() error) {
+	v, err := d.vmLookup(ctx, ref)
+	if v != nil {
+		d.vmPowerdown(ctx, v, ref)
+	}
+	return func() error {
+		runID, idErr := d.proxyRunID(ctx, ref)
+		if idErr != nil {
+			return nil // the end itself fails on it (stopProxy)
+		}
+		if v == nil && err != nil && !errors.Is(err, errVMUnreachable) {
+			v, err = d.vmLookup(ctx, ref)
+		}
+		if v == nil && !errors.Is(err, errVMUnreachable) {
+			return errors.Join(err, d.macVMStopUnconfirmed(runID))
+		}
+		return errors.Join(d.removeVMSidecars(ctx, runID), d.macVMStopUnconfirmed(runID))
+	}
 }
 
 // removeProxyForReplace removes the run's proxy ahead of a replacement that acts for policy generation gen.

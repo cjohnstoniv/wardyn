@@ -181,6 +181,11 @@ func TestReapEndsOnlyAPreviousRunnersUnclaimedHelper(t *testing.T) {
 			rr.claim(t, e.ID, pid, 50)
 			rr.helper(pid, 50, jobArgv(macvm.UpdateToolsCommand, "runner-a", e.ID))
 		}, false},
+		{"entry unreadable, so it may be claimed", func(t *testing.T, rr *reapRig) {
+			e := rr.entry(t, admission.KindToolsUpdate)
+			rr.r.tear(t, e.ID)
+			rr.helper(pid, 50, jobArgv(macvm.UpdateToolsCommand, "runner-a", e.ID))
+		}, false},
 		{"owner still running", func(t *testing.T, rr *reapRig) {
 			e := rr.entry(t, admission.KindToolsUpdate)
 			rr.mu.Lock()
@@ -260,6 +265,15 @@ func TestReapKillsAfterTheGraceUnlessTheHelperClaimed(t *testing.T) {
 	rr.m.reapOrphanHelpers(context.Background())
 	if got := rr.signals(); !slices.Equal(got, []string{"TERM 40"}) {
 		t.Fatalf("a helper that claimed during the grace: signals %q", got)
+	}
+
+	rr = newReapRig(t)
+	e = rr.entry(t, admission.KindToolsUpdate)
+	rr.helper(40, 50, jobArgv(macvm.UpdateToolsCommand, "runner-a", e.ID))
+	rr.onTerm = func(int) { rr.r.tear(t, e.ID) }
+	rr.m.reapOrphanHelpers(context.Background())
+	if got := rr.signals(); !slices.Equal(got, []string{"TERM 40"}) {
+		t.Fatalf("a helper whose entry went unreadable during the grace: signals %q", got)
 	}
 }
 

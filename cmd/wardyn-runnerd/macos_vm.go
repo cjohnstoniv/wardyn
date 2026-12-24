@@ -202,6 +202,28 @@ func openMacOSVMs(s macOSVMSetup) *macOSVMs {
 	return m
 }
 
+// dockerMemoryBytes is the memory this login's Docker is set to, which the ledger keeps from macOS VMs: every
+// ledger opened here, serve's or a command's, subtracts the same figure. With no answer from Docker it is 0,
+// none subtracted, and missing is told so.
+func dockerMemoryBytes(ctx context.Context, missing func(why string)) uint64 {
+	m, err := measureHost(ctx)
+	if err == nil && m.MemoryMiB <= 0 {
+		err = errors.New("it gave no figure")
+	}
+	if err != nil {
+		missing(err.Error())
+		return 0
+	}
+	return uint64(m.MemoryMiB) << 20
+}
+
+// dockerMemoryMissing is dockerMemoryBytes's missing for a command: a line on out.
+func dockerMemoryMissing(out io.Writer) func(string) {
+	return func(why string) {
+		fmt.Fprintf(out, "Docker did not report its memory (%s), so it is not subtracted from what macOS VMs may use here.\n", why)
+	}
+}
+
 // changed asks for a recompute now (after one of this runner's own ledger transactions).
 func (m *macOSVMs) changed() {
 	select {
@@ -683,12 +705,15 @@ func noHelperBeside(exe string) error {
 // the ledger and the VM directory stay.
 func (m *macOSVMs) remove(out io.Writer) error {
 	if m.ledger != nil {
-		counted, err := m.ledger.Counted()
+		held, err := m.ledger.Read()
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(counted, m.mine) {
+		if slices.ContainsFunc(held.Counted, m.mine) {
 			return errors.New("this runner has a macOS VM or a prepare running; end it first")
+		}
+		if i := slices.IndexFunc(held.Unreadable, func(u admission.UnreadableEntry) bool { return u.Own }); i >= 0 {
+			return held.Unreadable.Err(held.Unreadable[i].ID)
 		}
 	}
 	// The ledger and the Time Machine exclusion stay: the package owns the one, and the other follows

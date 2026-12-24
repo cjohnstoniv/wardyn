@@ -366,6 +366,7 @@ A folder has to pass all three. The rules and the failures are below.
 - A runner that predates drives refuses the run at create: update the runner, or run without drives. A Docker or cluster volume is refused too, because a macOS VM can't open it.
 - A person's own drive can be a disk drive kept on one of their Macs (backend `mac_disk`): `POST /api/v1/me/drives` with `runner_id`, the Mac's runner id, whose runner must be online and up to date. It is a sparse disk image in `macos-vm.noindex/drives/`, 64 GiB unless the organisation sets a drive size, and takes room only as it fills.
 - Only a macOS VM run on that Mac attaches it, as a second disk at the drive's path (`/Users/agent/drive` or `/Users/agent/drives/<name>`). Its first run formats it as Mac OS Extended (journaled): a later run's VM did not mount an APFS one. A run on another runner, or of another sandbox kind, is refused naming the Mac.
+- A run that can write to a disk drive starts only when the Mac has room for the drive to fill ([Disk](macos-vm-host.md#disk)).
 - Turn on FileVault on a Mac that keeps disk drives: the guest does not encrypt them.
 - A disk drive is in one run at a time. A run that asks for one another run holds, until that run ends, is refused at create and at Review (`drive_in_another_run`).
   - A run that stays unfinished after its VM is gone (its runner was lost) holds the drive until Wardyn ends that run.

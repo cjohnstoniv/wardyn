@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/macvm"
+	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
@@ -424,5 +426,21 @@ func TestMacDiskDrivesRecordTheDrivesNameForDriveOpen(t *testing.T) {
 	}
 	if _, err := os.Lstat(nameFile); !os.IsNotExist(err) {
 		t.Fatalf("an unnamed drive left a name file: %v", err)
+	}
+}
+
+// A run's reservation counts what its writable disk drive can still grow by: a Mac with room for the boot disk
+// alone refuses a run with a new sparse drive, saying the whole figure.
+func TestMacVMDiskDriveGrowthIsReserved(t *testing.T) {
+	r := newMacRig(t)
+	boot := admission.RunDiskReservation(macvm.BaseDiskBytes) + admission.DiskFloorBytes
+	r.host.freeDisk = boot
+	spec := macSpec()
+	spec.Drives = []types.DriveMount{testDiskDrive(runner.DriveTarget)}
+	var said []string
+	spec.OnWaiting = func(d string) { said = append(said, d) }
+	_, err := r.d.CreateSandbox(context.Background(), spec)
+	if want := runner.MacOSDiskShortMessage(boot+1<<30, boot); !admission.IsRefusal(err) || !slices.Contains(said, want) {
+		t.Fatalf("create = %v, said %q; want a refusal saying %q", err, said, want)
 	}
 }

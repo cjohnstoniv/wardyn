@@ -371,3 +371,31 @@ func TestRemoveDiskImageRemovesTheMarkBeforeTheImage(t *testing.T) {
 		t.Fatalf("the mark outlived an image that could not be removed: %v", err)
 	}
 }
+
+// What a run's disk drives can still grow by: a new one's whole size, a sparse image's unwritten part, and
+// nothing for a read-only one.
+func TestDiskGrowth(t *testing.T) {
+	const size = 64 << 20
+	img := filepath.Join(t.TempDir(), "d.img")
+	disk := func(ro bool) []macvm.Disk { return []macvm.Disk{{Path: img, SizeBytes: size, ReadOnly: ro}} }
+	if n := macvm.DiskGrowth(disk(false)); n != size {
+		t.Fatalf("a drive not made yet = %d, want %d", n, size)
+	}
+	if err := macvm.MakeDiskImage(img, size); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(img, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := f.Write(bytes.Repeat([]byte{1}, 16<<20))
+	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if n := macvm.DiskGrowth(disk(false)); n < 40<<20 || n > 48<<20 {
+		t.Fatalf("a 64 MiB drive with 16 MiB written = %d, want about %d", n, 48<<20)
+	}
+	if n := macvm.DiskGrowth(disk(true)); n != 0 {
+		t.Fatalf("a read-only drive = %d, want 0", n)
+	}
+}

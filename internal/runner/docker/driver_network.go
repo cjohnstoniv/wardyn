@@ -498,14 +498,8 @@ func (d *Driver) StopSandbox(ctx context.Context, ref string) error {
 // A wipe that failed is answered, once the end itself has succeeded, as runner.ErrAWSCacheWipeFailed.
 func (d *Driver) EndSandbox(ctx context.Context, ref string) (endErr error) {
 	wipeErr := d.wipeAWSCaches(ctx, ref)
-	if v := d.vmFor(ctx, ref); v != nil {
-		d.vmPowerdown(ctx, v, ref)
-		// A sidecar that would not go, or a macOS VM helper still running, is answered, not only logged: the
-		// end is retried until it converges.
-		defer func() {
-			endErr = endAnswer(endErr, errors.Join(d.removeVMSidecars(ctx, v.runID), d.macVMStopUnconfirmed(v.runID)))
-		}()
-	}
+	left := d.endVMGuest(ctx, ref)
+	defer func() { endErr = endAnswer(endErr, left()) }()
 	timeout := int(stopTimeout.Seconds())
 	if _, err := d.cli.ContainerStop(ctx, ref, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: stop agent: %w", err)

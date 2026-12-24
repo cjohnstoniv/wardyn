@@ -40,7 +40,8 @@ type orphanHelper struct {
 //   - it is this user's, named as the helper, and started before this runnerd;
 //   - its argv is update-tools or prepare with this runner's --runner-id and a --ledger-entry (an argv that
 //     cannot be read keeps it: the ledger's fail-closed count stays);
-//   - that entry is gone, or is not claimed by this very process (pid and start) and its owner is gone.
+//   - that entry is gone, or is not claimed by this very process (pid and start) and its owner is gone (an
+//     entry that cannot be read may be claimed, so it keeps the helper).
 //
 // A helper that claimed its entry is the VM's and is adopted, as before. Each one gets SIGTERM; after
 // reapGrace the process table and the ledger are read again: a helper that claimed its entry meanwhile
@@ -56,7 +57,7 @@ func (m *macOSVMs) reapOrphanHelpers(ctx context.Context) {
 		return
 	}
 	self := slices.IndexFunc(procs, func(p admission.Proc) bool { return p.PID == os.Getpid() })
-	counted, err := m.ledger.Counted()
+	held, err := m.ledger.Read()
 	if err != nil {
 		slog.Warn("macOS VM: no helpers a previous runner left were looked for: the ledger could not be read", "error", err.Error())
 		return
@@ -67,7 +68,7 @@ func (m *macOSVMs) reapOrphanHelpers(ctx context.Context) {
 	}
 	var ended []orphanHelper
 	for _, p := range procs {
-		o, ok := m.orphan(p, procs[self], procs, counted)
+		o, ok := m.orphan(p, procs[self], procs, held)
 		if !ok {
 			continue
 		}
@@ -86,7 +87,7 @@ func (m *macOSVMs) reapOrphanHelpers(ctx context.Context) {
 	// the next start looks again.
 	procs, err = m.host.Processes()
 	if err == nil {
-		counted, err = m.ledger.Counted()
+		held, err = m.ledger.Read()
 	}
 	if err != nil {
 		slog.Warn("macOS VM: helpers a previous runner left were not killed: they could not be checked again", "error", err.Error())
@@ -95,12 +96,15 @@ func (m *macOSVMs) reapOrphanHelpers(ctx context.Context) {
 	}
 	for _, o := range ended {
 		live, err := m.stillOrphan(procs, o)
+		if live {
+			err = held.Unreadable.Err(o.entry)
+		}
 		switch {
 		case err != nil:
 			slog.Warn("macOS VM: a helper a previous runner left was not killed: it could not be checked again", "pid", o.pid, "error", err.Error())
 			continue
 		case !live:
-		case claimedBy(counted, o):
+		case claimedBy(held.Counted, o):
 			slog.Info("macOS VM: kept a helper a previous runner left: it took its ledger entry", "pid", o.pid, "entry", o.entry)
 			continue
 		default:
@@ -115,7 +119,7 @@ func (m *macOSVMs) reapOrphanHelpers(ctx context.Context) {
 }
 
 // orphan is reapOrphanHelpers' test for one process p, given this runnerd's own process self.
-func (m *macOSVMs) orphan(p, self admission.Proc, procs []admission.Proc, counted []admission.Entry) (orphanHelper, bool) {
+func (m *macOSVMs) orphan(p, self admission.Proc, procs []admission.Proc, held admission.Contents) (orphanHelper, bool) {
 	if p.UID != m.uid || p.PID == self.PID || !strings.HasPrefix(p.Name, admission.HelperProcess) || !startedBefore(p, self) {
 		return orphanHelper{}, false
 	}
@@ -124,15 +128,15 @@ func (m *macOSVMs) orphan(p, self admission.Proc, procs []admission.Proc, counte
 		return orphanHelper{}, false
 	}
 	sub, runner, entry := parseJobArgv(argv)
-	if (sub != macvm.UpdateToolsCommand && sub != macvm.PrepareCommand) || runner != m.runnerID || entry == "" {
+	if (sub != macvm.UpdateToolsCommand && sub != macvm.PrepareCommand) || runner != m.runnerID || entry == "" || held.Unreadable.Err(entry) != nil {
 		return orphanHelper{}, false
 	}
 	o := orphanHelper{pid: p.PID, start: p.Start, entry: entry, sub: sub}
-	if i := slices.IndexFunc(counted, func(e admission.Entry) bool { return e.ID == entry }); i >= 0 {
+	if i := slices.IndexFunc(held.Counted, func(e admission.Entry) bool { return e.ID == entry }); i >= 0 {
 		// HelperPID 0 is never claimed; another HelperPID is another process's claim, so this one is
 		// still unclaimed. Either way the entry's owner must be gone.
-		e := counted[i]
-		if !m.mine(e) || claimedBy(counted, o) || procAlive(procs, e.OwnerPID, e.OwnerStart) {
+		e := held.Counted[i]
+		if !m.mine(e) || claimedBy(held.Counted, o) || procAlive(procs, e.OwnerPID, e.OwnerStart) {
 			return orphanHelper{}, false
 		}
 	}

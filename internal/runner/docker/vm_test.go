@@ -1282,6 +1282,82 @@ func TestVMVerbsRefusedWhenVMsWentOff(t *testing.T) {
 	}
 }
 
+// Both lease ends of a VM made while Linux VM sandboxes were on remove its network relay and file shares once they
+// are off, and answer a sidecar that would not go, so the end is asked again.
+func TestVMEndWithVMsOffRemovesItsSidecars(t *testing.T) {
+	for name, end := range map[string]func(d *Driver, ref string) error{
+		"end":    func(d *Driver, ref string) error { return d.EndSandbox(context.Background(), ref) },
+		"end at": func(d *Driver, ref string) error { return d.EndSandboxAt(context.Background(), ref, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newVMRig(t)
+			spec := vmSpec()
+			spec.Mounts = []runner.Mount{{Source: t.TempDir(), Target: "/home/agent/work"}}
+			sb, err := r.d.CreateSandbox(context.Background(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := newTestDriver(r.f) // restarted with Linux VM sandboxes off: no EnableVM
+			r.f.failRemove = map[string]int{vmnetName(spec.RunID): 1}
+			if err := end(d, sb.Ref); err == nil || !strings.Contains(err.Error(), vmnetName(spec.RunID)) {
+				t.Fatalf("an end whose relay would not go = %v, want its removal error", err)
+			}
+			if err := end(d, sb.Ref); err != nil {
+				t.Fatalf("the end asked again = %v", err)
+			}
+			for _, sidecar := range []string{vmnetName(spec.RunID), vmfsName(spec.RunID, 0)} {
+				if c := r.container(t, sidecar); !c.removed {
+					t.Errorf("the end left %s", sidecar)
+				}
+			}
+			if c := r.container(t, sb.Ref); c.removed || c.state.Running {
+				t.Errorf("the VM after its end: removed %v, state %+v; want stopped and kept", c.removed, c.state)
+			}
+		})
+	}
+}
+
+// An end during which the engine could not say whether the ref is a VM is done only once the VM's sidecars are gone:
+// the ref is asked again, and an engine that still cannot say leaves the end unanswered.
+func TestVMEndWithFailedLookupsNeverLeavesASidecar(t *testing.T) {
+	const never = 1000 // more than an end asks
+	for _, failures := range []int{1, 2, 3, 4, 5, never} {
+		r := newVMRig(t)
+		spec := vmSpec()
+		spec.Mounts = []runner.Mount{{Source: t.TempDir(), Target: "/home/agent/work"}}
+		ctx := context.Background()
+		sb, err := r.d.CreateSandbox(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := newTestDriver(r.f)
+		if err := d.EnableVM(r.vc); err != nil {
+			t.Fatal(err)
+		}
+		fail := func(n int) {
+			r.f.mu.Lock()
+			r.f.inspectFailures = n
+			r.f.mu.Unlock()
+		}
+		fail(failures)
+		err = runner.KeptDespiteAWSCacheWipe(ctx, sb.Ref, d.EndSandbox(ctx, sb.Ref))
+		if failures == never && err == nil {
+			t.Error("the end was answered as done by an engine that never said what the ref is")
+		}
+		fail(0)
+		if err != nil {
+			if err := d.EndSandbox(ctx, sb.Ref); err != nil {
+				t.Fatalf("%d failed inspects: the end asked again = %v", failures, err)
+			}
+		}
+		for _, sidecar := range []string{vmnetName(spec.RunID), vmfsName(spec.RunID, 0)} {
+			if !r.container(t, sidecar).removed {
+				t.Errorf("%d failed inspects: a finished end left %s", failures, sidecar)
+			}
+		}
+	}
+}
+
 // An end cut short (the runner stopping, a cancelled pass) can leave the guest asked to power down, the
 // proxy running and the producer unsettled. The next EndVM finishes it: the proxy is removed, the
 // producer settled, the stopped VM kept, and an end of a VM already ended answers nothing wrong.

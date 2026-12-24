@@ -135,7 +135,7 @@ func driveOpenHandle(cmd *cobra.Command) (*macOSVMs, error) {
 		return nil, err
 	}
 	m := openMacOSVMs(macOSVMSetup{ledgerDir: admission.DefaultDir, root: root, runnerID: id.RunnerID.String(), version: version.String(), uid: os.Getuid(),
-		host: admission.SystemHost(), owner: fileOwner, limitsFile: macOSVMLimitsFile(stateDir)})
+		dockerMemory: dockerMemoryBytes(cmd.Context(), dockerMemoryMissing(cmd.ErrOrStderr())), host: admission.SystemHost(), owner: fileOwner, limitsFile: macOSVMLimitsFile(stateDir)})
 	m.helper, err = macVMHelperPath()
 	return m, err
 }
