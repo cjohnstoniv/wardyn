@@ -203,8 +203,8 @@ fi
 # in any other form dies naming its line number (never its value), so a line this reader cannot parse never reads as
 # unset. KEY named later on another variable's line (its value or an inline comment) is that variable's, and is skipped.
 # Compose expands `$` in an unquoted or double-quoted value (and `\` escapes inside double quotes), so such a value is
-# refused too, naming its line: the check must see what compose sees. A single-quoted value is literal. A quote KEY
-# leaves open on its line is refused.
+# refused too, naming its line: the check must see what compose sees. A single-quoted value is literal, and refused with
+# a `\` before a quote. A quote KEY leaves open on its line is refused.
 # Every envelope read in this launcher uses it. Assign its output on a line of its own: inside a test, its refusal
 # would not stop the launcher.
 member_env_get() {
@@ -235,7 +235,8 @@ member_env_get() {
   case "${v}" in
     \"*) v="${v#\"}"; case "${v}" in *\"*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\"*}"
       case "${v}" in *'$'*|*\\*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;
-    \'*) v="${v#\'}"; case "${v}" in *\'*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\'*}" ;;
+    \'*) v="${v#\'}"; case "${v}" in *\'*) ;; *) member_env_unclosed "$1" "$2" "${vn}" ;; esac; v="${v%%\'*}"
+      case "${v}" in *\\) die "wardyn-desktop.sh: line ${vn} of $1 sets $2 to a single-quoted value with \\' in it, which this launcher does not read. Put the value in double quotes, with no backslash, then re-run." ;; esac ;;
     \#*) v="" ;;
     *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"
       case "${v}" in *'$'*) member_env_expands "$1" "$2" "${vn}" ;; esac ;;

@@ -113,6 +113,8 @@ on|\tWARDYN_USER_DESKTOP\t=\ttrue\t
 on|export WARDYN_USER_DESKTOP: true
 on|WARDYN_USER_DESKTOP=true\r\nEXAMPLE=1\r
 CASES
+got="$(member_mode "WARDYN_USER_DESKTOP='tr\\\\'ue'")"
+case "${got}" in *"sets WARDYN_USER_DESKTOP to a single-quoted value with"*) ;; *) fail "an escaped quote inside a single-quoted value was read as '${got}'" ;; esac
 got="$(member_mode "WARDYN_USER_DESKTOP='\ntrue'")"
 case "${got}" in *"opens a quoted WARDYN_USER_DESKTOP value"*) ;; *) fail "a single quote left open by WARDYN_USER_DESKTOP was read as '${got}'" ;; esac
 if signin "$(printf 'WARDYN_USER_DESKTOP=true\nWARDYN_ADMIN_TOKEN=demo-admin-token\nNOTE="\nWARDYN_ADMIN_TOKEN=%s"' "${token}")" '# no token'; then fail "member mode took its admin token from inside another key's quoted value"; fi
