@@ -411,6 +411,7 @@ An upgraded runner retries a held stop when it reconnects, from its own reads of
 - The deny is checked on the name and every resolved address before the `internal_hosts` lift, so declaring a host does not help.
 - A run therefore cannot reach any in-cluster service, such as an artifact registry or a model gateway. Reach such a service by an external name or address outside the deny set, or host it outside the cluster.
 - Set `egress.hardDenyCIDRs` to the cluster's pod and service CIDRs.
+- An upstream proxy given as an address inside the deny is refused at boot. One given by a host name is still used: each run's proxy logs a warning when that name or its address is inside the deny.
 
 | What you see or need | Fact |
 |---|---|
