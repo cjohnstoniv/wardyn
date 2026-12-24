@@ -71,6 +71,7 @@ helm upgrade wardyn deploy/helm/wardyn --reuse-values \
 - A token in a Secret is readable by anyone who can `get secrets` in the sensor namespace. It authorises `kernel.*` audit writes only and lasts about an hour.
 - The join keys on a pod's name. Only a principal who can create pods in the runs namespace can make a `wardyn-agent-` pod, which is why the chart refuses an empty `k8s.runsNamespace`.
 - A restarted sensor reads from the end of the export. The bytes it did not read are `export_skipped_bytes` on `kernel.sensor.ping`; after a read error it reads on from where it stopped.
+- Rotate the export by renaming it. An export truncated in place and filled again is read from its start, but lines the sensor had not read before the truncation are lost without a count.
 - A different sensor still needs the recipe below.
 
 ## Bring your own sensor

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/hoptls"
+	"github.com/cjohnstoniv/wardyn/internal/retryafter"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -172,6 +173,12 @@ type eventSink struct {
 	// onDropped, when set, sees each batch the sink gave up on (main's blind rows, written again).
 	onDropped func(batch []types.AuditEvent)
 
+	// postCtx covers every post and the wait before a retry. close ends it through stopPosts when its budget is
+	// spent; the worker then counts what it still holds in unconfirmed: no answer said it arrived or was refused.
+	postCtx     context.Context
+	stopPosts   context.CancelFunc
+	unconfirmed atomic.Uint64
+
 	wg     sync.WaitGroup
 	mu     sync.Mutex
 	closed bool
@@ -244,6 +251,7 @@ func newEventSinkWithSource(endpoint string, src tokenSource, bufferSize, batchS
 		flushIval:      flushIval,
 		observedByKind: map[string]uint64{},
 	}
+	s.postCtx, s.stopPosts = context.WithCancel(context.Background())
 	// Seed the cached token. A failure here is non-fatal: the first POST will
 	// attempt a refresh anyway, and the 401 path will surface a persistent gap.
 	if tok, err := src(); err == nil {
@@ -351,6 +359,9 @@ type groundtruthBatch struct {
 // — a small, bounded number of attempts, never unlimited.
 const maxPostAttempts = 3
 
+// maxRetryAfter caps the wait a Retry-After can ask for: the queue, heartbeats included, stands still behind it.
+const maxRetryAfter = 30 * time.Second
+
 func (s *eventSink) post(batch []types.AuditEvent) {
 	body, err := json.Marshal(groundtruthBatch{Events: batch})
 	if err != nil {
@@ -359,7 +370,7 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 
 	backoff := 250 * time.Millisecond
 	for attempt := 1; attempt <= maxPostAttempts; attempt++ {
-		status, postErr := s.doPost(body, s.currentToken())
+		status, retryAfter, postErr := s.doPost(body, s.currentToken())
 
 		// On a 401 (expired/rotated aud token — the embedded identity mints with a
 		// fixed ~1h ceiling) refresh the token from the source and retry ONCE. If
@@ -372,7 +383,7 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			slog.Warn("wardyn-tetragon-ingest: ground-truth token rejected (401); refreshed and retrying batch",
 				slog.Int("events", len(batch)),
 			)
-			status, postErr = s.doPost(body, refreshed)
+			status, retryAfter, postErr = s.doPost(body, refreshed)
 		}
 
 		switch {
@@ -387,6 +398,10 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			// commit: a 200 or 204 from anything on the way does not prove delivery. KEEP the batch and
 			// retry with bounded exponential backoff — this stream is billed as
 			// tamper-proof, so a transient outage must not silently lose events.
+			if s.postCtx.Err() != nil {
+				s.unconfirmed.Add(uint64(len(batch)))
+				return
+			}
 			if attempt == maxPostAttempts {
 				s.dropped.Add(uint64(len(batch)))
 				if s.onDropped != nil {
@@ -407,7 +422,8 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 				slog.Int("status", status),
 				slog.Any("err", postErr),
 			)
-			time.Sleep(backoff)
+			// Cut short at shutdown: the next post then fails at once and is counted.
+			sleepCtx(s.postCtx, max(backoff, min(retryAfter, maxRetryAfter)))
 			backoff *= 2
 		default:
 			// Redirect or any other client error (3xx, 4xx): non-retryable, the batch itself is rejected.
@@ -425,25 +441,26 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 }
 
 // doPost performs a single POST with the given bearer token. It returns the HTTP
-// status code, or 0 and the transport error (so the caller can distinguish a
-// network failure from an HTTP reject, and its log names the cause, such as a
-// certificate the pinned internal CA did not sign).
-func (s *eventSink) doPost(body []byte, token string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+// status code and the wait its Retry-After asks for, or 0 and the transport
+// error (so the caller can distinguish a network failure from an HTTP reject,
+// and its log names the cause, such as a certificate the pinned internal CA did
+// not sign).
+func (s *eventSink) doPost(body []byte, token string) (int, time.Duration, error) {
+	ctx, cancel := context.WithTimeout(s.postCtx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		// Best-effort: a failed post must not block the tail.
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
-	return resp.StatusCode, nil
+	return resp.StatusCode, retryafter.Parse(resp.Header.Get("Retry-After"), time.Now()), nil
 }
 
 func (s *eventSink) droppedCount() uint64 { return s.dropped.Load() }
@@ -479,7 +496,12 @@ func (s *eventSink) observedByKindSnapshot() map[string]uint64 {
 	return out
 }
 
-// close drains and stops the sink, blocking until the worker exits or ctx done.
+// shutdownBudget is how long the sink has to deliver what it holds at shutdown. It leaves room to log the final
+// counts before docker stop's default 10s ends in a SIGKILL.
+const shutdownBudget = 8 * time.Second
+
+// close drains and stops the sink. When ctx ends first, the post or wait in progress is cut off and the rest is
+// counted, not sent. The last line has the final counts.
 func (s *eventSink) close(ctx context.Context) {
 	s.mu.Lock()
 	if s.closed {
@@ -496,4 +518,11 @@ func (s *eventSink) close(ctx context.Context) {
 	case <-done:
 	case <-ctx.Done():
 	}
+	s.stopPosts()
+	<-done
+	slog.Info("wardyn-tetragon-ingest: shutdown",
+		slog.Uint64("posted", s.postedCount()),
+		slog.Uint64("dropped", s.droppedCount()),
+		slog.Uint64("unconfirmed", s.unconfirmed.Load()),
+	)
 }

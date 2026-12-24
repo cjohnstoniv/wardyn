@@ -4,10 +4,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -257,6 +261,78 @@ func TestEventSink_OtherSuccessCodesAreNotDeliveries(t *testing.T) {
 		}
 		sink.close(context.Background())
 		srv.Close()
+	}
+}
+
+// A control plane that is down until the time its Retry-After gave gets the batch then: the attempts are not used up
+// before it.
+func TestEventSink_WaitsForRetryAfter(t *testing.T) {
+	var mu sync.Mutex
+	var up time.Time
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if up.IsZero() {
+			up = time.Now().Add(time.Second)
+		}
+		if time.Now().Before(up) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	sink := newEventSink(srv.URL, "tok", 1, 1, time.Hour, srv.Client())
+	defer sink.close(context.Background())
+	sink.post([]types.AuditEvent{{Action: "kernel.process.exec"}})
+	if sink.postedCount() != 1 || sink.droppedCount() != 0 {
+		t.Errorf("posted=%d dropped=%d, want 1 and 0", sink.postedCount(), sink.droppedCount())
+	}
+}
+
+// When the shutdown budget ends, the post or wait in progress stops with it, and the last line counts every event as
+// posted, dropped (refused) or unconfirmed.
+func TestEventSink_CloseCountsWhatWasNotConfirmed(t *testing.T) {
+	for name, third := range map[string]func(http.ResponseWriter, *http.Request){
+		"post in progress": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+		"waiting to retry": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int64
+			reached := make(chan struct{}, 16)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				switch calls.Add(1) {
+				case 1:
+					w.WriteHeader(http.StatusAccepted)
+				case 2:
+					w.WriteHeader(http.StatusBadRequest)
+				default:
+					reached <- struct{}{}
+					third(w, r)
+				}
+			}))
+			defer func() { srv.CloseClientConnections(); srv.Close() }()
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			defer slog.SetDefault(prev)
+			sink := newEventSink(srv.URL, "tok", 8, 1, time.Hour, srv.Client())
+			for range 5 {
+				sink.emit(types.AuditEvent{Action: "kernel.process.exec"})
+			}
+			<-reached
+			spent, cancel := context.WithCancel(context.Background())
+			cancel()
+			sink.close(spent)
+			if out := buf.String(); !strings.Contains(out, "shutdown\" posted=1 dropped=1 unconfirmed=3") {
+				t.Errorf("the last line does not count 1 posted, 1 dropped and 3 unconfirmed:\n%s", out)
+			}
+		})
 	}
 }
 
