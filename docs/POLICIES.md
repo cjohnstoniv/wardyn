@@ -1364,7 +1364,8 @@ What `approve_each` does not cover or costs:
 
 - A run names stored components by `components[].id`. It carries at most 8.
 - A definition holds `hosts` (up to 32), `secrets` (up to 8) and plain `config` variables (up to 32 keys). It may carry a `description`: one plain line of up to 500 characters that New Run shows on the component's card.
-- A definition may carry an `image`: the image a run must use to attach the component. A reference with a tag or a digest asks for that image, and one without asks for any tag or digest of its repository. A run whose image does not meet it is refused `component_image_unmet`. The requirement never changes the run's image. It is held against the organisation's default image for the run: on a runner of another architecture, that image's `@arm64` or `@amd64` entry in `WARDYN_AGENT_IMAGES` starts instead and is not checked again. An image named in the run is never swapped this way.
+- A definition may carry an `image`: the image a run must use to attach the component. A reference with a tag or a digest asks for that image, and one without asks for any tag or digest of its repository. A run whose image does not meet it is refused `component_image_unmet`. The requirement never changes the run's image.
+- That requirement is held against the organisation's default image for the run. On a runner of another architecture, that image's `@arm64` or `@amd64` entry in `WARDYN_AGENT_IMAGES` starts instead and is not checked again. An image named in the run is never swapped this way.
 - Each secret names one stored secret and one delivery:
 
 | `delivery.mode` | What the secret does | The grant it becomes |
