@@ -94,9 +94,12 @@ const (
 	// maxScanResultBody caps scan-result uploads, a generous DoS ceiling.
 	maxScanResultBody = 8 << 20
 	// Bounds for a sandbox-raised tool_call approval: the body cap is a DoS
-	// ceiling, the field caps bound what is shown to a human.
-	maxToolApprovalBody = 64 << 10
-	maxToolCmd          = 4 << 10
+	// ceiling over the text and the input beside it, both JSON-escaped; the
+	// field caps bound what is shown to a human, and maxToolScope is wardynd's
+	// own cap on a stored scope.
+	maxToolApprovalBody = 512 << 10
+	maxToolCmd          = 32 << 10
+	maxToolScope        = 64 << 10
 	maxToolName         = 128
 	maxToolEnvNames     = 32
 
@@ -347,6 +350,14 @@ func (p *Proxy) handleBrokerCreateApproval(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if handled := p.decideByToolRules(w, r, scope.Tool, body.Payload.Input); handled {
+		return
+	}
+	scopeJSON, _ := json.Marshal(scope) // strings only: it cannot fail
+	// An approval releases the whole call, so a call a person cannot be shown whole is refused, not asked about.
+	if len(visibleText(strings.TrimSpace(body.Payload.Cmd))) > maxToolCmd || len(scopeJSON) > maxToolScope {
+		p.emitLocalDecision(r, egress.Deny, ruleSourceApprovals, nil)
+		http.Error(w, "wardyn: this tool call is too long to show a person whole (32 KiB at most), so it can't be approved: split it into smaller calls",
+			http.StatusRequestEntityTooLarge)
 		return
 	}
 	fwd, err := json.Marshal(struct {

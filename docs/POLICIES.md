@@ -1627,6 +1627,8 @@ In-kernel controls for the run. A layer below can only turn enforcement on, neve
   - a non-interactive run resolved to autonomy level `L1` under a governance profile's rubric has it derived down to `hold` regardless of what was requested,
   - and the 201 carries a warning saying so (an agent with no tool-approval lane is refused instead)
   - See [three-roles.md § Three roles, and who sets the walls](operations/three-roles.md#three-roles-and-who-sets-the-walls) for the rubric that decides it.
+- A held call is shown to the approver whole. One over 32 KiB can't be approved: it is refused, and the agent is told to split it. A rule can still allow it.
+- Held calls are asked about one at a time: the agent's next call waits until the first is decided.
 - The level never rewrites `tool_rules`, but it decides whether they take effect.
 - A background Claude Code run whose resolved policy holds, denies or sets `approve_each` on any tool is routed through the tool gate automatically. So is one where the person set a tool rule or default.
   - Tools the rules do not name keep running without a prompt: when the policy has no `*` rule of its own, the routed run's default is `*: allow`, with provenance `posture`. A policy `*` rule stays in force.

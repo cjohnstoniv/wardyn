@@ -699,8 +699,8 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
   - the route accepts kind `tool_call` and nothing else,
   - an approval naming neither a tool nor a command is refused rather than persisted as an
     undecidable card,
-  - and every field is capped for the human who reads it (64 KiB body, 4 KiB `cmd`, 128 B tool
-    name, 32 env NAMES — values never cross).
+  - and every field is capped for the human who reads it (512 KiB body, 32 KiB `cmd`, 128 B tool
+    name, 32 env NAMES — values never cross); a call longer than that is refused, never shown in part.
 - What is NOT bounded is VOLUME: nothing rate-limits how many approvals one run may raise, so
   approval flooding/fatigue (AGENT-THREAT-MODEL row 13) is the live attack here.
 - And the operator's lever is `tool_rules` — a `deny` answers proxy-side without waking anyone.

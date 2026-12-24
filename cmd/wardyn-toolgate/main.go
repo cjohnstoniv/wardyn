@@ -47,10 +47,11 @@ func main() {
 	}
 }
 
-// maxCmdBytes caps the command/summary text stored on the approval. The
-// payload is decision context for a human, not an archive — the audit trail
-// records the decision, the recording records the session.
-const maxCmdBytes = 4096
+// maxCmdBytes caps the command/summary text a person is shown, the proxy's own
+// cap on the field. A longer text is cut and marked, which puts it over the
+// cap: the proxy may still decide the call by rule, but never asks a person
+// about a call they cannot see whole.
+const maxCmdBytes = 32 << 10
 
 // maxInputBytes caps the tool input sent whole beside the summary (create).
 const maxInputBytes = 32 << 10
@@ -173,16 +174,23 @@ type rpcMsg struct {
 	Params json.RawMessage `json:"params,omitempty"`
 }
 
+// serve answers one request at a time: a second tool call raised while the
+// first waits for a person is read, and asked about, once the first is decided.
 func (g *gate) serve(in io.Reader, out io.Writer) error {
-	sc := bufio.NewScanner(in)
-	// A tools/call carrying a large Edit diff is one line; default 64KB is not
-	// enough headroom.
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	// A tools/call carrying a large Write or Edit is one line, of any size: a
+	// line limit here would end the gate, and with it every later approval.
+	rd := bufio.NewReader(in)
 	enc := json.NewEncoder(out)
 
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
+	for {
+		line, readErr := rd.ReadBytes('\n')
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+		if line = bytes.TrimSpace(line); len(line) == 0 {
+			if readErr == io.EOF {
+				return nil
+			}
 			continue
 		}
 		var msg rpcMsg
@@ -214,7 +222,6 @@ func (g *gate) serve(in io.Reader, out io.Writer) error {
 			return err
 		}
 	}
-	return sc.Err()
 }
 
 func (g *gate) initializeResult(params json.RawMessage) any {
@@ -422,7 +429,7 @@ func (g *gate) state(id string) (string, error) {
 // summarize renders the gated tool's input as the one-line decision context a
 // human reads on the approval row. Bash gets its literal command; every other
 // tool gets its compact input JSON, a "command" field included, since the allow
-// echoes every field. Capped — context, not archive. The command is read from the
+// echoes every field. The command is read from the
 // key named exactly "command", the one the harness runs: a struct tag would also
 // match "Command" and take whichever of the two came last.
 func summarize(tool string, input json.RawMessage) string {
@@ -434,14 +441,13 @@ func summarize(tool string, input json.RawMessage) string {
 	} else {
 		s = string(input)
 	}
-	// The marker fits inside the cap, so the proxy, which clamps the field to the same size, keeps it whole.
 	if len(s) > maxCmdBytes {
-		s = strings.ToValidUTF8(s[:maxCmdBytes-len(truncatedMark)], "") + truncatedMark
+		s = s[:maxCmdBytes] + truncatedMark
 	}
 	return s
 }
 
-// truncatedMark ends a summary cut at maxCmdBytes.
+// truncatedMark ends a summary cut at maxCmdBytes, and takes it over the proxy's cap.
 const truncatedMark = " …[truncated]"
 
 func deny(msg string) map[string]any {
