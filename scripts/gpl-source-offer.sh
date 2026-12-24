@@ -148,10 +148,15 @@ for img in "${ALL_IMAGES[@]}"; do
   DOCKERFILE_OF["$img"]="$df"
 done
 
-# modified_recipes <Dockerfile>: one `pkg|suffix|depends-before|depends-after|dockerfile`
-# line per modified package, the Dockerfile's own and its local base's.
+# A second shape builds a package from Debian's source with patches: a RUN that
+# runs `apt-get source <src>`, applies `/patches/*.patch` (the `patches/` folder
+# beside the Dockerfile) and copies `../<pkg>_*+wardyn<N>_*.deb` out.
+#
+# modified_recipes <Dockerfile>: one `pkg|suffix|depends-before|depends-after|dockerfile|source`
+# line per modified package, the Dockerfile's own and its local base's; source is
+# the Debian source package of the second shape, empty for a repack.
 modified_recipes() {
-  local df=$1 base logical pkg suffix re before after
+  local df=$1 base logical pkg src suffix re before after
   [ -f "$df" ] || return 0
   base=$(sed -n 's|^ARG BASE_IMAGE=wardyn/agent-\([a-z0-9-]*\):local$|\1|p' "$df" | head -n 1)
   [ -z "$base" ] || modified_recipes "deploy/images/$base/Dockerfile"
@@ -159,13 +164,21 @@ modified_recipes() {
   while IFS= read -r logical; do
     [[ "$logical" =~ \+wardyn[0-9]+ ]] || continue
     suffix="${BASH_REMATCH[0]}"
+    if [[ "$logical" =~ apt-get\ source\ ([a-z0-9.+-]+) ]]; then
+      src="${BASH_REMATCH[1]}"
+      [[ "$logical" == *'/patches/*.patch'* && "$logical" =~ \.\./([a-z0-9.+-]+)_\*\+wardyn ]] || { echo "FATAL: $df builds $src from source but not in the patched form $0 reads" >&2; exit 1; }
+      pkg="${BASH_REMATCH[1]}"
+      compgen -G "$(dirname "$df")/patches/*.patch" >/dev/null || { echo "FATAL: $df patches $pkg but $(dirname "$df")/patches holds no patch" >&2; exit 1; }
+      printf '%s|%s|||%s|%s\n' "$pkg" "$suffix" "$df" "$src"
+      continue
+    fi
     # A `+wardyn<N>` RUN this parse cannot read is a modified package the offer
     # would silently omit: refuse instead.
     [[ "$logical" =~ apt-get\ download\ ([a-z0-9.+-]+) ]] || { echo "FATAL: $df sets a +wardyn version in a RUN with no 'apt-get download <pkg>'; teach $0 this recipe shape" >&2; exit 1; }
     pkg="${BASH_REMATCH[1]}"
     [[ "$logical" =~ $re ]] || { echo "FATAL: $df repacks $pkg but its Depends edit is not the 's/^Depends: .../Depends: .../' form $0 reads" >&2; exit 1; }
     before="${BASH_REMATCH[1]}"; after="${BASH_REMATCH[2]}"
-    printf '%s|%s|%s|%s|%s\n' "$pkg" "$suffix" "$before" "$after" "$df"
+    printf '%s|%s|%s|%s|%s|\n' "$pkg" "$suffix" "$before" "$after" "$df"
   done < <(grep -Ev '^[[:space:]]*#' "$df" | awk '{ if (sub(/\\[[:space:]]*$/, "")) {buf = buf $0} else {print buf $0; buf = ""} }')
 }
 declare -A MODIFIED
@@ -381,7 +394,25 @@ trap 'rm -f "$tmp"' EXIT
       echo
     fi
     if [ -n "${MODIFIED[$img]}" ]; then
-      while IFS='|' read -r mpkg msuffix mbefore mafter mdf; do
+      while IFS='|' read -r mpkg msuffix mbefore mafter mdf msrc; do
+        if [ -n "$msrc" ]; then
+          echo "**Modified by Wardyn: \`${mpkg}\`.** Wardyn builds \`${mpkg}\` from Debian's"
+          echo "\`${msrc}\` source package with these patches applied, and adds the suffix"
+          echo "\`${msuffix}\` to its version, so the dpkg record names a package that is not"
+          echo "Debian's own:"
+          echo
+          for p in "$(dirname "$mdf")"/patches/*.patch; do echo "- \`$p\`"; done
+          echo
+          echo "If the table above lists \`${mpkg}\` without that suffix, the table was"
+          echo "scanned from an image built before this change; that image carries Debian's"
+          echo "unmodified package. The corresponding source is Debian's"
+          echo "(\`apt-get source ${msrc}=<the version without the suffix>\` on a trixie host,"
+          echo "or \`https://snapshot.debian.org\` pinned to it) with the patches above and the"
+          echo "build steps in \`${mdf}\`, all in"
+          echo "\`https://github.com/cjohnstoniv/wardyn\`."
+          echo
+          continue
+        fi
         echo "**Modified by Wardyn: \`${mpkg}\`.** Wardyn rebuilds Debian's \`${mpkg}\` package"
         echo "with changes to its control file and nothing else; the packaged files are"
         echo "Debian's, byte for byte:"

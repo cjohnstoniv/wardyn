@@ -594,6 +594,22 @@ Remove the suffix to get the Debian version, whose corresponding source is
 the `RUN` in `deploy/images/base/Dockerfile` that sets the `+wardyn1` version, in
 `https://github.com/cjohnstoniv/wardyn`.
 
+**Modified by Wardyn: `libvncserver1`.** Wardyn builds `libvncserver1` from Debian's
+`libvncserver` source package with these patches applied, and adds the suffix
+`+wardyn1` to its version, so the dpkg record names a package that is not
+Debian's own:
+
+- `deploy/images/novnc/patches/libvncserver-1-tight-tpixel-32bpp.patch`
+- `deploy/images/novnc/patches/libvncserver-2-tight-refuse-24bpp.patch`
+
+If the table above lists `libvncserver1` without that suffix, the table was
+scanned from an image built before this change; that image carries Debian's
+unmodified package. The corresponding source is Debian's
+(`apt-get source libvncserver=<the version without the suffix>` on a trixie host,
+or `https://snapshot.debian.org` pinned to it) with the patches above and the
+build steps in `deploy/images/novnc/Dockerfile`, all in
+`https://github.com/cjohnstoniv/wardyn`.
+
 ## `ghcr.io/cjohnstoniv/agent-novnc-signin:0.11.2-rc.3`
 
 265 package(s) carrying a GPL or LGPL term.
@@ -887,6 +903,22 @@ Remove the suffix to get the Debian version, whose corresponding source is
 `apt-get source asciinema=<that version>` on a trixie host, or
 `https://snapshot.debian.org` pinned to it. The recipe that makes the edits is
 the `RUN` in `deploy/images/base/Dockerfile` that sets the `+wardyn1` version, in
+`https://github.com/cjohnstoniv/wardyn`.
+
+**Modified by Wardyn: `libvncserver1`.** Wardyn builds `libvncserver1` from Debian's
+`libvncserver` source package with these patches applied, and adds the suffix
+`+wardyn1` to its version, so the dpkg record names a package that is not
+Debian's own:
+
+- `deploy/images/novnc/patches/libvncserver-1-tight-tpixel-32bpp.patch`
+- `deploy/images/novnc/patches/libvncserver-2-tight-refuse-24bpp.patch`
+
+If the table above lists `libvncserver1` without that suffix, the table was
+scanned from an image built before this change; that image carries Debian's
+unmodified package. The corresponding source is Debian's
+(`apt-get source libvncserver=<the version without the suffix>` on a trixie host,
+or `https://snapshot.debian.org` pinned to it) with the patches above and the
+build steps in `deploy/images/novnc/Dockerfile`, all in
 `https://github.com/cjohnstoniv/wardyn`.
 
 ## `ghcr.io/cjohnstoniv/agent-vscode:0.11.2-rc.3`

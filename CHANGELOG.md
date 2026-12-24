@@ -94,6 +94,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - A held tool call is shown to the approver whole.
 - When a site requires the desktop watermark, a window already open on a person's computer or Mac closes at its next check.
 - When someone stops sponsoring a service identity, their open terminals, desktops and app sessions on its runs are checked again at once and end. An app ticket asked for meanwhile is refused.
+- **Browser desktop images (`agent-novnc`, `agent-novnc-signin`):** the VNC server library carries the upstream fix for CVE-2026-157866. Before, a viewer who could open a desktop could overflow its server's memory with a crafted pixel format. Debian has no fixed package yet, so a scanner still reports the CVE on them.
 - A run that has ended no longer accepts a late agent start: the server that started the agent stops it.
 - A resume that a server restart interrupts no longer leaves the agent running while the run reads paused.
 - When a credential revoke fails for a run that was kept or lost, it is tried up to five times, instead of waiting for the grace period or a restart.

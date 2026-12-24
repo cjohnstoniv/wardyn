@@ -23,6 +23,30 @@
 # IMAGE CONTRACT (deploy/images/README.md): inherited from agent-base. This
 # stage adds no ENTRYPOINT and keeps USER agent (uid 1000).
 ARG BASE_IMAGE=wardyn/agent-base:local
+
+# libvncserver1 is Debian's source with two upstream patches for CVE-2026-157866: a viewer that names a pixel format
+# whose depth and bits per pixel disagree overflows the Tight encoder's heap, and no Debian release has the fix. The
+# "+wardyn1" version says the package is not Debian's; scripts/gpl-source-offer.sh reads this RUN and names it as
+# modified. The build refuses once Debian's source no longer takes the patches: then drop this stage, its bind mount
+# below and the .trivyignore entry. scripts/test-image-novnc.sh sends that pixel format.
+FROM ${BASE_IMAGE} AS vncserver
+USER root
+COPY deploy/images/novnc/patches/ /patches/
+WORKDIR /src
+RUN set -eu; \
+	export DEBIAN_FRONTEND=noninteractive; \
+	sed -i 's/^Types: deb$/Types: deb-src deb/' /etc/apt/sources.list.d/debian.sources; \
+	apt-get update; \
+	apt-get install -y --no-install-recommends dpkg-dev fakeroot; \
+	apt-get build-dep -y --no-install-recommends libvncserver; \
+	apt-get source libvncserver; \
+	cd libvncserver-*/; \
+	for p in /patches/*.patch; do patch -p1 --fuzz=0 < "$p"; done; \
+	sed -i '1s/(\([^)]*\))/(\1+wardyn1)/' debian/changelog; \
+	DEB_BUILD_OPTIONS="nocheck nodoc parallel=$(nproc)" dpkg-buildpackage -b -uc -us; \
+	mkdir /out; \
+	cp ../libvncserver1_*+wardyn1_*.deb /out/libvncserver1.deb
+
 FROM ${BASE_IMAGE}
 
 # Published (release.yml's images-ui-sandbox job, #141). agent-base already
@@ -47,7 +71,7 @@ USER root
 # vscode installs ONE upstream release tarball and sha256-verifies it. An X
 # stack has no such artifact: Xvfb, the window manager, x11vnc and websockify
 # are distro packages. So these packages are NOT pinned one by one: the install
-# below names no versions, and the Debian suite of the base image, itself pinned
+# below names no versions (libvncserver1 is the one built above), and the Debian suite of the base image, itself pinned
 # by agent-base's own FROM, is the only bound. That is a weaker guarantee than a
 # checksummed tarball and it is stated rather than glossed: a rebuild after a
 # Debian point release can pick up a new patch version of any of these.
@@ -65,10 +89,12 @@ USER root
 # before raising it — a relayed app needs neither, they exist only so a first
 # open is not an empty grey square, and they are the cheapest things to lose.
 # Do NOT reach for a smaller base: agent-base is already the contract minimum.
-RUN set -eu; \
+RUN --mount=type=bind,from=vncserver,source=/out,target=/vncserver \
+	set -eu; \
 	export DEBIAN_FRONTEND=noninteractive; \
 	apt-get update; \
 	apt-get install -y --no-install-recommends \
+		/vncserver/libvncserver1.deb \
 		xvfb \
 		x11vnc \
 		openbox \
