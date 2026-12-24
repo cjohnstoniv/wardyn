@@ -287,19 +287,19 @@ export const LOCAL_RUN = {
   COPY_OUT_BODY: (name: string) =>
     `${name} reports its runner stopped this run's network, and the agent is still running on ${name}. You can copy your work out with the terminal, SSH or the Files panel's download, where this run's policy allows them, until the run's end. A run on a Kubernetes runner can't be revived.`,
   REVOKED_TITLE: (name: string) => `${name} was revoked`,
-  REVOKED_BODY: (name: string) => `This run's credentials were revoked, and ${name} was told to stop its network. Anything it wrote stays on ${name}.`,
+  REVOKED_BODY: (name: string) => `Wardyn issues this run no more credentials, and ${name} was told to stop its network. Anything it wrote stays on ${name}.`,
   REVOKED_OFFLINE_TITLE: (name: string) => `${name} was revoked while offline`,
   REVOKED_OFFLINE_BODY: (name: string) =>
-    `This run's credentials were revoked at once; ${name} stops its network when it next connects. Anything it wrote stays on ${name}.`,
+    `Wardyn issues this run no more credentials; ${name} stops its network when it next connects. Anything it wrote stays on ${name}.`,
   REVOKED_TODO_AUDIT: (name: string) => `The audit row for revoking ${name} names who did it.`,
   REVOKED_TODO_FILES: (name: string) => `The sandbox and its files stay on ${name}. Wardyn can't remove them; the computer's owner can.`,
   KILL_DONE: (elapsed: string, name: string) =>
     `An operator killed this run ${elapsed} in. ${name} reported it removed the sandbox; Wardyn issues it no more credentials.`,
   KILL_FILES_LOCAL: (name: string) => `Files the run wrote to a folder on ${name} are still there; scratch is gone.`,
-  // A kill whose stop was queued for an offline runner (run.kill data.sandbox_stop "queued"): the credentials
-  // are gone, the sandbox is not yet.
+  // A kill whose stop was queued for an offline runner (run.kill data.sandbox_stop "queued"): no more credentials
+  // are issued, and the sandbox is not gone yet. A token revoke can fail unseen, so this never says revoked.
   KILL_QUEUED: (elapsed: string, name: string) =>
-    `This run was killed ${elapsed} in while ${name} was offline. Its credentials were revoked at once, and ${name} was told to remove the sandbox when it next connects.`,
+    `This run was killed ${elapsed} in while ${name} was offline. Wardyn issues it no more credentials, and ${name} was told to remove the sandbox when it next connects.`,
   KILL_QUEUED_FILES: (name: string) => `Until ${name} reconnects, the sandbox and anything the run wrote stay there.`,
   TERMINAL_OFFLINE: (name: string) => `${name} is offline, so its terminal can't be reached. The session keeps running there.`,
   REACHED_LATER: "Reached Wardyn later",
