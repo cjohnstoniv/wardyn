@@ -40,10 +40,11 @@ const body = (): RunWalls => ({
   counters: { ...counters, tool_rule: 0, control: 0, config: 0, late: 0 },
 });
 
-const beat = (samples: { id: string; class: string; host?: string }[], allowed = 0): WallsFrame => ({
+// A beat with allowed traffic samples it on `host`, as the stream does.
+const beat = (samples: { id: string; class: string; host?: string }[], allowed = 0, host = "api.github.com"): WallsFrame => ({
   t: aheadByHours(-2),
   window_ms: 1000,
-  runs: [{ run_id: RUN, counters: { ...counters, allowed }, hosts: [], samples }],
+  runs: [{ run_id: RUN, counters: { ...counters, allowed }, hosts: [], samples: allowed ? [...samples, { id: "ok", class: "allowed", host }] : samples }],
 });
 
 const refused = (n: number): Impact => ({ id: `r${n}`, class: "refused", tone: "danger", anchor: "door", label: C.REFUSED, idn: false, at: Date.now() });
@@ -202,7 +203,7 @@ const comets = (g: Object3D): InstancedMesh[] => g.children.filter((o): o is Ins
 const arrowsOf = (g: Object3D): InstancedMesh[] => g.children.filter((o): o is InstancedMesh => o instanceof InstancedMesh && o.userData.kind === "arrows");
 const livePaths = (n: number) => {
   const many = { ...body(), paths: Array.from({ length: n }, (_, i) => ({ entry: `h${i}.example`, kind: "host" as const })) };
-  return applyFrame(buildRunModel(many), beat([], 1), Date.now()).scene;
+  return applyFrame(buildRunModel(many), beat([], 1, "h0.example"), Date.now()).scene;
 };
 const unitScene = (): RunScene =>
   buildUnitRunModel(
@@ -333,6 +334,24 @@ describe("walls comets", () => {
       expect(m.frustumCulled, m.name).toBe(false);
       expect(m.material, m.name).toBe(materialFor(m.userData.tone, "glow"));
     }
+  });
+
+  it("#4452: a comet runs only on a path a sample showed allowed traffic on, and a refusals-only beat keeps them", () => {
+    const quietExit = { path: "quiet.example", route: "direct" as const, gate: "direct", hairpin: false };
+    const two = { ...body(), paths: [...body().paths, { entry: "quiet.example", kind: "host" as const }], exits: [...body().exits!, quietExit] };
+    const t0 = Date.now();
+    const busy = applyFrame(buildRunModel(two), beat([], 1000), t0).scene;
+    expect(sceneLayout(busy).lines.filter((l) => l.comets)).toHaveLength(2);
+    expect(busy.live!.sampled).toContain("path:api.github.com");
+    expect(busy.live!.sampled).not.toContain("path:quiet.example");
+    const flooded = applyFrame(busy, beat([{ id: "r", class: "refused", host: "quiet.example" }], 0), t0).scene;
+    expect(flooded.live!.sampled).toEqual(busy.live!.sampled);
+    // Traffic with no allowed sample yet moves nothing.
+    const none = { ...busy, live: { ...busy.live!, sampled: [] } };
+    const traffic = createTraffic();
+    traffic.update(none, t0, true);
+    expect(traffic.update(none, t0 + 1000, true)).toBe(false);
+    expect(traffic.budget).toBe(COMET_BUDGET);
   });
 
   it("walls comets 5: the unit view has no danger or warning mesh, in the traffic or the paths", () => {

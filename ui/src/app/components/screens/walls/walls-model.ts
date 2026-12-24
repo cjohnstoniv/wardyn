@@ -124,8 +124,9 @@ export interface RunScene {
   counters: CounterRow[];
   /** The counters come from a base read that is still current: false from a stale frame until the next read. */
   baseCurrent: boolean;
-  /** The last beat's traffic, null while it is unknown. It drives motion only, never a count. */
-  live: { allowedPerSec: number; at: number } | null;
+  /** The last beat's traffic, null while it is unknown. It drives motion only, never a count. `sampled` is the ways
+   *  out a sample showed allowed traffic on, the only ones a comet runs on. */
+  live: { allowedPerSec: number; at: number; sampled: string[] } | null;
   badge: { known: number; discovered: number } | null;
   fidelity: number;
   partial: boolean;
@@ -630,12 +631,22 @@ function pathFor(scene: RunScene, s: WallsFrameSample): string | undefined {
   return (scene.exits.find((e) => e.label === text) ?? scene.paths.find((p) => p.label === text))?.id;
 }
 
+// Every node drawn for an allowed sample's host: a path and the exit it goes by share a label, and either may be
+// the one with the line.
+function sampledWays(scene: RunScene, s: WallsFrameSample): string[] {
+  const id = s.class === "allowed" ? pathFor(scene, s) : undefined;
+  if (!id) return [];
+  if (scene.projection === "unit") return [id];
+  const text = hostText(s.host!, s.port);
+  return [...scene.exits, ...scene.paths].filter((n) => n.label === text).map((n) => n.id);
+}
+
 /** One beat of the run stream. It sets `live` and, for a unit admin, adds the beat's hosts as paths; it never
  *  changes a count. Its samples become impacts, refused first. */
 export function applyFrame(scene: RunScene, frame: WallsFrame, nowMs: number): { scene: RunScene; impacts: Impact[] } {
   if (frame.stale) return { scene: { ...scene, live: null, baseCurrent: false }, impacts: [] };
   const entry = frame.runs.find((r) => r.run_id === scene.run.id);
-  if (!entry) return { scene: { ...scene, live: { allowedPerSec: 0, at: nowMs } }, impacts: [] };
+  if (!entry) return { scene: { ...scene, live: { allowedPerSec: 0, at: nowMs, sampled: [] } }, impacts: [] };
 
   let paths = scene.paths;
   if (scene.projection === "unit") {
@@ -649,7 +660,10 @@ export function applyFrame(scene: RunScene, frame: WallsFrame, nowMs: number): {
     }
     if (added.length) paths = [...paths, ...added];
   }
-  const next: RunScene = { ...scene, paths, live: { allowedPerSec: num(entry.counters?.allowed), at: nowMs } };
+  const sampled = (entry.samples ?? []).flatMap((s) => sampledWays({ ...scene, paths }, s));
+  // Refused rows fill a frame's few samples first: a beat that sampled no allowed one keeps the last beat's ways.
+  const live = { allowedPerSec: num(entry.counters?.allowed), at: nowMs, sampled: sampled.length ? sampled : (scene.live?.sampled ?? []) };
+  const next: RunScene = { ...scene, paths, live };
 
   const samples = [...(entry.samples ?? [])].sort((a, b) => Number(b.class === "refused") - Number(a.class === "refused"));
   const impacts: Impact[] = [];

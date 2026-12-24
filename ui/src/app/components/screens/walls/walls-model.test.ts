@@ -434,9 +434,9 @@ describe("walls model", () => {
     expect(buildRunModel(emptyBody()).live).toBeNull();
     expect(base.baseCurrent).toBe(true);
     const one = applyFrame(base, frame({ runs: [runEntry(fullCounters({ allowed: 1 }))] }), 10).scene;
-    expect([allowed(one), one.live]).toEqual([400, { allowedPerSec: 1, at: 10 }]);
+    expect([allowed(one), one.live]).toEqual([400, { allowedPerSec: 1, at: 10, sampled: [] }]);
     const empty = applyFrame(base, frame(), 11).scene;
-    expect([allowed(empty), empty.live]).toEqual([400, { allowedPerSec: 0, at: 11 }]);
+    expect([allowed(empty), empty.live]).toEqual([400, { allowedPerSec: 0, at: 11, sampled: [] }]);
     const stale = applyFrame(one, frame({ stale: true }), 12).scene;
     expect([allowed(stale), stale.live, stale.baseCurrent]).toEqual([400, null, false]);
     expect(withBase(stale, fullCounters({ allowed: 401 }), false).baseCurrent).toBe(true);
@@ -446,7 +446,7 @@ describe("walls model", () => {
     expect(framed.paths.map((p) => p.label)).toEqual(["a.example", "x.example"]);
     const rebuilt = carryLive(framed, withBase(buildUnitRunModel(item(), units, [edge("a.example")], [UNIT_A]), unitCounters({ allowed: 410 }), false));
     expect(rebuilt.paths.map((p) => p.label)).toEqual(["a.example", "x.example"]);
-    expect(rebuilt.live).toEqual({ allowedPerSec: 2, at: 20 });
+    expect(rebuilt.live).toEqual({ allowedPerSec: 2, at: 20, sampled: [] });
     expect(allowed(rebuilt)).toBe(410);
     expect(carryLive(null, unit)).toBe(unit);
     // The security tier keeps live and its own paths.
@@ -465,7 +465,7 @@ describe("walls model", () => {
     const other = { ...runEntry(fullCounters({ allowed: 9 }), [sample("o1", "refused")]), run_id: "someone-else" };
     const mine = runEntry(fullCounters({ allowed: 1 }), [sample("a", "held"), sample("b", "unclassified"), sample("c", "refused", { refusal_reason: "push rule" }), sample("d", "refused")]);
     const { scene, impacts } = applyFrame(base, frame({ runs: [other, mine] }), 3);
-    expect(scene.live).toEqual({ allowedPerSec: 1, at: 3 });
+    expect(scene.live).toEqual({ allowedPerSec: 1, at: 3, sampled: [] });
     expect(impacts.map((i) => i.id)).toEqual(["c", "d", "a", "b"]);
     expect(impacts.map((i) => i.label)).toEqual(["push rule", C.REFUSED, C.HELD, C.UNCLASSIFIED]);
     const owner = applyFrame(buildRunModel(emptyBody({ projection: "owner" })), frame({ runs: [mine] }), 3).impacts;
