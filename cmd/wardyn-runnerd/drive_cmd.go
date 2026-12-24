@@ -741,7 +741,8 @@ func driveOpenWork(ctx context.Context, j driveOpenJob) (result string, err erro
 			fmt.Fprintln(j.out, left)
 		}
 		fmt.Fprintf(j.out, "The folder %s is kept: it holds your local copy of the changes.\n", j.dest.shown)
-		return driveOpenBackFailed, err
+		// Its text alone: a cancelled context in its chain would make exitCode read this as a clean stop.
+		return driveOpenBackFailed, errors.New(err.Error())
 	}
 	fmt.Fprintln(j.out, back.wrote())
 	return driveOpenWroteBack(back.changed(), j.dest.finishSent(j.out, sent, back.unsent()))

@@ -491,6 +491,34 @@ func TestDriveOpenWorkCountsWhatWasLeftOutAndWhatChangedLater(t *testing.T) {
 	}
 }
 
+// Two interrupts after Return end the write back while the guest is taking it. That is a failure with a folder to
+// keep, never the clean stop of an interrupt before Return, so the exit code is 1. Mutation: return the error with its
+// cause, and the code is 0.
+func TestDriveOpenACancelledWriteBackExitsWithAnError(t *testing.T) {
+	j, g, dir, out := driveOpenJobIn(t, driveOpenEntry{name: "./a.txt", body: "alpha", mode: 0o644})
+	driveOpenOwnDest(t, &j, dir)
+	soft, ctrlC := context.WithCancel(t.Context())
+	hard, again := context.WithCancel(t.Context())
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	j.hard = hard
+	j.in = &driveOpenKeys{before: func() { _ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed"), 0o644) }}
+	g.during = func(argv []string) {
+		if argv[0] == "/usr/bin/tar" && argv[3] == "-xf" {
+			ctrlC()
+			again()
+			<-release // the guest confirms nothing
+		}
+	}
+	result, err := driveOpenWork(soft, j)
+	if code := exitCode(soft, driveOpenError{text: "x", err: err}); result != driveOpenBackFailed || code != 1 {
+		t.Fatalf("%q, %v: exit code %d, want 1", result, err, code)
+	}
+	if want := "The folder " + dir + " is kept: it holds your local copy of the changes.\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("output lacks %q:\n%s", want, out)
+	}
+}
+
 // The look for new names, run by a real sh: it answers exactly the names there, a dangling link and a name with a
 // newline or a leading dash among them. A new folder's name (it ends in /) is answered for anything there but a folder.
 func TestDriveOpenTakenScript(t *testing.T) {
