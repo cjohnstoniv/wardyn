@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
@@ -103,5 +105,35 @@ func TestRunInputFlag_IdempotencyKeyRefuses(t *testing.T) {
 	}
 	if got := srv.last(); got.method != "" {
 		t.Errorf("a request was sent: %s %s", got.method, got.path)
+	}
+}
+
+// An upload of the largest file on a slow line takes longer than the 30 s an ordinary call gets.
+func TestRunInputFlag_UploadHasItsOwnTimeLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "in.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(50 * time.Millisecond)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"6f1de1f3-6d8f-4f64-9f0f-0d6f7f0e7a11","name":"in.txt"}`))
+	}))
+	defer srv.Close()
+	shared := &http.Client{Timeout: time.Millisecond}
+	cmd := &cobra.Command{}
+	addInputFlag(cmd)
+	cmd.SetErr(io.Discard)
+	cmd.SetContext(t.Context())
+	if err := cmd.Flags().Set("input", path); err != nil {
+		t.Fatal(err)
+	}
+	var body sdk.CreateRunRequest
+	err := applyInputs(cmd, func() *sdk.Client { return &sdk.Client{BaseURL: srv.URL, HTTPClient: shared} }, &body, false)
+	if err != nil || len(body.Inputs) != 1 {
+		t.Fatalf("upload past the ordinary limit: %v, inputs %v", err, body.Inputs)
+	}
+	if shared.Timeout != time.Millisecond {
+		t.Error("the other calls' limit changed too")
 	}
 }

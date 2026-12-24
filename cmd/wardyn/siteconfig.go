@@ -116,7 +116,7 @@ func siteConfigSetCmd(client clientFn) *cobra.Command {
 			"Some parts of the file are never applied, and the stored value stays: integrations, runners.enabled, " +
 			"onboarding_completed_at, the egress baseline and recording level, which are governance writes " +
 			"(PUT /api/v1/governance/egress-baseline and /api/v1/governance/recording), and the assistant settings " +
-			"(PUT /api/v1/assistant/settings). set warns about any integrations or runners.enabled the file " +
+			"(PUT /api/v1/assistant/settings; a provider this file changes or removes loses its assistant mark). set warns about any integrations or runners.enabled the file " +
 			"carries, and about onboarding_completed_at, the egress baseline, the recording level or the assistant settings only when the file's value differs " +
 			"from the stored one.",
 		Args: cobra.MaximumNArgs(1),
@@ -215,7 +215,7 @@ func siteConfigSetCmd(client clientFn) *cobra.Command {
 			}
 			// The assistant settings likewise.
 			if res.AssistantIgnored {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the assistant settings in this file were not applied — set them with PUT /api/v1/assistant/settings; the stored ones are left as they are\n")
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the assistant settings in this file were not applied — set them with PUT /api/v1/assistant/settings; a provider this file changed or removed has lost its mark, and the other stored ones are left as they are\n")
 			}
 			if res.BrandingLogoPending {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: branding.logo_path was not attached — the console has no branding yet; save the Branding card (Admin view, Settings), then apply this file again\n")
