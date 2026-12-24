@@ -453,6 +453,31 @@ func TestDriveSeedTask_NotAMountRefuses(t *testing.T) {
 	}
 }
 
+// TestDriveSeedTask_KeepsAnotherRunsFiles: files another run writes while the clone is being copied, or while it is being
+// put in place, are kept as they are, and the fill ends with exit 8.
+func TestDriveSeedTask_KeepsAnotherRunsFiles(t *testing.T) {
+	for _, tool := range []string{"cp", "mv"} {
+		src, target, mounts := fillTree(t)
+		real, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		theirs, shim := filepath.Join(target, "README.md"), t.TempDir()
+		script := "#!/bin/sh\n[ -e '" + theirs + "' ] || echo theirs > '" + theirs + "'\nexec " + real + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(shim, tool), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := os.Getenv("PATH")
+		t.Setenv("PATH", shim+string(os.PathListSeparator)+path)
+		code, out := runFillScript(t, src, target, "", mounts)
+		t.Setenv("PATH", path)
+		got, err := os.ReadFile(theirs)
+		if code != 8 || err != nil || string(got) != "theirs\n" || !strings.Contains(out, "another run wrote to") || exists(filepath.Join(target, ".wardyn-fill")) {
+			t.Errorf("a write during %s: exit %d, %s, README.md %q (%v); want 8, the other run's file kept, the lock removed", tool, code, out, got, err)
+		}
+	}
+}
+
 // TestDriveSeedTask_LockRefusesSecondFill: while another fill holds the lock the script exits 5, copies nothing
 // and leaves the other fill's lock alone.
 func TestDriveSeedTask_LockRefusesSecondFill(t *testing.T) {

@@ -519,7 +519,9 @@ func driveFillNoCapacity(place runPlacement, name string) *runRefusal {
 
 // driveFillTask is the exec run's script: copy the clone into the drive's target, or its sub-folder into, and
 // refuse a destination that already holds files, cannot be read, or sits behind a link. Exit codes: 2 no clone,
-// 3 not empty, 4 not the drive's mount, 5 another fill running, 6 destination unreadable, 7 a link on the path.
+// 3 not empty, 4 not the drive's mount, 5 another fill running, 6 destination unreadable, 7 a link on the path,
+// 8 another run wrote to the destination meanwhile. Another run may take the drive once the fill has started, so the
+// clone is copied into the marker folder first and then renamed into place without replacing anything.
 func driveFillTask(target, into string) string {
 	return driveFillScript(driveFillSource, target, into, driveFillMounts)
 }
@@ -548,12 +550,18 @@ func driveFillScript(src, target, into, mounts string) string {
 		`done`,
 		`mkdir -p -- "$dest"`,
 		`mkdir -- "$dest/.wardyn-fill" 2>/dev/null || { echo "wardyn: another fill of $dest is running" >&2; exit 5; }`,
-		`trap 'rmdir -- "$dest/.wardyn-fill"' EXIT`,
+		`stage=$dest/.wardyn-fill`,
+		`trap 'rm -rf -- "$stage"' EXIT`,
 		`lf=.wardyn-fill`,
 		`[ "$dest" = "$target" ] && lf=lost+found`,
-		`found=$(find "$dest" -mindepth 1 -maxdepth 1 ! -name .wardyn-fill ! -name "$lf" -print) || { echo "wardyn: could not read $dest; nothing was copied" >&2; exit 6; }`,
+		`held() { find "$dest" -mindepth 1 -maxdepth 1 ! -name .wardyn-fill ! -name "$lf" -print; }`,
+		`found=$(held) || { echo "wardyn: could not read $dest; nothing was copied" >&2; exit 6; }`,
 		`[ -z "$found" ] || { echo "wardyn: $dest already holds files; fill an empty folder (into)" >&2; exit 3; }`,
-		`cp -a -- "$src/." "$dest/"`,
+		`cp -a -- "$src/." "$stage/"`,
+		`found=$(held) && [ -z "$found" ] || { echo "wardyn: another run wrote to $dest while it was being filled; nothing was copied" >&2; exit 8; }`,
+		`find "$stage" -mindepth 1 -maxdepth 1 -exec mv -n -- {} "$dest/" \;`,
+		`left=$(find "$stage" -mindepth 1 -maxdepth 1 -print)`,
+		`[ -z "$left" ] || { echo "wardyn: another run wrote to $dest while it was being filled; its files were kept, and these were not copied: $(ls -A -- "$stage")" >&2; exit 8; }`,
 		`echo "wardyn: filled $dest at $(git -C "$dest" rev-parse HEAD)"`,
 		"",
 	}, "\n")

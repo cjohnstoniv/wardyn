@@ -5759,6 +5759,8 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 - A pairing that requires approval makes the fill wait for that approval.
 - The drive gets a shallow (depth 1) checkout of the run's branch `wardyn/<run-id>/work`. The run's log line names the commit.
 - A folder that holds files is refused, unless `into` names an empty or absent sub-folder. `lost+found` at the drive's top is ignored.
+- The drive is checked for other runs when the fill is asked for, not held after that. If another run writes to the folder while it is being filled, the fill never replaces those files. It ends with exit code 8, and its output says nothing was copied or lists what was left out. Fill again into an empty folder.
+- Only the named repository is cloned. The workspace's folders and its other repositories stay out of the run.
 - Refused before any run: no own token or pairing, a run that holds the drive, a run of the person starting, a drive kind or repository this does not cover, and `drive_seed_no_capacity`. A fill never waits in a pool queue, so a capped pool, or one whose runners are all busy, refuses it.
 - Every request from the drive decision on is audited as `drive.seed`. `accepted` means the run was created and is starting. The run's own end says whether the drive was filled.
 
