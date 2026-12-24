@@ -50,10 +50,10 @@ export function answeredSentence(e: unknown, couldnt: string): string | undefine
   return (e.said ?? e.message) || (e.status >= 500 ? `${couldnt} ${STATES.TRY_AGAIN}` : couldnt);
 }
 
-export function StaleNote({ onRetry }: { onRetry: () => void }) {
+export function StaleNote({ onRetry, children = STALE_NOTE }: { onRetry: () => void; children?: string }) {
   return (
     <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-warning-subtle px-4 py-2 text-xs text-muted-foreground">
-      <span>{STALE_NOTE}</span>
+      <span>{children}</span>
       <Button variant="outline" size="sm" onClick={onRetry}>
         <RotateCw className="size-3.5" /> {STATES.RETRY}
       </Button>

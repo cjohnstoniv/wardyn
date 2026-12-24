@@ -82,6 +82,7 @@ export const RUN_COCKPIT = {
   // for the same failure (run-detail.tsx's RecordingTab) — hoisted here so the
   // two cannot drift, exactly like the two above it.
   recordingError: "Couldn't load this run's recording.",
+  recordingStale: "Couldn't refresh. Showing this recording as last loaded; it may be missing its end.",
 
   // --- Evidence widgets ---
   // Same eligibility framing as the full Credential grants card, tightened for

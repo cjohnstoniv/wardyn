@@ -273,6 +273,68 @@ describe("useRunDetail own recording", () => {
     expect(cast.calls).toBe(calls);
   });
 
+  it("one first read while the run lived is read again when it ends, and a session chosen instead is left alone", async () => {
+    const PART = { run_id: "run-1", events: [], cast: "part one" };
+    const WHOLE = { ...PART, cast: "part one, part two" };
+    for (const chosen of [false, true]) {
+      getRun.fn = runIn("RUNNING", "first");
+      cast.fn = () => Promise.resolve(PART);
+      const { result, unmount } = hook();
+      await waitFor(() => expect(result.current.status).toBe("ready"));
+      act(() => result.current.setTab("recording"));
+      await waitFor(() => expect(result.current.recording).toEqual(PART));
+      if (chosen) {
+        act(() => {
+          result.current.setRecKey("run-1~s1");
+          result.current.setRecState("idle");
+        });
+        await waitFor(() => expect(result.current.recState).toBe("ready"));
+      }
+      const calls = cast.calls;
+      cast.fn = () => Promise.resolve(WHOLE);
+      getRun.fn = runIn("COMPLETED", "first");
+      await act(async () => {
+        await result.current.load(false);
+      });
+      await settle();
+      expect(result.current.recording).toEqual(chosen ? PART : WHOLE);
+      expect(cast.calls).toBe(calls + (chosen ? 0 : 1));
+      unmount();
+    }
+  });
+
+  it("a failed read again is a load error, not no recording, and a later good one clears it", async () => {
+    getRun.fn = runIn("COMPLETED", "first");
+    const { result } = await openedEmpty();
+    const reopen = async () => {
+      act(() => result.current.setTab("audit"));
+      act(() => result.current.setTab("recording"));
+      await settle();
+    };
+    cast.fn = () => Promise.reject(new Error("store down"));
+    await reopen();
+    expect(result.current.recState).toBe("error");
+    cast.fn = () => Promise.resolve(CAST);
+    await reopen();
+    expect([result.current.recState, result.current.recording]).toEqual(["ready", CAST]);
+  });
+
+  it("a failed read again of a recording on screen keeps it and says so", async () => {
+    const PART = { run_id: "run-1", events: [], cast: "part one" };
+    cast.fn = () => Promise.resolve(PART);
+    const { result } = hook();
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    act(() => result.current.setTab("recording"));
+    await waitFor(() => expect(result.current.recording).toEqual(PART));
+    cast.fn = () => Promise.reject(new Error("store down"));
+    getRun.fn = runIn("COMPLETED", "first");
+    await act(async () => {
+      await result.current.load(false);
+    });
+    await waitFor(() => expect(result.current.recStale).toBe(true));
+    expect([result.current.recState, result.current.recording]).toEqual(["ready", PART]);
+  });
+
   it("one uploaded just after the end is found by the poll, and a run that ended long ago is not polled", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

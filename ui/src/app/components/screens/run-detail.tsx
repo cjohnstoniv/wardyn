@@ -128,7 +128,7 @@ function RunDetailPage({ id }: { id: string }) {
 
   const {
     run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, trailGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
-    recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
+    recording, recState, recStale, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   } = useRunDetail(id);
   const workload = useRunWorkload(run?.id);
@@ -508,6 +508,7 @@ function RunDetailPage({ id }: { id: string }) {
               state={recState}
               refusal={recRefusal}
               recording={recording}
+              stale={recStale}
               recordingDisabled={recordingDisabled}
               runId={id}
               sessions={attachSessions(recordingAudit)}

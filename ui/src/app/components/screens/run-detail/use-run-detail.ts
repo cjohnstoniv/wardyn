@@ -37,6 +37,8 @@ const KILL_SETTLE_MS = 120_000;
 const FOLDER_SETTLE_MS = 120_000;
 // How long after a run ended its page keeps asking for a recording that is not there yet: the upload can land after the end.
 const RECORDING_SETTLE_MS = 120_000;
+// A recording already shown is read again less often in that time: its preview may be megabytes.
+const RECORDING_REREAD_MS = 30_000;
 
 export type RecordingIndex = "complete" | "failed" | "capped";
 const NO_RECORDING_ROWS: { sessions: AuditEvent[]; desktop: AuditEvent[]; gaps: AuditEvent[] } = { sessions: [], desktop: [], gaps: [] };
@@ -308,6 +310,10 @@ export function useRunDetail(id: string) {
   const [recording, setRecording] = React.useState<Recording | null>(null);
   const [recState, setRecState] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
   // Set when the replay was refused by the run's data_out rule (403 data_out_blocked, 503 data_out_unreadable); cleared when a new read starts.
+  // The run's own recording was read once its last part could be there: it is not read again.
+  const [castSettled, setCastSettled] = React.useState(false);
+  // The latest read again of the run's own recording failed.
+  const [castFailed, setCastFailed] = React.useState(false);
   const [recRefusal, setRecRefusal] = React.useState<{ reason: string; message: string }>();
   // Which cast to replay: the run's own (stored under the bare run id) or one
   // interactive attach session (the composite `<run-id>~<session-uuid>` key).
@@ -367,50 +373,66 @@ export function useRunDetail(id: string) {
   // started. A generation counter only advances when a NEW fetch actually
   // starts, so it survives the effect's own idle->loading->ready churn.
   const recRequest = React.useRef(0);
+  const justEnded = () => terminal && Math.abs(Date.now() - Date.parse(run?.ended_at ?? "")) < RECORDING_SETTLE_MS;
+  const settled = terminal && !justEnded();
+  const dataOutRefused = (err: unknown): boolean => {
+    if (!(err instanceof HttpError) || (err.reason !== "data_out_blocked" && err.reason !== "data_out_unreadable")) return false;
+    setRecRefusal({ reason: err.reason, message: err.message });
+    return true;
+  };
   React.useEffect(() => {
     if (!wantsRecording || !id || recState !== "idle") return;
     const thisRequest = ++recRequest.current;
     setRecState("loading");
+    setCastFailed(false);
     setRecRefusal(undefined);
     recordingsApi
       .getRecording(id, recKey || id)
       .then((rec) => {
         if (recRequest.current !== thisRequest) return;
         setRecording(rec ?? null);
+        setCastSettled(settled);
         setRecState("ready");
       })
       .catch((err: unknown) => {
         if (recRequest.current !== thisRequest) return;
-        if (err instanceof HttpError && (err.reason === "data_out_blocked" || err.reason === "data_out_unreadable")) {
-          setRecRefusal({ reason: err.reason, message: err.message });
-        }
+        dataOutRefused(err);
         setRecState("error");
       });
+    // `settled` is taken as the read starts; a change of it alone reads nothing here.
   }, [wantsRecording, id, recKey, recState]);
   // F1-F2's other half: setState after unmount. The counter must also
   // advance on teardown, not only when a new fetch starts — -1 never
   // matches a real (>=1) generation, so any in-flight fetch's callback is
   // permanently a no-op once this component is gone.
   React.useEffect(() => () => { recRequest.current = -1; }, []);
-  // The run's own cast is uploaded as its agent ends, so a read made before that found none. It is asked for again,
-  // with the empty state still up, when the run ends, when a tab opens, and on a poll for RECORDING_SETTLE_MS after the end.
-  const ownCastMissing = wantsRecording && recState === "ready" && recording === null && recKey === id;
+  // The run's own cast is uploaded in parts, the last as its agent ends, so a read made before that found none or only
+  // its start. It is asked for again, with what was found still up, when the run ends, when a tab opens, and on a poll
+  // for RECORDING_SETTLE_MS after the end. A preview cut at its cap already is what a later read would show.
+  const ownCastOpen = wantsRecording && recState === "ready" && recKey === id && (recording === null || (!castSettled && !recording.truncated));
   const recheckOwnCast = () => {
-    if (!ownCastMissing) return undefined;
+    if (!ownCastOpen) return undefined;
     const thisRequest = ++recRequest.current;
     return recordingsApi.getRecording(id, id).then(
       (rec) => {
-        if (rec && recRequest.current === thisRequest) setRecording(rec);
+        if (recRequest.current !== thisRequest) return;
+        setCastFailed(false);
+        setCastSettled(settled);
+        // The same bytes keep the same object, so a replay under way does not start over.
+        if (rec) setRecording((held) => (held && held.cast === rec.cast ? held : rec));
       },
-      () => undefined, // the empty state stays: the next check asks again
+      (err: unknown) => {
+        if (recRequest.current !== thisRequest) return;
+        if (dataOutRefused(err)) setRecState("error");
+        else setCastFailed(true); // the next check asks again
+      },
     );
   };
   const recheckRef = React.useRef(recheckOwnCast);
   recheckRef.current = recheckOwnCast;
   React.useEffect(() => void recheckRef.current(), [terminal, tab]);
-  const justEnded = () => terminal && Math.abs(Date.now() - Date.parse(run?.ended_at ?? "")) < RECORDING_SETTLE_MS;
   // No timer at all but for that wait; the tick asks the clock again, as nothing renders when the wait runs out.
-  usePoll(() => (justEnded() ? recheckOwnCast() : undefined), ownCastMissing && justEnded() ? DETAIL_POLL_MS : Infinity, false);
+  usePoll(() => (justEnded() ? recheckOwnCast() : undefined), ownCastOpen && justEnded() ? (recording ? RECORDING_REREAD_MS : DETAIL_POLL_MS) : Infinity, false);
 
   // ----- top-level states -----
   const pending = approvals.filter((a) => a.state === "PENDING");
@@ -477,7 +499,8 @@ export function useRunDetail(id: string) {
 
   return {
     run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, trailGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
-    recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
+    // A failed read again is not "no recording": with none shown it is the load error, with one shown that is an old answer.
+    recording, recState: castFailed && recState === "ready" && recording === null ? ("error" as const) : recState, recStale: castFailed && recording !== null, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   };
 }
