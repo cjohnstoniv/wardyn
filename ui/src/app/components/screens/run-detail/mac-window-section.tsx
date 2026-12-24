@@ -106,7 +106,10 @@ export function MacWindowButton({ run }: { run: RunDetail }) {
   );
 }
 
-/** A state with no button: the refusal's sentence, then the last close, if any. */
+// The closes whose sentence says to open the window again.
+const INVITES_REOPEN = new Set<RunMacWindowClose["reason"]>(["failed", "host_locked"]);
+
+/** A state with no button: the refusal's sentence, then the last close, unless it says to open the window again. */
 export function MacWindowRefusal({ run }: { run: RunDetail }) {
   const w = run.mac_window;
   if (!macWindowShown(w) || macWindowHasButton(w) || w.state === "window_open") return null;
@@ -114,7 +117,7 @@ export function MacWindowRefusal({ run }: { run: RunDetail }) {
   return (
     <div data-testid="mac-window-refusal">
       {w.message && <p className={line}>{w.message}</p>}
-      {w.last_close && <p className={line}>{lastCloseText(w.last_close, runner)}</p>}
+      {w.last_close && !INVITES_REOPEN.has(w.last_close.reason) && <p className={line}>{lastCloseText(w.last_close, runner)}</p>}
     </div>
   );
 }
