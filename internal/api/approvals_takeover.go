@@ -427,8 +427,8 @@ func (s *Server) handleHandBackApproval(w http.ResponseWriter, r *http.Request) 
 		held = got.HandedBackAt.Sub(*got.DecidedAt).Milliseconds()
 	}
 	// A take over still writing its rows writes them first. Nobody takes over after this hand back, so the turn is
-	// only waited for.
-	s.takeoverTurn(r.Context(), got.ID)()
+	// only waited for, and giving it back, which may be slow, holds up neither the resume nor the answer.
+	s.goBackground(s.takeoverTurn(r.Context(), got.ID))
 	if s.takeoverRecorded(run) {
 		s.recordingGap(r.Context(), got, false, map[string]any{"gap_ms": held})
 	}

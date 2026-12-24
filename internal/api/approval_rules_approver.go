@@ -50,6 +50,10 @@ const approvalRulesActor = "wardyn/approval-rules"
 // raise. The answer never carries the decision, so the wait only spares the proxy's first poll a miss.
 const raiseRulesWait = time.Second
 
+// raiseAnswerBy is how long after a raise arrived its answer may still wait for its rules, whatever the raise itself
+// took: a second short of the proxy's 5, for the answer's way back. A var only so a test need not wait it out.
+var raiseAnswerBy = 4 * time.Second
+
 // approvalRulesBound bounds reading and matching the rules with the dry runs, and then again the live rule's turn. A
 // rule it cuts off leaves the row to a person. A var only so a test need not wait it out.
 var approvalRulesBound = 3 * time.Second
@@ -90,6 +94,8 @@ type policyDecider struct {
 	m      types.ApprovalPolicyMatch
 	dryRun bool
 	report bool
+	// writing is set once the decision's write began, on a bound of its own (decisionContext).
+	writing bool
 }
 
 type policyDeciderKey struct{}
@@ -116,9 +122,13 @@ func policyMatchFrom(ctx context.Context) *types.ApprovalPolicyMatch {
 func policyActor(d *policyDecider) string { return "policy:" + d.m.RuleID.String() }
 
 // startApprovalRules is the raise hook: it runs the rules on work of their own that a shutdown waits for, and returns
-// when they are done or after raiseRulesWait, whichever is first. The raise's answer is the row as created either
-// way; the proxy and toolgate see the decision when they poll its id.
-func (s *Server) startApprovalRules(created types.ApprovalRequest) {
+// when they are done, after raiseRulesWait, or raiseAnswerBy after the raise arrived (ctx), whichever is first. The
+// raise's answer is the row as created either way; the proxy and toolgate see the decision when they poll its id.
+func (s *Server) startApprovalRules(ctx context.Context, created types.ApprovalRequest) {
+	wait := raiseRulesWait
+	if arrived, ok := ctx.Value(raiseArrivalKey{}).(time.Time); ok {
+		wait = min(wait, raiseAnswerBy-time.Since(arrived)) // below zero is no wait
+	}
 	done := make(chan struct{})
 	s.goBackground(func() {
 		defer close(done)
@@ -131,15 +141,24 @@ func (s *Server) startApprovalRules(created types.ApprovalRequest) {
 	})
 	select {
 	case <-done:
-	case <-time.After(raiseRulesWait):
+	case <-time.After(wait):
 	}
 }
 
+// raiseArrivalKey carries when an internal request, a raise among them, arrived: before its token was checked.
+type raiseArrivalKey struct{}
+
+func stampRaiseArrival(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), raiseArrivalKey{}, time.Now())))
+	})
+}
+
 // runApprovalRules runs the rules on a fresh row. Only a row this raise created reaches it (never a dedup or a
-// rejoin), and only with the switch on: off reads no rule at all. The dry runs go first and share approvalRulesBound
-// with the matching; the live rule then gets an approvalRulesBound of its own, so nothing a staged rule does spends
-// it. A rule cut off leaves the row pending for a person. A decision already past its gates gets policyDecisionBound
-// instead.
+// rejoin), and only with the switch on: off reads no rule at all. The live rule is matched first, and the dry runs
+// share approvalRulesBound with that; the live rule's turn then gets an approvalRulesBound of its own, so nothing a
+// staged rule does spends it. A rule cut off leaves the row pending for a person. A decision already past its gates
+// gets policyDecisionBound instead.
 func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 	sw := approvalRulesSwitch()
 	// One MCP call returns here too, before any rule is read: its tool rule asks for a person.
@@ -165,7 +184,7 @@ func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 		}
 	}()
 	skip := func(ctx context.Context, d *policyDecider, reason string) {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && (d == nil || !d.writing) { // a write that began has its own bound, and its own answer
 			reason = reasonApprovalRuleTimedOut
 		}
 		skips = append(skips, func(rowCtx context.Context) { s.recordPolicySkip(rowCtx, created, d, reason) })
@@ -183,43 +202,52 @@ func (s *Server) runApprovalRules(created types.ApprovalRequest) {
 		skip(ctx, nil, "rules_unreadable")
 		return
 	}
-	// Every matching dry_run rule reports, and the first matching enforce rule by name decides, so staging a rule
-	// never changes what a live one decides. The dry runs go first: after the decision they would meet a decided row.
-	var deciders []*policyDecider
-	var enforce *policyDecider
+	turn := func(ctx context.Context, d *policyDecider) {
+		if ctx.Err() != nil {
+			skip(ctx, d, reasonApprovalRuleTimedOut)
+		} else if code, reason := s.policyDecide(ctx, created.ID, d); code != http.StatusOK {
+			skip(ctx, d, reason)
+		}
+	}
+	// The first matching enforce rule by name decides, so staging a rule never changes what a live one decides. An
+	// enforce rule that cannot be matched leaves the row to a person: a later one must not decide in its place.
+	staged := func(rule types.ApprovalRule) bool {
+		return sw == approvalRulesDryRun || rule.Mode != types.ApprovalRuleEnforce
+	}
+	var live *policyDecider
 	for _, rule := range rules {
+		if live != nil || staged(rule) {
+			continue
+		}
 		m, ok, err := s.matchApprovalRule(ctx, rule, created, run)
 		if err != nil {
 			skip(ctx, nil, "run_policy_unreadable")
 			return
 		}
-		if !ok {
-			continue
-		}
-		d := &policyDecider{rule: rule, m: m, dryRun: sw == approvalRulesDryRun || rule.Mode != types.ApprovalRuleEnforce}
-		if d.dryRun {
-			deciders = append(deciders, d)
-		} else if enforce == nil {
-			enforce = d
+		if ok {
+			live = &policyDecider{rule: rule, m: m}
 		}
 	}
-	if enforce != nil {
-		deciders = append(deciders, enforce)
-	}
-	for _, d := range deciders {
-		dctx := dryCtx
-		if !d.dryRun {
-			liveCtx, cancelLive := context.WithTimeout(context.Background(), approvalRulesBound)
-			defer cancelLive()
-			dctx = liveCtx
-		}
-		if dctx.Err() != nil {
-			skip(dctx, d, reasonApprovalRuleTimedOut)
+	// Every matching dry_run rule reports, before the decision: after it they would meet a decided row. One that
+	// cannot be matched stops no other rule, and all of them read the same policy, so one row says it.
+	unread := false
+	for _, rule := range rules {
+		if !staged(rule) {
 			continue
 		}
-		if code, reason := s.policyDecide(dctx, created.ID, d); code != http.StatusOK {
-			skip(dctx, d, reason)
+		m, ok, err := s.matchApprovalRule(dryCtx, rule, created, run)
+		if err != nil && !unread {
+			unread = true
+			skip(dryCtx, nil, "run_policy_unreadable")
 		}
+		if ok {
+			turn(dryCtx, &policyDecider{rule: rule, m: m, dryRun: true})
+		}
+	}
+	if live != nil {
+		liveCtx, cancelLive := context.WithTimeout(context.Background(), approvalRulesBound)
+		defer cancelLive()
+		turn(liveCtx, live)
 	}
 }
 
@@ -348,9 +376,11 @@ func (s *Server) policyDryRunStop(w http.ResponseWriter, r *http.Request, ap typ
 // decisionContext is the context decide() works on from its decision's write on: the request's, except that a rule's,
 // once past the one-way line, is no longer cut by its turn's bound but by policyDecisionBound.
 func decisionContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if _, ok := policyDeciderFrom(ctx); !ok {
+	d, ok := policyDeciderFrom(ctx)
+	if !ok {
 		return ctx, func() {}
 	}
+	d.writing = true
 	return context.WithTimeout(context.WithoutCancel(ctx), policyDecisionBound)
 }
 

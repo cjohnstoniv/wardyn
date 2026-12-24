@@ -132,6 +132,7 @@ type ruleApprovals struct {
 	// holdDecide and holdRow, when set, hold a decision before its commit, or its approval.decide row after it,
 	// until closed. Either write then fails if its context ended meanwhile.
 	holdDecide, holdRow chan struct{}
+	createTakes         time.Duration // how long a raise's own write takes
 }
 
 func (a *ruleApprovals) List(ctx context.Context, state types.ApprovalState) ([]types.ApprovalRequest, error) {
@@ -142,19 +143,20 @@ func (a *ruleApprovals) List(ctx context.Context, state types.ApprovalState) ([]
 }
 
 func (a *ruleApprovals) Request(ctx context.Context, req types.ApprovalRequest) (types.ApprovalRequest, error) {
+	time.Sleep(a.createTakes)
 	got, err := approval.RequestApproval(ctx, fsmStore{a}, req)
 	a.created = append(a.created, got)
 	return got, err
 }
 
 func (a *ruleApprovals) Decide(ctx context.Context, id uuid.UUID, t types.ActorType, d types.ApprovalDecision) (types.ApprovalRequest, error) {
+	if a.holdDecide != nil {
+		<-a.holdDecide
+	}
 	if a.decideErr != nil {
 		return types.ApprovalRequest{}, a.decideErr
 	}
 	a.decides++
-	if a.holdDecide != nil {
-		<-a.holdDecide
-	}
 	if err := ctx.Err(); err != nil {
 		return types.ApprovalRequest{}, err
 	}
@@ -842,6 +844,94 @@ func TestApprovalRuleSlowDecisionAnswersTheRaise(t *testing.T) {
 			}
 			if ended.Load() {
 				t.Fatal("the work after the decision ran on an ended context")
+			}
+		})
+	}
+}
+
+// TestApprovalRuleSlowRaiseWaitsLess: the time a raise's own write took counts against its wait for its rules, so a
+// slow one answers without waiting for them.
+func TestApprovalRuleSlowRaiseWaitsLess(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesOn)
+	was := raiseAnswerBy
+	raiseAnswerBy = 200 * time.Millisecond
+	t.Cleanup(func() { raiseAnswerBy = was })
+	hold := make(chan struct{})
+	f := newRuleFix(t, func(f *ruleFix) { f.aps.holdDecide, f.aps.createTakes = hold, raiseAnswerBy })
+	start := time.Now()
+	w := do(t, f.srv, http.MethodPost, "/api/v1/internal/approvals", f.tok, `{"kind":"tool_call","requested_scope":`+ruleToolScope+`}`)
+	took := time.Since(start)
+	close(hold)
+	f.srv.bg.Wait()
+	if w.Code != http.StatusCreated || took >= raiseRulesWait {
+		t.Fatalf("raise = %d after %s, want 201 with no wait for its rules", w.Code, took)
+	}
+	if s := f.state(f.aps.created[0].ID); s != types.ApprovalApproved {
+		t.Fatalf("state = %s, want APPROVED by the rule that went on", s)
+	}
+}
+
+// TestApprovalRuleLateRefusalKeepsItsReason: a decision's write that outlives the rule's turn and is then refused is
+// skipped with the refusal's reason, not as a rule that ran out of time.
+func TestApprovalRuleLateRefusalKeepsItsReason(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesOn)
+	setRulesBound(t, 500*time.Millisecond)
+	hold := make(chan struct{})
+	f := newRuleFix(t, func(f *ruleFix) { f.aps.holdDecide, f.aps.decideErr = hold, approval.ErrAlreadyDecided })
+	time.AfterFunc(800*time.Millisecond, func() { close(hold) })
+	_, created := f.raise(types.ApprovalToolCall, ruleToolScope)
+	if skips := f.pending(created.ID); len(skips) != 1 || skipReason(t, skips[0]) != reasonApprovalAlreadyDecided {
+		t.Fatalf("skip rows = %v, want one %s", skips, reasonApprovalAlreadyDecided)
+	}
+}
+
+// policyReads stalls or fails the matching's read of the run's recorded policy, which only a rule with
+// capabilities_within makes.
+type policyReads struct {
+	*ruleStore
+	stall bool
+}
+
+func (s policyReads) QueryAuditEvents(ctx context.Context, _ uuid.UUID, _ int) ([]types.AuditEvent, error) {
+	if _, inDecide := policyDeciderFrom(ctx); inDecide {
+		return nil, nil
+	}
+	if s.stall {
+		<-ctx.Done()
+	}
+	return nil, errors.New("injected store error")
+}
+
+// TestApprovalRuleUnreadablePolicy: a staged rule that cannot be matched, because the run's policy does not answer,
+// stops no other rule. A live rule that cannot be matched still leaves the row to a person, a later live rule or not.
+func TestApprovalRuleUnreadablePolicy(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesOn)
+	for _, tc := range []struct {
+		name   string
+		mode   types.ApprovalRuleMode
+		stall  bool
+		state  types.ApprovalState
+		reason string
+	}{
+		{"staged, stalled", types.ApprovalRuleDryRun, true, types.ApprovalApproved, reasonApprovalRuleTimedOut},
+		{"staged, failed", types.ApprovalRuleDryRun, false, types.ApprovalApproved, "run_policy_unreadable"},
+		{"live, failed", types.ApprovalRuleEnforce, false, types.ApprovalPending, "run_policy_unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setRulesBound(t, 900*time.Millisecond)
+			f := newRuleFix(t, func(f *ruleFix) {
+				first := testApprovalRule()
+				first.Name, first.Mode = "a-first", tc.mode
+				first.Match.CapabilitiesWithin = []string{"contents:read"}
+				f.st.rules = append([]types.ApprovalRule{first}, f.st.rules...)
+			})
+			f.srv.cfg.Store = policyReads{ruleStore: f.st, stall: tc.stall}
+			_, created := f.raise(types.ApprovalToolCall, ruleToolScope)
+			if s := f.state(created.ID); s != tc.state {
+				t.Fatalf("state = %s, want %s", s, tc.state)
+			}
+			if skips := f.rows("approval.policy.skip"); len(skips) != 1 || skipReason(t, skips[0]) != tc.reason {
+				t.Fatalf("skip rows = %v, want one %s", skips, tc.reason)
 			}
 		})
 	}

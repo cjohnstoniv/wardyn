@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1117,5 +1118,41 @@ func TestTakeover_AHandBackWaitsOnceForItsTurn(t *testing.T) {
 	}
 	if rows := takeoverRows(t, f.audit); len(rows) != 2 || !strings.HasPrefix(rows[1][0], "takeover.close/") {
 		t.Fatalf("rows = %v, want recording.resume then takeover.close", rows)
+	}
+}
+
+// slowReleaseLocker gives a take over's turn at once and takes its time to take it back: until free is closed, or two
+// seconds, which late notes.
+type slowReleaseLocker struct {
+	db.Locker
+	free chan struct{}
+	late atomic.Bool
+}
+
+func (l *slowReleaseLocker) Lock(ctx context.Context, k db.LockKey, wait time.Duration) (context.Context, func(), error) {
+	if k.Class != db.TakeoverLockClass {
+		return l.Locker.Lock(ctx, k, wait)
+	}
+	return ctx, func() {
+		select {
+		case <-l.free:
+		case <-time.After(2 * time.Second):
+			l.late.Store(true)
+		}
+	}, nil
+}
+
+// TestTakeover_AHandBackDoesNotWaitToGiveItsTurnBack: the recording resumes and the hand back answers while its turn
+// is still being given back.
+func TestTakeover_AHandBackDoesNotWaitToGiveItsTurnBack(t *testing.T) {
+	f := newTakeoverFixture(t, true)
+	l := &slowReleaseLocker{Locker: db.NewLocalLocker(), free: make(chan struct{})}
+	f.srv.locks.override = l
+	id := f.seed(types.ApprovalHumanTakeover, types.ApprovalApproved, takeoverOwnerSub)
+	w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/hand-back", f.owner, "")
+	close(l.free)
+	f.srv.bg.Wait()
+	if w.Code != http.StatusOK || l.late.Load() {
+		t.Fatalf("hand back: %d, waited for its turn's end %v; want 200 and no wait", w.Code, l.late.Load())
 	}
 }
