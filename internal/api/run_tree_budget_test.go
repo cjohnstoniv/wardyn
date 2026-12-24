@@ -436,6 +436,31 @@ func TestHoldTreeLeavesASoloRunAtItsOwnBudget(t *testing.T) {
 	}
 }
 
+// A first run that runs alone at its own budget is held once a revive has replaced its proxy, whose count can miss an
+// answer stored during the swap. A proxy that does not confirm leaves the run running.
+func TestHoldTreeHoldsASoloRunWhoseProxyWasReplaced(t *testing.T) {
+	for name, answer := range map[string]func(string, *runner.ProxyNarrowing) (runner.ProxyNarrowState, error){
+		"confirmed": echoHold,
+		"unconfirmed": func(string, *runner.ProxyNarrowing) (runner.ProxyNarrowState, error) {
+			return runner.ProxyNarrowState{}, runner.ErrNarrowNotOffered
+		},
+	} {
+		r := newTreeHoldRig(t, 1000)
+		r.rn.answer = answer
+		if _, err := r.pg.AdvanceRunPolicyGeneration(context.Background(), r.root.ID, store.PolicySlot{Generation: 1}, "d", nil, "jti", nil); err != nil {
+			t.Fatal(err)
+		}
+		r.spend(t, r.root, 999)
+		r.srv.holdTree(context.Background(), r.root.ID)
+		if n := r.pushes(r.root.SandboxRef); n != 0 {
+			t.Fatalf("%s: a run under its budget was pushed %d times, want none", name, n)
+		}
+		r.spend(t, r.root, 1)
+		r.srv.holdTree(context.Background(), r.root.ID)
+		r.wantHeld(t, name, r.root)
+	}
+}
+
 // A tree's runs are on a runner that spools their usage, and the first run has a token budget. The fixture is the
 // replay tests' (a claimed runner, a spool for the run it holds): its run is swapped for a child of the first run.
 func newSpoolTreeRig(t *testing.T, rootBudget int64) (*treeHoldRig, *replayFixture, types.AgentRun) {

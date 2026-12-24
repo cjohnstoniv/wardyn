@@ -303,18 +303,58 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 		return
 	}
 	// A first run with no live child is held by its own proxy's count once its own usage has reached the budget, so
-	// the hold is skipped, and no kill follows a hold it could not confirm, only when all three hold:
+	// the hold goes only to a proxy that replaced another (holdReplacedProxy), and no kill follows a hold it could not
+	// confirm, only when all three hold:
 	//   (a) no descendant of the first run is a target (non-terminal, and not kept with its proxy stopped),
 	//   (b) the first run is the only target, and
 	//   (c) its own usage, from its own stored rows, has reached the first run's own stored token budget.
 	// A usage read that fails is no proof of (c): the hold is pushed, and a run that cannot confirm it is killed.
+	n, ok := s.cfg.Runner.(runner.ProxyNarrower)
 	if len(targets) == 1 && targets[0].ID == root.ID && s.ownUsageReached(ctx, root.ID, rootMax) {
+		if ok {
+			s.holdReplacedProxy(ctx, n, targets[0])
+		}
 		return
 	}
-	n, ok := s.cfg.Runner.(runner.ProxyNarrower)
 	for _, t := range targets {
 		s.holdTreeTarget(ctx, n, ok, t, root.ID)
 	}
+}
+
+// holdReplacedProxy holds a run at its own token budget whose proxy a revive or a live edit has replaced: an answer
+// stored while the proxies were swapped is missing from the new proxy's count, so that proxy could take more calls. It
+// is behind by those answers alone, so a hold it does not confirm is logged and never kills the run; the next stored
+// usage row asks again.
+func (s *Server) holdReplacedProxy(ctx context.Context, n runner.ProxyNarrower, run types.AgentRun) {
+	if gen, err := s.currentPolicyGeneration(ctx, run.ID); run.SandboxRef == "" || (err == nil && gen <= 1) {
+		return // the proxy the run started with counted every answer
+	}
+	if err := pushTreeHold(ctx, n, run); err != nil {
+		slog.WarnContext(ctx, "wardynd: a replaced proxy's model token hold was not confirmed",
+			slog.String("run_id", run.ID.String()), slog.Any("err", err))
+		return
+	}
+	s.auditTreeHeld(ctx, run.ID, run.ID)
+}
+
+// pushTreeHold pushes the tree hold to one run's proxy; nil once the proxy confirmed it.
+func pushTreeHold(ctx context.Context, n runner.ProxyNarrower, t types.AgentRun) error {
+	pushed := proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
+	dctx, dcancel := context.WithTimeout(ctx, narrowBound(t, narrowDeliverTimeout, narrowRunnerDeliverTimeout))
+	defer dcancel()
+	st, err := n.NarrowProxy(dctx, t.SandboxRef, runner.ProxyNarrowing{BudgetHold: &pushed})
+	if err == nil && !holdConfirmed(st, pushed) {
+		err = errors.New("the proxy did not echo the hold")
+	}
+	return err
+}
+
+// auditTreeHeld records a confirmed hold, on a context the push's end cannot cut.
+func (s *Server) auditTreeHeld(ctx context.Context, runID, rootID uuid.UUID) {
+	ctx, cancel := holdDetached(ctx)
+	defer cancel()
+	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.budget.hold", runID.String(), "success",
+		mustJSON(map[string]any{"root_run_id": rootID.String(), "outcome": "success"})))
 }
 
 // holdTreeTarget pushes the tree hold to one run and records the confirm, or kills the run when the hold cannot be
@@ -333,22 +373,11 @@ func (s *Server) holdTreeTarget(ctx context.Context, n runner.ProxyNarrower, ok 
 		s.holdTreeFailed(ctx, t, rootID, "the hold push ran out of time")
 		return
 	}
-	pushed := proxy.BudgetHold{Cause: proxy.BudgetHoldTree}
-	dctx, dcancel := context.WithTimeout(ctx, narrowBound(t, narrowDeliverTimeout, narrowRunnerDeliverTimeout))
-	st, err := n.NarrowProxy(dctx, t.SandboxRef, runner.ProxyNarrowing{BudgetHold: &pushed})
-	dcancel()
-	switch {
-	case err != nil:
+	if err := pushTreeHold(ctx, n, t); err != nil {
 		s.holdTreeFailed(ctx, t, rootID, err.Error())
-	case !holdConfirmed(st, pushed):
-		s.holdTreeFailed(ctx, t, rootID, "the proxy did not echo the hold")
-	default:
-		// A confirm that lands as the push's time runs out still leaves its row, on a context the push's cannot cut.
-		actx, acancel := holdDetached(ctx)
-		s.recordAudit(actx, s.auditEvent(&t.ID, types.ActorSystem, "wardynd", "run.budget.hold", t.ID.String(), "success",
-			mustJSON(map[string]any{"root_run_id": rootID.String(), "outcome": "success"})))
-		acancel()
+		return
 	}
+	s.auditTreeHeld(ctx, t.ID, rootID)
 }
 
 // rootUsageTokens is the tokens a first run's own stored usage has spent against maxTokens, as a child's create
