@@ -632,6 +632,9 @@ else
         printf '%s\n' "$published" | grep -x "$n" >/dev/null \
             || { bad "$NIGHTLY: staged image '$n' is not in $REL's publish set — a local-only or vendor-CLI image must never be pushed to staging"; stage_fail=1; }
     done
+    scanned="$(yq -r '.jobs["published-image-scan"].strategy.matrix.name[]' "$NIGHTLY" | sort -u)"
+    [ "$scanned" = "$published" ] \
+        || { bad "$NIGHTLY: published-image-scan scans [$(echo $scanned)], not $REL's publish set [$(echo $published)] — a published image left out gets no signal for a CVE disclosed after the release"; stage_fail=1; }
     for pair in "images buildx-smoke" "agent-images agent-images"; do
         read -r rel_job ngt_job <<<"$pair"
         for n in $(yq -r ".jobs[\"$rel_job\"].strategy.matrix.include[].name" "$REL"); do
