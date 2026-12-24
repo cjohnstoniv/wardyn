@@ -248,6 +248,7 @@ Limits:
 - **The shipped policy is loud, and the export keeps only ~50 s.**
   - The host-wide `security_file_permission` kprobe dominates the export (~96% of lines, thousands/s on an idle box), so Tetragon's 10 MB × 5 rotation holds well under a minute of history.
   - An ingest stall longer than that loses ground truth outright.
+  - A restarted sidecar reads from the end of the export. The bytes it did not read are `export_skipped_bytes` on `kernel.sensor.ping`; after a read error it reads on from where it stopped.
   - Raise `--export-file-max-size-mb`/`--export-file-max-backups` (or narrow the kprobe) on a busy host.
 - **Correlation covers containers seen in the last 15 minutes.**
   - The sidecar binds kernel events to runs from a `docker events` stream plus a `docker ps -a` reconcile,

@@ -34,7 +34,7 @@ func hopServer(t *testing.T, caBlob []byte) (*httptest.Server, *atomic.Int64) {
 	var hits atomic.Int64
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
 	srv.StartTLS()
@@ -120,7 +120,7 @@ func TestControlPlaneClient_FailsClosedOnWrongCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink = newEventSinkWithSource(srv.URL+hostIngestPath, nil, 1, 1, time.Second, right)
-	if status, _ := sink.doPost([]byte(`{"events":[]}`), "gt-bearer"); status != http.StatusOK || hits.Load() != 1 {
+	if status, _ := sink.doPost([]byte(`{"events":[]}`), "gt-bearer"); status != http.StatusAccepted || hits.Load() != 1 {
 		t.Fatalf("pinned to the right CA: status=%d hits=%d, want 200 and 1", status, hits.Load())
 	}
 }

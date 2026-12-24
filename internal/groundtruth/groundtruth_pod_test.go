@@ -131,7 +131,7 @@ func TestComposeEventCarriesNoNodeOrPod(t *testing.T) {
 }
 
 func TestHeartbeatEventForNode(t *testing.T) {
-	ev := HeartbeatEventForNode("node-a", 1, 2, 3, nil)
+	ev := HeartbeatEventForNode("node-a", 1, 2, 3, 0, nil)
 	if ev.Target != "node-a" {
 		t.Errorf("target = %q, want node-a", ev.Target)
 	}
@@ -151,7 +151,7 @@ func TestHeartbeatEventForNode(t *testing.T) {
 // has always built.
 func TestHeartbeatEventForNodeEmptyIsUnchanged(t *testing.T) {
 	a := HeartbeatEventWithDropped(3, 7, 11, map[string]uint64{ActionProcessExec: 7})
-	b := HeartbeatEventForNode("", 3, 7, 11, map[string]uint64{ActionProcessExec: 7})
+	b := HeartbeatEventForNode("", 3, 7, 11, 0, map[string]uint64{ActionProcessExec: 7})
 	if !bytes.Equal(a.Data, b.Data) || a.Target != "" || b.Target != "" {
 		t.Errorf("empty node changed the beat: %s vs %s (target %q/%q)", a.Data, b.Data, a.Target, b.Target)
 	}

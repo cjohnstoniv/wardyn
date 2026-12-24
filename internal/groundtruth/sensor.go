@@ -24,14 +24,15 @@ import (
 // droppedUnmapped counts events refused for correlating to no run, so "saw
 // nothing" isn't conflated with "saw plenty, correlated none".
 func HeartbeatEventWithDropped(droppedTotal, observedTotal, droppedUnmapped uint64, observedByKind map[string]uint64) types.AuditEvent {
-	return HeartbeatEventForNode("", droppedTotal, observedTotal, droppedUnmapped, observedByKind)
+	return HeartbeatEventForNode("", droppedTotal, observedTotal, droppedUnmapped, 0, observedByKind)
 }
 
 // HeartbeatEventForNode is HeartbeatEventWithDropped for a sensor that runs
 // on one Kubernetes node: node is recorded in data.node and in the event's
 // Target, so each node's liveness can be told apart. An empty node (the
 // Compose sensor) builds the same beat HeartbeatEventWithDropped always has.
-func HeartbeatEventForNode(node string, droppedTotal, observedTotal, droppedUnmapped uint64, observedByKind map[string]uint64) types.AuditEvent {
+// exportSkippedBytes is how much of the export the sensor process did not read.
+func HeartbeatEventForNode(node string, droppedTotal, observedTotal, droppedUnmapped, exportSkippedBytes uint64, observedByKind map[string]uint64) types.AuditEvent {
 	data := heartbeatData{
 		EventData: EventData{
 			Stream:      Stream,
@@ -39,10 +40,11 @@ func HeartbeatEventForNode(node string, droppedTotal, observedTotal, droppedUnma
 			Node:        node,
 			Correlation: CorrelationUnmapped, // host-scoped, not bound to a run
 		},
-		DroppedTotal:    droppedTotal,
-		ObservedTotal:   observedTotal,
-		DroppedUnmapped: droppedUnmapped,
-		ObservedByKind:  observedByKind,
+		DroppedTotal:       droppedTotal,
+		ObservedTotal:      observedTotal,
+		DroppedUnmapped:    droppedUnmapped,
+		ExportSkippedBytes: exportSkippedBytes,
+		ObservedByKind:     observedByKind,
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -69,6 +71,9 @@ type heartbeatData struct {
 	ObservedTotal uint64 `json:"observed_total"`
 	// DroppedUnmapped counts events dropped for correlating to no run (omitted by an older sensor build).
 	DroppedUnmapped uint64 `json:"dropped_unmapped,omitempty"`
+	// ExportSkippedBytes counts export bytes this sensor process did not read. What the file held when the
+	// process started is in it, whether or not an earlier process read those bytes.
+	ExportSkippedBytes uint64 `json:"export_skipped_bytes,omitempty"`
 	// ObservedByKind splits ObservedTotal by event Action.
 	ObservedByKind map[string]uint64 `json:"observed_by_kind,omitempty"`
 }

@@ -132,8 +132,8 @@ func (g guestMapper) MapLine(line []byte) (types.AuditEvent, bool) {
 	return g.inner.MapLine(line)
 }
 
-// guestReady writes the ready file once, when the control plane has answered 2xx for a batch that held the start
-// probe. A 2xx for any other batch counts for nothing.
+// guestReady writes the ready file once, when the control plane has answered 202 for a batch that held the start
+// probe. A 202 for any other batch counts for nothing.
 type guestReady struct {
 	path, probe string
 	mu          sync.Mutex
@@ -187,7 +187,7 @@ func runGuest(exportPath, endpoint, readyFile string, heartbeat, stats time.Dura
 	mapper := &gatedMapper{inner: groundtruth.NewMapper(nil).WithNode(node), allowUnmapped: true}
 	go func() {
 		beat := func() {
-			sink.emit(heartbeatFor(node, sink.droppedCount(), sink.observedCount(), mapper.droppedUnmappedCount(), sink.observedByKindSnapshot()))
+			sink.emit(heartbeatFor(node, sink, mapper.droppedUnmappedCount()))
 		}
 		beat()
 		every(ctx, heartbeat, beat)

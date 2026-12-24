@@ -90,6 +90,6 @@ func correlatorFor(source string, namespaces []string, lister dockerLister, watc
 
 // heartbeatFor builds the sensor's liveness beat; node is the Kubernetes node
 // name, empty on Compose.
-func heartbeatFor(node string, dropped, observed, droppedUnmapped uint64, byKind map[string]uint64) types.AuditEvent {
-	return groundtruth.HeartbeatEventForNode(node, dropped, observed, droppedUnmapped, byKind)
+func heartbeatFor(node string, sink *eventSink, droppedUnmapped uint64) types.AuditEvent {
+	return groundtruth.HeartbeatEventForNode(node, sink.droppedCount(), sink.observedCount(), droppedUnmapped, sink.skipped.Load(), sink.observedByKindSnapshot())
 }
