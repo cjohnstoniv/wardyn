@@ -194,12 +194,12 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 		}
 		dl := decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceLLMUsage)
 		dl.Request.AuditReservation = ticket
-		dl.Request.Host = cutUsageField(dl.Request.Host, usageFieldBytes)
-		dl.Request.Path = cutUsageField(cmp.Or(path, dl.Request.Path), usagePathBytes)
+		dl.Request.Host = p.maskThenCut(dl.Request.Host, usageFieldBytes)
+		dl.Request.Path = p.maskThenCut(cmp.Or(path, dl.Request.Path), usagePathBytes)
 		dl.GatewayCallID = gatewayCallID
 		dl.Usage = &egress.ModelUsage{
 			CallID: uuid.New(), Vendor: vendor, Host: dl.Request.Host,
-			Model: cutUsageField(u.Model, usageFieldBytes),
+			Model: p.maskThenCut(u.Model, usageFieldBytes),
 			Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Reasoning: u.Reasoning,
 			State: string(u.State), Reason: string(u.Reason),
 		}
@@ -214,10 +214,10 @@ func (p *Proxy) meterUsage(r *http.Request, host string, port int, upstreamPath 
 	parser := modelusage.NewParser(shape, modelusage.Options{
 		Stream:       req.Stream || eventStream(resp.Header),
 		IncludeUsage: req.IncludeUsage,
-		RequestModel: cutUsageField(cmp.Or(deploymentModelOf(r), req.Model, pathModel), usageFieldBytes),
+		RequestModel: p.maskThenCut(cmp.Or(deploymentModelOf(r), req.Model, pathModel), usageFieldBytes),
 		Header:       resp.Header,
 	})
-	callOf(r.Context()).NoteModel(cutUsageField(cmp.Or(deploymentModelOf(r), req.Model, pathModel), usageFieldBytes), req.Stream)
+	callOf(r.Context()).NoteModel(p.maskThenCut(cmp.Or(deploymentModelOf(r), req.Model, pathModel), usageFieldBytes), req.Stream)
 	m := &usageMeter{body: resp.Body, parser: parser, feed: parser}
 	m.emit = func(u modelusage.Usage) { p.budget.charge(usageVendor(shape), u); row(usageVendor(shape), u, "") }
 	m.decodeFrom(resp.Header)
@@ -440,6 +440,15 @@ func usageVendor(s modelusage.Shape) string {
 		return "ollama"
 	}
 	return "bedrock"
+}
+
+// maskThenCut is cutUsageField with the held secrets masked before the cut: a value the cut would split no longer
+// matches whole when the record is masked as it is sent.
+func (p *Proxy) maskThenCut(s string, n int) string {
+	if len(s) > n {
+		s = string(procRegistry.Masker(p.maskKey).Mask([]byte(s)))
+	}
+	return cutUsageField(s, n)
 }
 
 // cutUsageField cuts s to at most n bytes on a rune boundary. A byte that is not valid UTF-8 becomes

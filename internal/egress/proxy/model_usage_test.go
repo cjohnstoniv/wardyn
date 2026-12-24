@@ -742,6 +742,21 @@ func TestUsageMeter_RemoteFinalCreditLosesNoUsageRow(t *testing.T) {
 	}
 }
 
+// A held secret that a field's limit would split is masked whole, so no part of it is kept.
+func TestMaskThenCut_SecretAcrossTheLimit(t *testing.T) {
+	p := newProxy(Options{RunID: uuid.New()})
+	p.maskKey = uuid.New()
+	const secret = "held-secret-value-0123456789"
+	if err := procRegistry.Add(p.maskKey, []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { procRegistry.Evict(p.maskKey) })
+	got := p.maskThenCut(strings.Repeat("m", usageFieldBytes-12)+secret, usageFieldBytes)
+	if strings.Contains(got, secret[:6]) || len(got) > usageFieldBytes {
+		t.Fatalf("kept %q (%d bytes)", got[usageFieldBytes-12:], len(got))
+	}
+}
+
 // A byte that is not UTF-8 is replaced, never a reason to drop the rest of the field; the cut still lands
 // on a rune boundary.
 func TestCutUsageFieldKeepsTheTailOfAnInvalidField(t *testing.T) {
