@@ -485,7 +485,7 @@ func TestDriveOpenWorkCountsWhatWasLeftOutAndWhatChangedLater(t *testing.T) {
 	}
 	result, err := driveOpenWork(t.Context(), j)
 	driveOpenNotAll(t, result, err, "1 changed file", "2 items")
-	want := "The folder " + dir + " is kept: 1 item in it could not be written back, and 1 item in it changed after it was sent and did not go back.\n"
+	want := "The folder " + dir + " is kept: 1 item in it could not be written back, and 1 item in it changed after it was sent and did not go back: \"a.txt\".\n"
 	if !strings.HasSuffix(out.String(), want) {
 		t.Fatalf("the last line is not %q:\n%s", want, out)
 	}
@@ -1098,14 +1098,15 @@ func TestDriveOpenWorkReportsWhatWasDeletedAfterItWasSent(t *testing.T) {
 	if result, err := driveOpenWork(t.Context(), j); !errors.As(err, &left) || left.code != driveOpenUnsentExit || result != "not all written back: 1 changed file written, 2 items not" {
 		t.Fatalf("%q, %v\n%s", result, err, out)
 	}
-	if want := "The folder " + dir + " is kept: 2 items in it changed after it was sent and did not go back.\n"; !strings.HasSuffix(out.String(), want) {
+	if want := "The folder " + dir + " is kept: 2 items in it changed after it was sent and did not go back: \"b.txt\", \"sub\".\n"; !strings.HasSuffix(out.String(), want) {
 		t.Fatalf("the last line is not %q:\n%s", want, out)
 	}
 }
 
 // A deletion made after the folder was recorded and before the pack goes back with --delete, so nothing is reported for
-// it; without the flag the drive keeps the file and the line says so. A new file deleted then was never on the drive.
-func TestDriveOpenWriteBackSettlesDeletionsMadeBeforeThePack(t *testing.T) {
+// it; without the flag the drive keeps the file and the line says so. A new file deleted then was never on the drive. A
+// file edited or made then goes back as the pack read it, so nothing is reported for it.
+func TestDriveOpenWriteBackSettlesWhatChangedBeforeThePack(t *testing.T) {
 	for _, flag := range []bool{false, true} {
 		j, g, dir, out := driveOpenJobIn(t,
 			driveOpenEntry{name: "./keep.txt", body: "alpha", mode: 0o644},
@@ -1130,15 +1131,29 @@ func TestDriveOpenWriteBackSettlesDeletionsMadeBeforeThePack(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if err := os.MkdirAll(filepath.Join(dir, "made"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{"keep.txt": "alpha!", "made/late.txt": "late"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		back, err := j.writeBack(c, sent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if del := g.call("/bin/sh", ""); flag != (del != nil) || (flag && string(del.stdin) != "./b.txt\x00./sub/c.txt\x00") {
+		if known := driveOpenSentNames(t, g.call("/usr/bin/tar", "-xf").stdin); back.changed() != 2 || known["keep.txt"] != "alpha!" {
+			t.Errorf("--delete=%v: %d sent, %v", flag, back.changed(), known)
+		}
+		if del := g.call("/bin/sh", "/bin/rm"); flag != (del != nil) || (flag && string(del.stdin) != "./b.txt\x00./sub/c.txt\x00") {
 			t.Errorf("--delete=%v: calls %v", flag, g.calls)
 		}
-		j.dest.finishSent(out, sent, back.unsent())
-		kept := "The folder " + dir + " is kept: 2 items in it changed after it was sent and did not go back.\n"
+		wantLeft := map[bool]int{false: 2, true: 0}[flag]
+		if left := j.dest.finishSent(t.Context(), out, sent, back.unsent()); left != wantLeft {
+			t.Errorf("--delete=%v: %d items left, want %d", flag, left, wantLeft)
+		}
+		kept := "The folder " + dir + " is kept: 2 items in it changed after it was sent and did not go back: \"b.txt\", \"sub\".\n"
 		if got := out.String(); flag == strings.HasSuffix(got, kept) || flag != strings.Contains(got, "moved to the Trash") {
 			t.Errorf("--delete=%v: %q", flag, got)
 		}
@@ -1183,8 +1198,63 @@ func TestDriveOpenWorkKeepsWhatChangedAfterItWasSent(t *testing.T) {
 			t.Fatalf("%s = %q, %v; want %q", name, b, err, want)
 		}
 	}
-	if want := "The folder " + dir + " is kept: 2 items in it changed after it was sent and did not go back.\n"; !strings.HasSuffix(out.String(), want) {
+	if want := "The folder " + dir + " is kept: 2 items in it changed after it was sent and did not go back: \"a.txt\", \"sub/new.txt\".\n"; !strings.HasSuffix(out.String(), want) {
 		t.Fatalf("the last line is not %q:\n%s", want, out)
+	}
+}
+
+// What counts after the send is a file's bytes: an edit of the same size with the time put back keeps the folder and is
+// named, a file only touched does not, and a file that cannot be read keeps the folder without counting as not written.
+func TestDriveOpenWorkComparesTheBytesThatWereSent(t *testing.T) {
+	const notSent, notCompared = "changed after it was sent and did not go back", "could not be compared with what was sent"
+	for _, tc := range []struct {
+		name  string
+		after func(file string, was fs.FileInfo) error // while the guest takes the changes
+		kept  string                                   // why the folder stays, "" when it goes to the Trash
+	}{
+		{"same size, same time", func(file string, was fs.FileInfo) error {
+			return errors.Join(os.WriteFile(file, []byte("ALPHA TWO"), 0o644), os.Chtimes(file, was.ModTime(), was.ModTime()))
+		}, notSent},
+		{"only touched", func(file string, was fs.FileInfo) error {
+			later := was.ModTime().Add(time.Hour)
+			return os.Chtimes(file, later, later)
+		}, ""},
+		{"unreadable", func(file string, _ fs.FileInfo) error { return os.Chmod(file, 0) }, notCompared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.kept == notCompared && os.Geteuid() == 0 {
+				t.Skip("root reads a file of mode 0")
+			}
+			j, g, dir, out := driveOpenJobIn(t, driveOpenEntry{name: "./a.txt", body: "alpha", mode: 0o644})
+			driveOpenOwnDest(t, &j, dir)
+			file := filepath.Join(dir, "a.txt")
+			j.in = &driveOpenKeys{before: func() { _ = os.WriteFile(file, []byte("alpha two"), 0o644) }}
+			g.during = func(argv []string) {
+				if argv[0] != "/usr/bin/tar" || argv[3] != "-xf" {
+					return
+				}
+				was, err := os.Lstat(file)
+				if err == nil {
+					err = tc.after(file, was)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			result, err := driveOpenWork(t.Context(), j)
+			if tc.kept == notSent {
+				driveOpenNotAll(t, result, err, "1 changed file", "1 item")
+			} else if err != nil || result != driveOpenWrittenBack {
+				t.Fatalf("%q, %v\n%s", result, err, out)
+			}
+			want := "The folder " + dir + " was moved to the Trash.\n"
+			if tc.kept != "" {
+				want = "The folder " + dir + " is kept: 1 item in it " + tc.kept + ": \"a.txt\".\n"
+			}
+			if !strings.HasSuffix(out.String(), want) {
+				t.Fatalf("the last line is not %q:\n%s", want, out)
+			}
+		})
 	}
 }
 
