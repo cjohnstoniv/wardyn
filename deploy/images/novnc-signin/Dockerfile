@@ -12,13 +12,14 @@
 # agent-novnc. This stage adds no ENTRYPOINT and keeps USER agent (uid 1000).
 ARG BASE_IMAGE=wardyn/agent-novnc:local
 
-# The desktop sign-in helper (cmd/wardyn-signin): standard library only, so
-# this stage needs go.mod and the one package, nothing else.
+# The desktop sign-in helper (cmd/wardyn-signin): standard library and
+# internal/atomicfile only, so this stage needs go.mod and those two packages.
 FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS signin-builder
 ENV GOTOOLCHAIN=local
 WORKDIR /build
 COPY go.mod go.sum ./
 COPY cmd/wardyn-signin/ ./cmd/wardyn-signin/
+COPY internal/atomicfile/ ./internal/atomicfile/
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -o /out/wardyn-signin ./cmd/wardyn-signin
 
