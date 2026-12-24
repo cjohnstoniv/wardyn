@@ -5,6 +5,8 @@ package api
 
 import (
 	"errors"
+	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strings"
@@ -141,6 +143,33 @@ func lowerASCII(c byte) byte {
 func isForeignSiteFetch(r *http.Request) bool {
 	fs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
 	return fs != "" && !strings.EqualFold(fs, "same-origin") && !strings.EqualFold(fs, "none")
+}
+
+// foreignSignInStartPage is what a sign-in start answers when another site opened it. Its link is the same address
+// with the same query, relative so that a base path holds; following it from this page is a same-origin fetch.
+const foreignSignInStartPage = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Continue to sign in - Wardyn</title></head>
+<body>
+<h1>Continue to sign in?</h1>
+<p>Another site opened this page to connect an account to your Wardyn sign-in. Continue only if you meant to.</p>
+<p><a href="?%s">Continue to sign in</a></p>
+</body>
+</html>
+`
+
+// askForeignSignInStart answers a sign-in start another site opened with a page that asks the person to continue,
+// and reports whether it did. A start is a GET, so sameOriginOrRefuse lets it through, and with consent already
+// given it would store a sign-in nobody chose. A link from elsewhere still works, one click later; a console link,
+// a typed address and a client that sends no Sec-Fetch-Site start at once.
+func askForeignSignInStart(w http.ResponseWriter, r *http.Request) bool {
+	if !isForeignSiteFetch(r) {
+		return false
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = fmt.Fprintf(w, foreignSignInStartPage, html.EscapeString(r.URL.RawQuery))
+	return true
 }
 
 // originHost returns the comparable host[:port] of a SERIALISED ORIGIN (scheme://host[:port]),

@@ -608,6 +608,9 @@ func endpointOIDCAuthorizeURL(base, clientID, redirectURL, state, nonce, challen
 //
 //	GET /api/v1/model-providers/{id}/oidc/sign-in
 func (s *Server) handleEndpointOIDCSignIn(w http.ResponseWriter, r *http.Request) {
+	if askForeignSignInStart(w, r) {
+		return
+	}
 	ctx := r.Context()
 	if oidcHumanFromContext(ctx) == "" {
 		writeErrorReason(w, http.StatusForbidden, reasonEndpointOIDCNoSession, endpointOIDCNoSessionRefusal)

@@ -432,6 +432,9 @@ func (s *Server) resolveADOEntra(w http.ResponseWriter, r *http.Request) (ADOEnt
 // is asked for HERE decides the captured credential's reach. The optional `prompt` query (#659,
 // adoRequestedPrompt) is the identity_binding retry's own account picker; nothing else changes.
 func (s *Server) handleADOSignIn(w http.ResponseWriter, r *http.Request) {
+	if askForeignSignInStart(w, r) {
+		return
+	}
 	subject := oidcHumanFromContext(r.Context())
 	if subject == "" {
 		writeErrorReason(w, http.StatusForbidden, reasonADOSignInNoSession, adoSignInNoSessionRefusal)

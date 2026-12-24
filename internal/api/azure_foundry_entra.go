@@ -189,6 +189,9 @@ func (s *Server) resolveAzureFoundry(w http.ResponseWriter, r *http.Request, uid
 // the tenant's authorization endpoint asking for `<resource>/.default
 // offline_access openid` and nothing else.
 func (s *Server) handleAzureFoundrySignIn(w http.ResponseWriter, r *http.Request) {
+	if askForeignSignInStart(w, r) {
+		return
+	}
 	subject := oidcHumanFromContext(r.Context())
 	if subject == "" {
 		writeErrorReason(w, http.StatusForbidden, reasonAzureSignInNoSession, azureSignInNoSessionRefusal)
