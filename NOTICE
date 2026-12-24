@@ -76,8 +76,10 @@ The agent images apt-install `asciinema` (GPL-3.0), which `wardyn-rec` executes 
 a subprocess and never compiles into or links with. That disposes of the
 derivative-work question but not of the distribution one: publishing an image
 conveys those binaries, as it does the GPL and LGPL packages in the Debian and
-Alpine base images. deploy/images/THIRD-PARTY-GPL.md carries the corresponding
-source offer covering all of them.
+Alpine base images. The corresponding-source offer covering all of them is
+https://github.com/cjohnstoniv/wardyn/blob/main/deploy/images/THIRD-PARTY-GPL.md
+(deploy/images/THIRD-PARTY-GPL.md in the source tree; each release tag holds the
+copy current when it was cut).
 
 Vendor-licensed components
 --------------------------
