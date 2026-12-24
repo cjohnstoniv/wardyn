@@ -44,6 +44,14 @@ const (
 	// re-check itself failed) that all answer the identical client-facing fact —
 	// the owner's authority to extend this run could not be confirmed right now.
 	reasonOwnerUnverifiable = "owner_unverifiable"
+
+	// POST /site-config/test-proxy and POST /site-config/test-redirect (site_config_probe.go).
+	reasonSiteConfigProbeRequestInvalid = "site_config_probe_request_invalid" // the probe body did not decode
+	reasonSiteConfigProbeURLInvalid     = "site_config_probe_url_invalid"     // the probe target is not a plain http(s) URL
+	reasonEgressRedirectFromRequired    = "egress_redirect_from_required"     // an egress-redirect edit named no `from`
+	reasonEgressRedirectNotFound        = "egress_redirect_not_found"         // no egress_redirects entry matches `from`
+	reasonEgressRedirectUnsafeURL       = "egress_redirect_unsafe_url"        // the stored redirect has userinfo, a query string or a fragment, so it is not used
+	reasonEgressRedirectRefused         = "egress_redirect_refused"           // another redirect's token or port means runs refuse this one
 )
 
 // PATCH /runs/{id} (run_end_wait.go): the run's end and wait budget.

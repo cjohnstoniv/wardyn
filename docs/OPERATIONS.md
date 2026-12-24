@@ -4292,7 +4292,7 @@ curl -s -X POST http://localhost:8080/api/v1/site-config/test-proxy \
     - Each target publishes a fixed payload; the probe matches it.
     - A reply that arrives but does not match is reported as blocked, naming interception as the cause.
 - `test-redirect` takes `{"from": "..."}` naming an entry already in the stored `egress_redirects` (404 if it names none — `from` only ever *selects* a stored row).
-- A row that runs refuse because of another redirect's token or port answers `422` `egress_redirect_refused` with the reason, and nothing is launched. The `artifact_repo` setup check warns about a refused token and does not count it.
+- A refused row answers `422` `egress_redirect_refused`; nothing launches.
 
 > [!IMPORTANT]
 > **It never dials a caller-supplied target**: the probe target always comes from the stored row, never the request body, or the endpoint would be an SSRF gadget with a friendly label.
