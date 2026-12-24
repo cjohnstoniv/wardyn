@@ -677,6 +677,47 @@ func secondPortTokenRedirects(sc types.SiteConfig, have map[string]bool) map[int
 	return out
 }
 
+// secondPortLosses maps the index of each row in use that secondPortTokenRedirects refuses on some run to whether it
+// is refused on every run that reaches its public hosts. The first row in scope with the same To host decides a row,
+// and it still decides on a run cut down to one host of the row and one host of that first row, so the pairs of hosts
+// stand for every run.
+func secondPortLosses(sc types.SiteConfig) map[int]bool {
+	out := map[int]bool{}
+	site := decideRedirects(sc, nil)
+	byHost := map[string][]types.EgressRedirect{} // the token rows in use so far, by To host
+	for i, r := range sc.EgressRedirects {
+		host := strings.ToLower(hostrules.HostOf(r.To))
+		if site[i].verdict != redirectUsed || (r.TokenSecretRef == "" && r.TokenIntegrationRef == "") || host == "" {
+			continue
+		}
+		rows := append(byHost[host], r)
+		byHost[host] = rows
+		if !slices.ContainsFunc(rows, func(e types.EgressRedirect) bool { return redirectPort(e.To) != redirectPort(r.To) }) {
+			continue
+		}
+		var reach []string
+		for _, e := range rows {
+			reach = append(reach, redirectPublicHosts(e)...)
+		}
+		slices.Sort(reach)
+		reach = slices.Compact(reach)
+		lost, kept := false, false
+		for _, own := range redirectPublicHosts(r) {
+			for _, other := range reach {
+				if lost && kept {
+					break
+				}
+				_, refused := secondPortTokenRedirects(types.SiteConfig{EgressRedirects: rows}, artifactRunHostSet([]string{own, other}))[len(rows)-1]
+				lost, kept = lost || refused, kept || !refused
+			}
+		}
+		if lost {
+			out[i] = !kept
+		}
+	}
+	return out
+}
+
 // redirectSecondPortRefusal is the denied row's detail for the redirect secondPortTokenRedirects refuses. It holds
 // whether or not the first redirect's token resolved or was vetoed. Arguments: the first redirect's port, this one's.
 const redirectSecondPortRefusal = "Refused: another redirect for this host on port %d carries a token, and a token is injected per host, " +

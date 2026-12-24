@@ -566,8 +566,8 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 			Fix:    "Set egress_redirects via PUT /api/v1/site-config (or the Corporate Network setup step).",
 		}
 	}
-	ecos, network, tokened, inert, conflicted := map[string]bool{}, 0, 0, 0, 0
-	decisions := decideRedirects(sc, nil)
+	ecos, network, tokened, inert, conflicted, secondPort, maySecondPort := map[string]bool{}, 0, 0, 0, 0, 0, 0
+	decisions, portLosses := decideRedirects(sc, nil), secondPortLosses(sc)
 	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem == "" {
 			network++
@@ -584,6 +584,14 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 		case redirectConflict:
 			conflicted++
 		default:
+			always, some := portLosses[i]
+			if always {
+				secondPort++
+				continue
+			}
+			if some {
+				maySecondPort++
+			}
 			if r.TokenSecretRef != "" || r.TokenIntegrationRef != "" {
 				tokened++
 			}
@@ -603,7 +611,8 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 		detail += fmt.Sprintf(" %d with a token configured.", tokened)
 	}
 	// Independent findings, each of which makes the check a warning: an unusable redirect, a refused one, and a
-	// checksum database that is, or may be, off. Each that applies is stated.
+	// checksum database that is, or may be, off. Each that applies is stated. A redirect refused on some runs only is
+	// stated without a warning: it works on the others.
 	var fixes []string
 	if inert > 0 {
 		detail += fmt.Sprintf(" %d stored redirect(s) have userinfo, a query string or a fragment in a URL, so they are not used and their public registry hosts are denied on every run.", inert)
@@ -612,6 +621,13 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 	if conflicted > 0 {
 		detail += fmt.Sprintf(" %d redirect(s) carry a different token from an earlier redirect for the same host and port, so they are refused: no mirror entry and no token.", conflicted)
 		fixes = append(fixes, "Give each such feed its own host, or the same token.")
+	}
+	if secondPort > 0 {
+		detail += fmt.Sprintf(" %d redirect(s) with a token name another port of an earlier redirect's host, so they are refused on every run that reaches their public hosts: no mirror entry and no token.", secondPort)
+		fixes = append(fixes, "Give each such mirror its own host, or the earlier redirect's port.")
+	}
+	if maySecondPort > 0 {
+		detail += fmt.Sprintf(" %d redirect(s) with a token name another port of an earlier redirect's host; a run that also uses the earlier redirect refuses them.", maySecondPort)
 	}
 	if off := effectiveGoSumDBOffSettings(sc); len(off) > 0 {
 		var what, unresolved, froms []string
