@@ -56,11 +56,16 @@ export const PROVIDER_NAME_CHIPS = [
 ] as const;
 
 // Rungs 2/3 of the SCM safest-path ladder (ScmProviderStep) name their secrets
-// with these prefixes; both are standing resident credentials auto-used by every
-// future clone to that host, unlike a GitHub App's per-run brokered token.
+// with these prefixes; both are standing credentials, unlike a GitHub App's
+// per-run brokered token.
 const STANDING_NAME_RE = /^(ssh-key-|git-pat-)/;
-const STANDING_TOOLTIP =
-  "Auto-used by every future clone to this host with no per-run prompt — delete to revoke.";
+// The names a workspace run's SSH clone uses with no grant written for it
+// (canonicalSSHKeySecret, internal/api/runs_scm.go). Every other name needs a grant.
+export const WORKSPACE_SSH_KEY_RE = /^ssh-key-(github-com|dev-azure-com)$/;
+const standingTooltip = (name: string) =>
+  WORKSPACE_SSH_KEY_RE.test(name)
+    ? "Auto-used by workspace runs that clone from this host over SSH, with no per-run prompt — delete to revoke."
+    : "Not tied to one run: any run with a grant that names it can use it — delete to revoke.";
 
 export function SecretsScreen() {
   const operator = useOperator();
@@ -257,7 +262,7 @@ export function SecretsScreen() {
                       </span>
                       <span className="flex items-center gap-1.5">
                         {STANDING_NAME_RE.test(name) && (
-                          <Chip tone="warning" title={STANDING_TOOLTIP}>
+                          <Chip tone="warning" title={standingTooltip(name)}>
                             Standing
                           </Chip>
                         )}
