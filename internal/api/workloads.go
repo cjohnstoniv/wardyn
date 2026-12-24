@@ -436,7 +436,7 @@ func workloadCreateRequest(r *http.Request, wl store.Workload) (*http.Request, e
 }
 
 // refuseWorkloadLaunch records the claimed launch's refusal, which leaves the current run running, and
-// answers it, with a pin mismatch's two digests in its audit row. A claim that lapsed and was taken by another launch records nothing.
+// answers it (refusedWorkloadLaunch). A claim that lapsed and was taken by another launch records nothing.
 func (s *Server) refuseWorkloadLaunch(r *http.Request, ws store.WorkloadStore, wl store.Workload, reason, msg string, pin *policyPinCheck) (client.WorkloadLaunch, error) {
 	ctx := r.Context()
 	err := ws.RecordWorkloadRefusal(ctx, wl.ID, wl.ClaimToken, store.WorkloadRefusal{Generation: wl.Generation, Reason: reason, Message: msg, At: s.cfg.Now().UTC()})
@@ -446,15 +446,7 @@ func (s *Server) refuseWorkloadLaunch(r *http.Request, ws store.WorkloadStore, w
 	case err != nil:
 		return client.WorkloadLaunch{}, err
 	}
-	actorType, actor := workloadActorOf(r)
-	data := map[string]any{"name": wl.Name, "owner": wl.Owner, "generation": wl.Generation, "reason": reason}
-	if pin != nil && reason == reasonWorkloadPolicyPinMismatch {
-		// The pin the launch was held to and the digest its policy resolved to (stepPolicyPin).
-		data["policy_pin"] = pin.want
-		data["policy_digest"] = pin.got
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, actorType, actor, "workload.launch_refused", workloadTarget(wl), "denied", mustJSON(data)))
-	return client.WorkloadLaunch{State: client.WorkloadRefused, Reason: reason, Message: msg}, nil
+	return s.refusedWorkloadLaunch(r, wl, nil, reason, msg, pin), nil
 }
 
 // endWorkloadRun ends runID, a run that is no longer wl's own, as the caller of r: the run a newer launch

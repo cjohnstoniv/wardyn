@@ -743,15 +743,20 @@ func TestPG_Workload_ForeignSecurityReadWithholdsTheHostAxis(t *testing.T) {
 	check("security list of the owner", read(e.sec, "/api/v1/workloads?owner=mem"), true)
 }
 
+// workloadIntentIn is the intent of a workload that is a Background task in pool, for a task.
+func workloadIntentIn(pool types.RunnerPool) func(task string) string {
+	return func(task string) string {
+		return `{"experience":"background","workload":{"kind":"agent_task","agent":"claude-code","task":"` + task + `"},` +
+			`"tools":[{"id":"claude-code","kind":"harness"}],"no_repositories_or_drives":true,"runner_pool_id":"` + pool.ID.String() + `"}`
+	}
+}
+
 // holdingWorkload makes the person's workload "web", a Background task in pool, hold r, a running run, at
 // generation 1. It returns the workload's intent for a task.
 func (e *queueEnv) holdingWorkload(pool types.RunnerPool, r types.AgentRun) func(task string) string {
 	e.t.Helper()
 	ctx := context.Background()
-	intent := func(task string) string {
-		return `{"experience":"background","workload":{"kind":"agent_task","agent":"claude-code","task":"` + task + `"},` +
-			`"tools":[{"id":"claude-code","kind":"harness"}],"no_repositories_or_drives":true,"runner_pool_id":"` + pool.ID.String() + `"}`
-	}
+	intent := workloadIntentIn(pool)
 	in, invalid := normalizeWorkload(client.WorkloadDocument{APIVersion: client.TemplateDocumentVersion, Kind: client.WorkloadDocumentKind,
 		Name: "web", Intent: decodeIntent(e.t, intent("t"))})
 	if invalid != nil {
@@ -1013,8 +1018,9 @@ func TestPG_Workload_ACreateThatFailsAfterItsCommitGivesTheRunBack(t *testing.T)
 		t.Fatalf("launch = %+v, want %s recorded and %s handed back", launch, id, running.ID)
 	}
 	e.srv.abortQueuedRun(ctx, id, createRunComponentsAbortHint)
-	if _, err := e.srv.refuseCreatedLaunch(httptest.NewRequest(http.MethodPut, "/api/v1/workloads/web", nil), e.pg, claimed, launch, reasonInternalError, "", nil); err != nil {
-		t.Fatal(err)
+	out, err := e.srv.refuseCreatedLaunch(httptest.NewRequest(http.MethodPut, "/api/v1/workloads/web", nil), e.pg, claimed, launch, reasonInternalError, "", nil)
+	if err != nil || out.State != client.WorkloadRefused {
+		t.Fatalf("launch = %+v, %v; want it refused", out, err)
 	}
 	v, err := e.pg.GetWorkload(ctx, e.personP, "web")
 	if err != nil || v.CurrentRunID == nil || *v.CurrentRunID != running.ID || v.CurrentGeneration != 0 || v.LastRefusal == nil {

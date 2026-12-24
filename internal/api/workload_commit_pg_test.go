@@ -373,3 +373,70 @@ func TestPG_WorkloadFromRunner_AQueuedLaunchStoresItsBindingInItsAuthority(t *te
 		t.Fatalf("the queued run's stored binding = %q, want %s", binding, b.ID)
 	}
 }
+
+// queuedReplyLost is the store whose queue insert commits and answers that its reply was lost.
+type queuedReplyLost struct{ PG store.PG }
+
+func (s queuedReplyLost) CreateQueuedRun(ctx context.Context, r types.AgentRun, e store.RunQueueEntry, maxPerOwner int) (types.AgentRun, error) {
+	if _, err := s.PG.CreateQueuedRun(ctx, r, e, maxPerOwner); err != nil {
+		return types.AgentRun{}, err
+	}
+	return types.AgentRun{}, errInsertReplyLost
+}
+
+// An apply whose queued create fails after its commit landed answers a refusal, ends the run it queued, gives the
+// workload back the run it had, if any, and leaves the launch owed: the same apply launches again.
+func TestPG_Workload_AnApplyWhoseQueuedCreateFailedAfterItsCommitIsRefusedAndRetried(t *testing.T) {
+	for name, c := range map[string]struct {
+		earlier func(e *queueEnv, busy types.RunnerPool) *types.AgentRun // the workload's run before the apply
+		status  int
+	}{
+		"first apply": {func(e *queueEnv, busy types.RunnerPool) *types.AgentRun {
+			e.occupy(busy)
+			return nil
+		}, http.StatusCreated},
+		"earlier run in another pool": {func(e *queueEnv, busy types.RunnerPool) *types.AgentRun {
+			e.occupy(busy)
+			r := e.occupy(e.cappedPool("Old", 1))
+			return &r
+		}, http.StatusOK},
+		"earlier run in the same pool": {func(e *queueEnv, busy types.RunnerPool) *types.AgentRun {
+			r := e.occupy(busy)
+			return &r
+		}, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newQueueEnv(t)
+			busy := e.cappedPool("Busy", 1)
+			earlier := c.earlier(e, busy)
+			if earlier != nil {
+				e.holdingWorkload(busy, *earlier)
+			}
+			body := `{"intent":` + workloadIntentIn(busy)("t2") + `}`
+			stored := e.srv.cfg.Store
+			e.srv.cfg.Store = overPG(queuedReplyLost{PG: e.pg})
+			res := decodeApply(t, e.call(e.person, http.MethodPut, "/api/v1/workloads/web", body), c.status)
+			e.srv.cfg.Store = stored
+			if res.Launch.State != client.WorkloadRefused || res.Launch.Reason != reasonInternalError {
+				t.Fatalf("launch = %+v, want refused %s", res.Launch, reasonInternalError)
+			}
+			v, err := e.pg.GetWorkload(context.Background(), e.personP, "web")
+			if err != nil || v.CurrentGeneration != 0 || v.LastRefusal == nil || v.LastRefusal.Generation != v.Generation {
+				t.Fatalf("workload = %+v (%v), want a launch owed and this generation's refusal", v.Workload, err)
+			}
+			if earlier == nil && v.CurrentRunID != nil {
+				t.Fatalf("current run = %s, want none", v.CurrentRunID)
+			}
+			if earlier != nil && (v.CurrentRunID == nil || *v.CurrentRunID != earlier.ID || e.run(earlier.ID).State != types.RunRunning) {
+				t.Fatalf("current run = %v, want %s back and running", v.CurrentRunID, earlier.ID)
+			}
+			if n := e.count(`SELECT count(*) FROM agent_runs WHERE created_by = $1 AND state = 'FAILED'`, e.personP); n != 1 {
+				t.Fatalf("failed runs = %d, want the one the apply queued", n)
+			}
+			if n := e.count(`SELECT count(*) FROM workload_run_ends`); n != 0 {
+				t.Fatalf("owed ends left = %d, want 0", n)
+			}
+			launchedRun(t, decodeApply(t, e.call(e.person, http.MethodPut, "/api/v1/workloads/web", body), http.StatusOK))
+		})
+	}
+}

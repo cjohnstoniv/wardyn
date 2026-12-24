@@ -412,3 +412,46 @@ func TestPG_Workload_ARestoreLocksTheWorkloadBeforeTheOwedEnd(t *testing.T) {
 		t.Fatal("the restore did not answer once the workload was free")
 	}
 }
+
+// Taking back a recorded launch leaves a newer one alone: a claim the newer launch holds still records its run, and
+// nothing is written once it has. A refused launch's run that is still live is owed its end.
+func TestPG_Workload_RefusingARecordedLaunchLeavesANewerOneAlone(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := t.Context()
+	w := mustPutWorkload(t, st, workloadPut("sub-a", "svc", "d1"))
+	failed := persistRun(t, ctx, pool, newRun(types.RunQueued)).ID
+	launch := store.WorkloadLaunch{Workload: w.ID, Claim: mustClaim(t, st, w.ID), Generation: 1, RunID: failed}
+	if _, err := st.SetWorkloadRun(ctx, w.ID, launch.Claim, 1, failed); err != nil {
+		t.Fatal(err)
+	}
+	refusal := store.WorkloadRefusal{Generation: 1, Reason: "internal_error", At: time.Now().UTC()}
+	other := launch
+	other.Generation = 2
+	if ok, err := st.RefuseRecordedLaunch(ctx, other, refusal); err != nil || ok {
+		t.Fatalf("refuse at another generation = %v, %v; want nothing refused", ok, err)
+	}
+
+	mustPutWorkload(t, st, workloadPut("sub-a", "svc", "d2"))
+	newer := mustClaim(t, st, w.ID)
+	if ok, err := st.RefuseRecordedLaunch(ctx, launch, refusal); err != nil || !ok {
+		t.Fatalf("refuse while a newer launch is claimed = %v, %v; want it refused", ok, err)
+	}
+	v, err := st.GetWorkload(ctx, "sub-a", "svc")
+	if err != nil || v.CurrentRunID != nil || v.CurrentGeneration != 0 || v.LastRefusal == nil || v.LastRefusal.Reason != refusal.Reason {
+		t.Fatalf("workload = %+v (%v), want no run, a launch owed and the refusal", v.Workload, err)
+	}
+	if e, ok := owedEndsByRun(t, st)[failed]; !ok || e.AfterRunID != nil {
+		t.Fatalf("owed end of the refused launch's live run = %+v, %v; want it owed now", e, ok)
+	}
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	if _, err := st.SetWorkloadRun(ctx, w.ID, newer, 2, run); err != nil {
+		t.Fatalf("record the newer launch: %v", err)
+	}
+	if ok, err := st.RefuseRecordedLaunch(ctx, launch, refusal); err != nil || ok {
+		t.Fatalf("refuse once a newer launch is recorded = %v, %v; want nothing refused", ok, err)
+	}
+	if v, err := st.GetWorkload(ctx, "sub-a", "svc"); err != nil || v.CurrentRunID == nil || *v.CurrentRunID != run || v.CurrentGeneration != 2 || v.LastRefusal != nil {
+		t.Fatalf("workload = %+v (%v), want the newer launch's run untouched", v.Workload, err)
+	}
+}

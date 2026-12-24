@@ -221,6 +221,7 @@ type WorkloadStore interface {
 	WorkloadHoldsRun(ctx context.Context, owner, name string, runID uuid.UUID) (held, deferred bool, err error)
 	DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (held, due bool, err error)
 	RecordWorkloadRefusal(ctx context.Context, id, claim uuid.UUID, r WorkloadRefusal) error
+	RefuseRecordedLaunch(ctx context.Context, l WorkloadLaunch, refusal WorkloadRefusal) (bool, error)
 	RestartWorkload(ctx context.Context, id uuid.UUID, by ServiceRequester) (Workload, error)
 	SetWorkloadStatusPushed(ctx context.Context, id uuid.UUID, hash string) error
 	GetWorkload(ctx context.Context, owner, name string) (WorkloadView, error)

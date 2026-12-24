@@ -71,18 +71,35 @@ func (s *Server) recordWorkloadRun(r *http.Request, ws store.WorkloadStore, clai
 }
 
 // refuseCreatedLaunch records a claimed launch's refusal by the create path. A create that failed after it queued
-// its run ended that run, already the workload's (store.WithWorkloadLaunch), so the refusal finds no claim. The run
-// it was to replace, when the record handed that one back to end now, is given back to the workload instead; one
-// left to run until its replacement does is restored by sweepWorkloadRunEnds.
+// its run ended that run, already the workload's (store.WithWorkloadLaunch), so the claim is gone: the record is
+// taken back instead (store.WorkloadStore.RefuseRecordedLaunch), on a context the caller's going away does not end.
+// Either way the answer is a refusal and the launch is still owed, unless a newer launch was recorded.
 func (s *Server) refuseCreatedLaunch(r *http.Request, ws store.WorkloadStore, claimed store.Workload, launch *store.WorkloadLaunch, reason, msg string, pin *policyPinCheck) (client.WorkloadLaunch, error) {
 	out, err := s.refuseWorkloadLaunch(r, ws, claimed, reason, msg, pin)
-	if launch.Replaced != nil && out.State != client.WorkloadRefused {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), killCascadeTimeout)
-		defer cancel()
-		s.restoreWorkloadRun(ctx, ws, store.WorkloadRunEnd{RunID: *launch.Replaced, Owner: claimed.Owner, Name: claimed.Name,
-			Generation: claimed.Generation, Reason: workloadKillReplaced, AfterRunID: &launch.RunID, AfterState: types.RunFailed})
+	if launch.RunID == uuid.Nil || out.State == client.WorkloadRefused {
+		return out, err
 	}
-	return out, err
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), killCascadeTimeout)
+	defer cancel()
+	refused, rerr := ws.RefuseRecordedLaunch(ctx, *launch, store.WorkloadRefusal{Generation: claimed.Generation, Reason: reason, Message: msg, At: s.cfg.Now().UTC()})
+	if rerr != nil || !refused {
+		return out, errors.Join(err, rerr)
+	}
+	return s.refusedWorkloadLaunch(r.WithContext(ctx), claimed, &launch.RunID, reason, msg, pin), nil
+}
+
+// refusedWorkloadLaunch audits the recorded refusal of wl's launch, with a pin mismatch's two digests, and answers
+// it. runID is the run the launch queued before it was refused, nil when it stored none.
+func (s *Server) refusedWorkloadLaunch(r *http.Request, wl store.Workload, runID *uuid.UUID, reason, msg string, pin *policyPinCheck) client.WorkloadLaunch {
+	actorType, actor := workloadActorOf(r)
+	data := map[string]any{"name": wl.Name, "owner": wl.Owner, "generation": wl.Generation, "reason": reason}
+	if pin != nil && reason == reasonWorkloadPolicyPinMismatch {
+		// The pin the launch was held to and the digest its policy resolved to (stepPolicyPin).
+		data["policy_pin"] = pin.want
+		data["policy_digest"] = pin.got
+	}
+	s.recordAudit(r.Context(), s.auditEvent(runID, actorType, actor, "workload.launch_refused", workloadTarget(wl), "denied", mustJSON(data)))
+	return client.WorkloadLaunch{State: client.WorkloadRefused, Reason: reason, Message: msg}
 }
 
 // untakenWorkloadLaunch answers a claimed launch whose run, runID, recordWorkloadRun did not make the
