@@ -31,6 +31,9 @@ wardyn run ssh <id> --json                                   # -> {"host","port"
 - `--path` picks a different keypair; the default is deliberately **not**
   `~/.ssh/id_ed25519` — a key an external tool dials sandboxes with should be
   revocable from Settings (`/account`) without touching your everyday identity.
+  No `wardyn` command takes a key file: `wardyn sync` reads only `~/.wardyn/id_ed25519`, and `run ssh`, `exec`,
+  `forward` and `editor` use a key at another path only while that file is absent and your ssh agent or ssh config
+  offers it.
 - **`wardyn run wait-ready <run-id>`** ([`cmd/wardyn/run_wait_ready.go`](../cmd/wardyn/run_wait_ready.go)) blocks
   past what `run --wait` waits for.
 - `--wait` waits for a TERMINAL state (and is refused outright on an interactive run, which never reaches one on its own);
