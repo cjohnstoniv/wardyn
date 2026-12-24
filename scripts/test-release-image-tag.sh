@@ -302,6 +302,8 @@ promote
 echo "$other" >"$(reg ghcr.io/cjohnstoniv/agent-base:1.2.3)"
 promote
 [ "$rc" -ne 0 ] && [ "$(cat "$(reg ghcr.io/cjohnstoniv/agent-base:1.2.3)")" = "$other" ] || fail "the promote job moved a published tag (rc $rc)"
+grep -qF 'gh run rerun <its id> --failed' "$WORK/pubout" && grep -qF 'gh workflow run release.yml --ref v1.2.3 -f path=build -f dry_run=false' "$WORK/pubout" \
+  || fail "a promote run that meets another promotion's tag does not say how to finish the release: $(cat "$WORK/pubout")"
 # In dependency order: a stop half way leaves no wardynd or wardyn-runnerd named without the images whose digests it carries.
 [ "$(yq -r '.[].name' <<<"$images" | tail -n 3 | sort | paste -sd' ')" = 'wardyn-runnerd wardynd wardynd-fips' ] || fail "the promote job tags wardynd or wardyn-runnerd before the images they carry the digests of"
 

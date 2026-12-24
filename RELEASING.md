@@ -286,6 +286,7 @@ crash or a usage limit resumes with the same command:
     - A rerun does not refresh image age: staging is judged by the run's creation time, so a nightly created more than 23 hours ago needs a fresh dispatch, never a rerun.
     - Re-dispatching is the deliberate recovery.
   - A red `release.yml` run: rerun its failed jobs, then run the command again.
+  - An interrupted promotion: rerun that run's failed jobs, which keeps its images. A new run may pick a newer nightly's images, and stops at a tag already published. If the first run cannot finish, dispatch `path=build` as above.
   - The tag, the branch push and the published Release are each skipped once they exist.
   - A tag that exists at some other commit is refused.
 
