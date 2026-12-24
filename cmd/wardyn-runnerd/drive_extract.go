@@ -7,6 +7,8 @@ package main
 
 import (
 	"archive/tar"
+	"cmp"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -258,16 +260,43 @@ func (c *driveOpenCopy) addFile(root *os.Root, tr *tar.Reader, h *tar.Header, na
 	return nil
 }
 
+// digest is the SHA-256 of the regular file p, which must still be the file fi describes. The end of ctx ends the read.
+func (d *driveOpenDest) digest(ctx context.Context, p string, fi fs.FileInfo) (sum [sha256.Size]byte, err error) {
+	if err := ctx.Err(); err != nil {
+		return sum, err
+	}
+	f, err := d.root.Open(p)
+	if err != nil {
+		return sum, err
+	}
+	defer f.Close()
+	defer context.AfterFunc(ctx, func() { _ = f.Close() })()
+	if now, err := f.Stat(); err != nil || !os.SameFile(fi, now) {
+		return sum, cmp.Or(err, errors.New("the file was replaced"))
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return [sha256.Size]byte(h.Sum(nil)), err
+}
+
 // finishSent is finish after a confirmed write back that left the items named in unsent out. A folder that holds one,
-// or that changed after the send, stays; left is how many items did not go back, each name counted once.
-func (d *driveOpenDest) finishSent(out io.Writer, s driveOpenSent, unsent map[string]bool) (left int) {
-	later := slices.DeleteFunc(append(d.changed(s, "."), d.vanished(s)...), func(p string) bool { return unsent[p] })
+// that changed after the send, or that could not be compared with it, stays; left is how many items did not go back,
+// each name counted once, without those that could not be compared.
+func (d *driveOpenDest) finishSent(ctx context.Context, out io.Writer, s driveOpenSent, unsent map[string]bool) (left int) {
+	later, unsure := d.changed(ctx, s, ".")
+	reported := func(p string) bool { return unsent[p] }
+	later = slices.DeleteFunc(append(later, d.vanished(s)...), reported)
+	unsure = slices.DeleteFunc(unsure, reported)
+	slices.Sort(later)
 	var why []string
 	if n := len(unsent); n > 0 {
 		why = append(why, driveOpenCount(n, "item", "items")+" in it could not be written back")
 	}
 	if n := len(later); n > 0 {
-		why = append(why, driveOpenCount(n, "item", "items")+" in it changed after it was sent and did not go back")
+		why = append(why, driveOpenCount(n, "item", "items")+" in it changed after it was sent and did not go back: "+driveOpenNames(later))
+	}
+	if n := len(unsure); n > 0 {
+		why = append(why, driveOpenCount(n, "item", "items")+" in it could not be compared with what was sent: "+driveOpenNames(unsure))
 	}
 	if len(why) == 0 {
 		d.finish(out)
@@ -297,14 +326,20 @@ func (d *driveOpenDest) vanished(s driveOpenSent) (names []string) {
 	return names
 }
 
-// settle forgets what was deleted after s was taken and before the pack, where nothing is left to report: the deletion
-// went back with the others (deleted), or the drive never held the item. What is made again at such a path reads as new.
+// settle makes s what the drive holds after back: every file and folder the pack read, as it read them. A name that
+// went before the pack stays only if the drive still has it, with the copy's bytes: the copy held it and its deletion
+// did not go back (deleted).
 func (s driveOpenSent) settle(c *driveOpenCopy, back driveOpenBack, deleted bool) {
-	maps.DeleteFunc(s.files, func(p string, _ fs.FileInfo) bool {
-		_, held := c.base[p]
-		return !back.present[p] && (deleted || !held)
-	})
-	maps.DeleteFunc(s.dirs, func(p string, _ bool) bool { return !back.present[p] && (deleted || !c.dirs[p]) })
+	for p := range s.files {
+		if was, held := c.base[p]; held && !deleted && !back.present[p] {
+			s.files[p] = was.sum
+		} else {
+			delete(s.files, p)
+		}
+	}
+	maps.DeleteFunc(s.dirs, func(p string, _ bool) bool { return back.present[p] || deleted || !c.dirs[p] })
+	maps.Copy(s.files, back.sums)
+	maps.Copy(s.dirs, back.folders)
 }
 
 // driveOpenBack is a write back by name, what goes and what does not; every ending reports from it. The files of
@@ -316,6 +351,8 @@ type driveOpenBack struct {
 	dirs         []string // folders the copy did not hold, in the fresh stream
 	gone         []string // copied files no longer there, sorted
 	present      map[string]bool
+	folders      map[string]bool              // every folder the pack saw
+	sums         map[string][sha256.Size]byte // every file the pack read, by the bytes it sent or found unchanged
 
 	skipped      driveOpenSkips // what is never sent, by kind
 	skippedNames []string       // and by name
@@ -390,7 +427,7 @@ func driveOpenFilterTar(from io.Reader, to io.Writer, left map[string]bool) erro
 func driveOpenPack(root *os.Root, c *driveOpenCopy, known, fresh io.Writer) (driveOpenBack, error) {
 	var b driveOpenBack
 	tk, tf := tar.NewWriter(known), tar.NewWriter(fresh)
-	b.present = map[string]bool{}
+	b.present, b.folders, b.sums = map[string]bool{}, map[string]bool{}, map[string][sha256.Size]byte{}
 	err := fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
 		if err != nil || p == "." {
 			return err
@@ -402,6 +439,7 @@ func driveOpenPack(root *os.Root, c *driveOpenCopy, known, fresh io.Writer) (dri
 		b.present[p] = true
 		switch mode := fi.Mode(); {
 		case mode.IsDir():
+			b.folders[p] = true
 			if c.dirs[p] {
 				return nil
 			}
@@ -459,6 +497,7 @@ func (b *driveOpenBack) packFile(tk, tf *tar.Writer, root *os.Root, c *driveOpen
 	}
 	was, known := c.base[p]
 	if known && string(sum.Sum(nil)) == string(was.sum[:]) {
+		b.sums[p] = was.sum
 		return nil
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -471,9 +510,12 @@ func (b *driveOpenBack) packFile(tk, tf *tar.Writer, root *os.Root, c *driveOpen
 	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: p, Mode: int64(mode), Size: size, ModTime: fi.ModTime()}); err != nil {
 		return err
 	}
-	if _, err := io.CopyN(tw, f, size); err != nil {
+	// The file can change between the two reads: what counts as sent is what this one puts in the stream.
+	sum.Reset()
+	if _, err := io.CopyN(io.MultiWriter(tw, sum), f, size); err != nil {
 		return err
 	}
+	b.sums[p] = [sha256.Size]byte(sum.Sum(nil))
 	if known {
 		b.known = append(b.known, p)
 	} else {

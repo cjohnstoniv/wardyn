@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -360,16 +361,16 @@ func (d *driveOpenDest) finish(out io.Writer) {
 	fmt.Fprintf(out, "The folder %s was moved to the Trash.\n", d.shown)
 }
 
-// driveOpenSent is what the folder held when the write back began: its regular files as they were (size,
-// time, identity) and its folders. Whatever differs afterwards was changed or made after it was sent.
+// driveOpenSent is the folder as it was sent: its regular files, each with the digest of the bytes the drive now has,
+// and its folders. Whatever differs afterwards was changed or made after it was sent.
 type driveOpenSent struct {
-	files map[string]fs.FileInfo
+	files map[string][sha256.Size]byte
 	dirs  map[string]bool
 }
 
-// sent records the folder before the pack; a change in between is sent and reads as changed here, so is kept.
+// sent records the folder's names before the pack; settle then puts in what the pack read.
 func (d *driveOpenDest) sent() (driveOpenSent, error) {
-	s := driveOpenSent{files: map[string]fs.FileInfo{}, dirs: map[string]bool{}}
+	s := driveOpenSent{files: map[string][sha256.Size]byte{}, dirs: map[string]bool{}}
 	err := fs.WalkDir(d.root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
 		if err != nil || p == "." {
 			return err
@@ -378,35 +379,41 @@ func (d *driveOpenDest) sent() (driveOpenSent, error) {
 		if fi != nil && fi.IsDir() {
 			s.dirs[p] = true
 		} else if fi != nil && fi.Mode().IsRegular() {
-			s.files[p] = fi
+			s.files[p] = [sha256.Size]byte{}
 		}
 		return err
 	})
 	return s, err
 }
 
-// changed is the items under dir that differ from what was sent: a file that differs or is new, and a folder
-// made since (as one item). Nothing is removed here.
-func (d *driveOpenDest) changed(s driveOpenSent, dir string) (names []string) {
+// changed is the items under dir that differ from what was sent: a file with other bytes or a new one, and a folder
+// made since (as one item). unsure is the items that could not be compared. Nothing is removed here.
+func (d *driveOpenDest) changed(ctx context.Context, s driveOpenSent, dir string) (names, unsure []string) {
 	entries, err := fs.ReadDir(d.root.FS(), dir)
 	if err != nil {
-		return []string{dir}
+		return nil, []string{dir}
 	}
 	for _, e := range entries {
 		p := path.Join(dir, e.Name())
 		fi, err := d.root.Lstat(p)
-		was := s.files[p]
+		sum, was := s.files[p]
 		switch {
 		case err != nil:
-			names = append(names, p)
+			unsure = append(unsure, p)
 		case fi.IsDir() && s.dirs[p]:
-			names = append(names, d.changed(s, p)...)
-		case was != nil && fi.Mode().IsRegular() && fi.Size() == was.Size() && fi.ModTime().Equal(was.ModTime()) && os.SameFile(fi, was):
+			n, u := d.changed(ctx, s, p)
+			names, unsure = append(names, n...), append(unsure, u...)
+		case was && fi.Mode().IsRegular():
+			if now, err := d.digest(ctx, p, fi); err != nil {
+				unsure = append(unsure, p)
+			} else if now != sum {
+				names = append(names, p)
+			}
 		default:
 			names = append(names, p)
 		}
 	}
-	return names
+	return names, unsure
 }
 
 // openDriveDest makes or checks the folder for the drive named name, and sets the copy's limits from the
@@ -745,7 +752,7 @@ func driveOpenWork(ctx context.Context, j driveOpenJob) (result string, err erro
 		return driveOpenBackFailed, errors.New(err.Error())
 	}
 	fmt.Fprintln(j.out, back.wrote())
-	return driveOpenWroteBack(back.changed(), j.dest.finishSent(j.out, sent, back.unsent()))
+	return driveOpenWroteBack(back.changed(), j.dest.finishSent(j.hard, j.out, sent, back.unsent()))
 }
 
 // driveOpenReturn waits for a line on in. Ctrl-C (ctx ending) or an input that ends first is false.
@@ -853,7 +860,7 @@ func driveOpenUnreadLines(lines []string) []string {
 // what it skipped, and fails on a file whose folder it could not make, so the new names the drive has something else
 // at are looked up first and left out. With deleteGone, the copied files deleted here are removed from the drive, and
 // no other name is. An error says which changes did not go back. What was sent and what was not is returned, with an
-// error as well, and sent (the folder as it was just before) is left without the deletions that need no word at the end.
+// error as well, and sent (the folder's names just before) is settled to what the drive then holds.
 func (j driveOpenJob) writeBack(c *driveOpenCopy, sent driveOpenSent) (back driveOpenBack, err error) {
 	ctx, cancel := context.WithTimeout(j.hard, driveOpenBackWait)
 	defer cancel()
