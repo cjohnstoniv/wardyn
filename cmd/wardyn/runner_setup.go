@@ -343,11 +343,12 @@ const orgCAFileSince = "0.10.0"
 
 // takesOrgCAFile reports whether a runnerd reporting version v takes --org-ca-file. A development build
 // reports "0.9.8+<rev>[-dirty]" and a release candidate "0.9.9-rc.1", which older cannot read, so the
-// build metadata and then the pre-release are cut off first.
+// build metadata and then the pre-release are cut off first. An empty or unreadable version does not take
+// it: the kept binary of a rollback may reject it, and a setup without it keeps the CA file set before.
 func takesOrgCAFile(v string) bool {
 	core, _, _ := strings.Cut(v, "+")
 	core, _, _ = strings.Cut(core, "-")
-	return !older(core, orgCAFileSince)
+	return releaseParts(core) != nil && !older(core, orgCAFileSince)
 }
 
 // runRunnerdSetup runs `wardyn-runnerd setup --org <org>`. A token goes over a pipe as file descriptor 3,

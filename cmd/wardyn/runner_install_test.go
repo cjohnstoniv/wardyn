@@ -302,6 +302,9 @@ func TestTakesOrgCAFileReadsTheReleaseCore(t *testing.T) {
 		"0.10.0":                true,
 		"0.10.0-rc.1":           true,
 		"0.10.0+abc":            true,
+		"":                      false,
+		"dev":                   false,
+		"0.10":                  false,
 	} {
 		if got := takesOrgCAFile(v); got != want {
 			t.Errorf("takesOrgCAFile(%q) = %v, want %v", v, got, want)
