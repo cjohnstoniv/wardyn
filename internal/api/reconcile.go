@@ -896,16 +896,21 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 	}
 }
 
-// runnerReceived reports whether the run has a runner execution row: its runner was handed a task to
-// run. A run with no task has none, even while the runner holds its sandbox. A store that cannot say,
-// or a read that fails, answers yes, so the receipt worker keeps the run.
+// runnerReceived reports whether the run's runner may have been handed its task: the run has a runner execution row,
+// and nothing shows that row was never acted on (store.PG.RunnerExecutionUnsent). A run with no task has no row, even
+// while the runner holds its sandbox. A store that cannot say, or a read that fails, answers yes, so the receipt
+// worker keeps the run.
 func (s *Server) runnerReceived(ctx context.Context, runID uuid.UUID) bool {
 	ex, ok := s.cfg.Store.(interface {
 		RunnerExecutionOf(context.Context, uuid.UUID) (store.RunnerExecution, error)
+		RunnerExecutionUnsent(context.Context, uuid.UUID, time.Duration) (bool, error)
 	})
 	if !ok {
 		return true
 	}
-	_, err := ex.RunnerExecutionOf(ctx, runID)
-	return !errors.Is(err, store.ErrNotFound)
+	if _, err := ex.RunnerExecutionOf(ctx, runID); err != nil {
+		return !errors.Is(err, store.ErrNotFound)
+	}
+	unsent, err := ex.RunnerExecutionUnsent(ctx, runID, watcherLeaseStaleAfter)
+	return err != nil || !unsent
 }
