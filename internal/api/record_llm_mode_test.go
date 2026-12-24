@@ -80,7 +80,7 @@ func (s *recordLLMModeStore) SetSandboxRef(_ context.Context, id uuid.UUID, ref 
 }
 func (s *recordLLMModeStore) SetRunAgentExecID(context.Context, uuid.UUID, string) error { return nil }
 func (s *recordLLMModeStore) SetRunDiskMiB(context.Context, uuid.UUID, int) error        { return nil }
-func (s *recordLLMModeStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, *types.ImageBuild) (bool, error) {
+func (s *recordLLMModeStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, string, *types.ImageBuild) (bool, error) {
 	return true, nil
 }
 func (s *recordLLMModeStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {

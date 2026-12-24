@@ -239,7 +239,7 @@ type resolveImageStoreFake struct {
 	builtHash string
 }
 
-func (s *resolveImageStoreFake) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, _, hash string, _ *types.ImageBuild) (bool, error) {
+func (s *resolveImageStoreFake) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, _, _, hash string, _ *types.ImageBuild) (bool, error) {
 	s.builtHash = hash
 	return true, nil
 }

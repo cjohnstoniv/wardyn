@@ -156,7 +156,7 @@ wardyn workspace build <workspace-id> --refresh
 - **Local-only base.** A base that exists only on this host has no registry copy to pull, so its refresh always fails; build without a refresh to wrap the local image.
 - **Build, then swap.** The new image builds under its own tag. The workspace row moves to it only if it still names the image the requester saw (a compare-and-swap in `commitBuiltImage`).
 - **Swap applied.** The old image is removed (`removeStaleImage`). One that a container uses, or that a run launch on this server selected and has not yet started from, is kept until removed by hand.
-- **Swap lost.** Another build replaced the image first. The refresh removes its own tag and reports `failed`, with Detail `superseded: another build replaced this workspace's image while the refresh ran` (`supersededDetail`). A plain build from the build button that loses the swap does the same.
+- **Swap lost.** Another build replaced the image first, or the workspace changed owner. The refresh removes its own tag and reports `failed`, with Detail `superseded: another build replaced this workspace's image, or it changed owner, while the refresh ran` (`supersededDetail`). A plain build from the build button that loses the swap does the same.
 - **Swap lost at a run's launch.** The run uses the image its launch built, so that image keeps its tag; remove it by hand once the run has ended.
 - **Build failure.** The kept image and its record stay, and `GET …/build` reports `failed`.
 - **Swap write failed.** The refresh reports `failed` and the new image keeps its tag: the write may have landed, so the workspace may name it.

@@ -726,6 +726,8 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
     on conflict, so an in-sandbox actor can overwrite its own cast before the run ends.
   - But every upload emits its own `recording.upload` row, so the overwrite is visible even though
     the replaced bytes are not recoverable.
+  - A plain log (an image without asciinema) replaces its own earlier upload each time it goes up,
+    so there `replaced` alone does not show tampering.
 - A long run's cast arrives in parts (wardyn-rec's tail upload, `/recordings/{run}/parts/{n}`), each
   capped at 64 MiB and audited as its own `recording.upload` row,
   - so the same route can also add parts, up to `types.RecordingMaxParts`
@@ -2686,6 +2688,10 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
     - The shipped caller is the control plane's pause sweep (`pauseRun` in [`internal/api/run_pause.go`](../internal/api/run_pause.go)): it freezes a run that has had an approval waiting for a quarter of an hour, or that is idle past its `pause_idle_after_sec` limit, on a confinement class whose freeze the runner reports as supported.
     - It records its intent, freezes the agent, then marks the run paused. A decided approval, or a person thawing it to open a shell, resumes it.
     - The freeze changes nothing listed above: the agent's files, network namespace and any host or daemon access to it stay as they were, and the proxy keeps running.
+    - A stopped pause is the credential boundary a freeze is not (`revokeAtPause` in [`internal/api/run_pause_revoke.go`](../internal/api/run_pause_revoke.go)): it refuses the run's old token at every credential door, ends run-long credential approvals and revokes what the run minted. Three things outlast it, by decision:
+      - **A secret already in the sandbox** (`file_secret`, `ssh_key`, `env_secret`, a copied `git_pat`) stays there. The files are kept so the agent can resume, and a copy it made cannot be found. The stopped agent cannot use it; one copied out works until it is rotated at its source.
+      - **A credential with nothing to revoke it at** (`git_pat`, `ssh_key`, `api_key`) gets an audit row only. The value is the stored secret itself, which other runs may use, so a pause must not change it.
+      - **An approved, unused single-use approval** stays approved. A pause does not take back an approver's answer; the resumed run can mint with it once, on its new token. End the run to stop it.
     - Residual #55 covers reach over a run once it is paused or revived.
 
 54. **A control-plane outage leaves a window of egress with no durable audit.**

@@ -388,7 +388,9 @@ const recordDeviceCert = `
 // and says whether they differ from the ones held, so only a change writes runner.device_cert.record. Like
 // RecordRunnerPostureFrom it writes only while session is the runner's current inventory session: a
 // superseded session's late report writes nothing and reports no change. A runner that is not claimed is
-// ErrNotFound. Whether a chain is trusted, current or revoked is not stored or judged here.
+// ErrNotFound. Whether a chain is trusted, current or revoked is not stored or judged here. The MDM device CA
+// is read under a share lock on the site config row, which every settings write updates, so with the CA
+// cleared before this commits nothing is written, whatever the caller read earlier.
 func (s PG) RecordRunnerDeviceCertFrom(ctx context.Context, id uuid.UUID, session string, chains [][][]byte, now time.Time) (bool, error) {
 	if chains == nil {
 		chains = [][][]byte{}
@@ -405,6 +407,13 @@ func (s PG) RecordRunnerDeviceCertFrom(ctx context.Context, id uuid.UUID, sessio
 		var current bool
 		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM runner_inventories WHERE runner_id = $1 AND session_id::text = $2::text)`,
 			id, session).Scan(&current); err != nil || !current {
+			return err
+		}
+		var wanted bool
+		if err := q.QueryRow(ctx, `SELECT COALESCE(config->'runners'->>'mdm_device_ca_pem', '') <> '' FROM site_config WHERE singleton FOR SHARE`).
+			Scan(&wanted); errors.Is(err, pgx.ErrNoRows) || err == nil && !wanted {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		return q.QueryRow(ctx, recordDeviceCert, id, b, now).Scan(&changed)

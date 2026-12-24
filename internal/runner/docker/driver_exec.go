@@ -182,21 +182,13 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 	if d.cfg.Record {
 		// Recover the run id and the run's own recording choice from the
 		// container labels so wardyn-rec names the recording deterministically.
-		// An inspect that fails again on one retry refuses the exec rather than
-		// guess the choice either way.
-		runID, record := uuid.Nil, true
-		insp, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+		labels, err := d.agentLabels(ctx, ref)
 		if err != nil {
-			insp, err = d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+			return "", fmt.Errorf("docker: exec: %w", err)
 		}
-		if err != nil {
-			return "", fmt.Errorf("docker: exec: %w: %v", runner.ErrRecordingChoiceUnknown, err)
-		}
-		if insp.Container.Config != nil {
-			record = d.recordsLabels(insp.Container.Config.Labels)
-			if id, perr := parseRunID(insp.Container.Config.Labels[labelRun]); perr == nil {
-				runID = id
-			}
+		runID, record := uuid.Nil, d.recordsLabels(labels)
+		if id, perr := parseRunID(labels[labelRun]); perr == nil {
+			runID = id
 		}
 		if record {
 			cmd, framed = d.recordCmd(runID, defaultCastDir, argv), true

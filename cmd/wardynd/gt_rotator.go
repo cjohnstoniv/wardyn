@@ -7,12 +7,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 )
 
@@ -171,22 +170,5 @@ func runGroundtruthTokenRotatorLeader(ctx context.Context, tryLock func(context.
 // writeTokenFileAtomic writes the token 0600 via a temp file + rename so the ingest
 // (a concurrent reader) never observes a half-written token.
 func writeTokenFileAtomic(path, token string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".gt-token-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op after a successful rename
-	if _, err := tmp.WriteString(token + "\n"); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return atomicfile.Write(path, []byte(token+"\n"), 0o600)
 }

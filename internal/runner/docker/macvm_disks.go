@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/macvm"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -102,13 +103,7 @@ func (d *Driver) macDiskDrives(ctx context.Context, drives []types.DriveMount) (
 			record, _ := json.Marshal(map[string]string{"name": drive.DriveName, "label": macDiskLabel(drive.DriveID.String())})
 			nameFile := img + ".name"
 			if old, rerr := os.ReadFile(nameFile); rerr != nil || !bytes.Equal(old, record) {
-				tmp := nameFile + "." + strconv.Itoa(os.Getpid()) + ".tmp"
-				werr := os.WriteFile(tmp, record, 0o600)
-				if werr == nil {
-					werr = os.Rename(tmp, nameFile)
-				}
-				if werr != nil {
-					_ = os.Remove(tmp)
+				if werr := atomicfile.Write(nameFile, record, 0o600); werr != nil {
 					slog.Warn("docker: could not record a disk drive's name for drive open", slog.String("drive", runner.DriveSubject(drive)), slog.Any("err", werr))
 				}
 			}

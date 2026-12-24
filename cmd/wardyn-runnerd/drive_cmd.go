@@ -223,7 +223,7 @@ func (m *macOSVMs) driveOpenRun(ctx context.Context, a driveOpenArgs) (err error
 	defer closeLog()
 	result := "failed"
 	defer func() {
-		if err != nil {
+		if err != nil && !errors.As(err, new(containExit)) { // that one is a write back that left items here: result says so
 			result = "failed: " + driveOpenSafe(err.Error())
 		}
 		log.Info("drive open: closed", "drive", a.name, "result", result)
@@ -728,10 +728,10 @@ func driveOpenWork(ctx context.Context, j driveOpenJob) (result string, err erro
 		return driveOpenDiscarded, nil
 	}
 	sent, err := j.dest.sent()
-	var unsent int
+	var written, unsent int
 	var wrote string
 	if err == nil {
-		unsent, wrote, err = j.writeBack(c, sent)
+		written, unsent, wrote, err = j.writeBack(c, sent)
 	}
 	if err == nil {
 		err = j.confirmWriteBack(&syncTried)
@@ -748,9 +748,9 @@ func driveOpenWork(ctx context.Context, j driveOpenJob) (result string, err erro
 		// Links, devices, pipes and set-id files are never sent; removing the folder would lose them.
 		fmt.Fprintf(j.out, "The folder %s is kept: %s in it could not be written back.\n", j.dest.shown, driveOpenCount(unsent, "item", "items"))
 	default:
-		j.dest.finishSent(j.out, sent)
+		unsent = j.dest.finishSent(j.out, sent)
 	}
-	return driveOpenWrittenBack, nil
+	return driveOpenWroteBack(written, unsent)
 }
 
 // driveOpenReturn waits for a line on in. Ctrl-C (ctx ending) or an input that ends first is false.
@@ -854,25 +854,31 @@ func driveOpenUnreadLines(lines []string) []string {
 // writeBack sends the new and changed files to the guest, where tar writes them as the agent user. The
 // archives are made whole first, so an error while they are made writes nothing. Files the copy held go in
 // one stream that overwrites; files and folders it did not hold go in another that never overwrites (tar
-// -k), so a name the copy never held, an unreadable item among them, is never replaced. With deleteGone,
+// -k), so a name the copy never held, an unreadable item among them, is never replaced. macOS's tar need not say
+// what it skipped, so the new names the drive already has are looked up first, and count as unsent. With deleteGone,
 // the copied files deleted here are removed from the drive, and no other name is. An error says which
-// changes did not go back. The line saying they did is returned, for the caller to print after the sync, and sent
-// (the folder as it was just before) is left without the deletions that need no word at the end.
-func (j driveOpenJob) writeBack(c *driveOpenCopy, sent driveOpenSent) (unsent int, wrote string, err error) {
+// changes did not go back. The line saying they did is returned, for the caller to print after the sync, with how many
+// changed files were written, and sent (the folder as it was just before) is left without the deletions that need no
+// word at the end.
+func (j driveOpenJob) writeBack(c *driveOpenCopy, sent driveOpenSent) (written, unsent int, wrote string, err error) {
 	ctx, cancel := context.WithTimeout(j.hard, driveOpenBackWait)
 	defer cancel()
 	var archives [2]*os.File
 	for i := range archives {
 		f, err := os.CreateTemp("", "wardyn-drive-*.tar")
 		if err != nil {
-			return 0, "", err
+			return 0, 0, "", err
 		}
 		archives[i] = f
 		defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
 	}
 	back, err := driveOpenPack(j.dest.root, c, archives[0], archives[1])
 	if err != nil {
-		return 0, "", fmt.Errorf("read the changed files: %w", err)
+		return 0, 0, "", fmt.Errorf("read the changed files: %w", err)
+	}
+	taken, err := j.taken(ctx, back.fresh)
+	if err != nil {
+		return 0, 0, "", fmt.Errorf("look for the new files' names on the drive: %w. Nothing was written back", err)
 	}
 	send := func(f *os.File, names []string, argv ...string) error {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -885,27 +891,34 @@ func (j driveOpenJob) writeBack(c *driveOpenCopy, sent driveOpenSent) (unsent in
 	}
 	if len(back.known) > 0 {
 		if err := send(archives[0], slices.Concat(back.known, back.fresh), "/usr/bin/tar", "-C", macvm.DriveOpenTarget, "-xf", "-"); err != nil {
-			return 0, "", err
+			return 0, 0, "", err
 		}
 	}
 	if len(back.fresh)+back.newDirs > 0 {
 		if err := send(archives[1], back.fresh, "/usr/bin/tar", "-C", macvm.DriveOpenTarget, "-k", "-xf", "-"); err != nil {
-			return 0, "", err
+			return 0, 0, "", err
 		}
 	}
 	if gone := back.gone; j.deleteGone && len(gone) > 0 {
 		names := "./" + strings.Join(gone, "\x00./") + "\x00"
 		if err := j.run(ctx, strings.NewReader(names), "/bin/sh", "-c", `cd "$1" && exec /usr/bin/xargs -0 /bin/rm -f --`, "sh", macvm.DriveOpenTarget); err != nil {
-			return 0, "", fmt.Errorf("delete the removed files from the drive: %w. These deletions did not go through, or are not confirmed: %s", err, driveOpenNames(gone))
+			return 0, 0, "", fmt.Errorf("delete the removed files from the drive: %w. These deletions did not go through, or are not confirmed: %s", err, driveOpenNames(gone))
 		}
 	}
 	sent.settle(c, back, j.deleteGone)
-	wrote = strings.TrimSpace(fmt.Sprintf("Wrote back %s. The next run that uses this drive sees them, owned by the agent. %s",
-		driveOpenCount(back.changed(), "changed file", "changed files"), back.skipped.text()))
+	written = back.changed() - len(taken)
+	wrote = fmt.Sprintf("Wrote back %s.", driveOpenCount(written, "changed file", "changed files"))
+	if written > 0 {
+		wrote += " The next run that uses this drive sees them, owned by the agent."
+	}
+	wrote = strings.TrimSpace(wrote + " " + back.skipped.text())
+	if unsent = len(taken); unsent > 0 {
+		wrote += fmt.Sprintf(" Not written back, because the drive already has something of that name that is not in this copy: %s.", driveOpenNames(taken))
+	}
 	for _, n := range back.skipped {
 		unsent += n
 	}
-	return unsent, wrote, nil
+	return written, unsent, wrote, nil
 }
 
 // driveOpenNames lists up to driveOpenNamesShown names, each quoted, and how many more there are.
@@ -919,32 +932,6 @@ func driveOpenNames(names []string) string {
 		list += fmt.Sprintf(" and %d more", more)
 	}
 	return list
-}
-
-// run is one command in the guest as the agent user, with stdin from in (nil: none), and its failure
-// carrying the end of its stderr.
-func (j driveOpenJob) run(ctx context.Context, in io.Reader, argv ...string) error {
-	s, err := j.agent.Exec(ctx, guestagent.ExecRequest{Argv: argv})
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	// A cancel closes the session, which wakes a copy parked on a guest that reads none of its input.
-	defer context.AfterFunc(ctx, func() { _ = s.Close() })()
-	stderr := driveOpenDrain(s.Stderr)
-	go func() { _, _ = io.Copy(io.Discard, s.Stdout) }()
-	var sendErr error
-	if in != nil {
-		_, sendErr = io.Copy(s.Stdin, in)
-	}
-	// The end-of-input frame can lose a race with the exit it causes (the pipe closes under its empty
-	// payload), so its error says nothing; the exit code does.
-	_ = s.Stdin.Close()
-	code, err := s.Wait()
-	if err != nil || code != 0 {
-		return fmt.Errorf("%w%s", cmp.Or(err, fmt.Errorf("%s ended with code %d", argv[0], code)), (<-stderr).msg())
-	}
-	return sendErr
 }
 
 // driveOpenStderr is what a guest command wrote to stderr: the first part of it, the non-empty lines in that

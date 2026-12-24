@@ -132,13 +132,10 @@ func auditExportPartitionCmd(client clientFn) *cobra.Command {
 				return err
 			}
 			_, copyErr := io.Copy(f, body)
-			if closeErr := f.Close(); copyErr == nil {
-				copyErr = closeErr
-			}
 			if copyErr == nil {
 				copyErr = check.err()
 			}
-			if err := finalizePartFile(f.Name(), outPath, copyErr); err != nil {
+			if err := finalizePartFile(f, outPath, copyErr); err != nil {
 				return fmt.Errorf("audit partition export %s did not complete: %w", args[0], err)
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "wrote %s\n", outPath)

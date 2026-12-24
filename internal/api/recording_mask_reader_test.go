@@ -164,6 +164,23 @@ func TestBuildMaskingBody_MasksASecretALogCutSplits(t *testing.T) {
 	}
 }
 
+// A log uploaded while its agent ran is stored as the log so far, not as a truncated one, and a secret split at its end
+// is still masked as far as it arrived.
+func TestBuildMaskingBody_ALogSoFarIsNotStoredAsTruncated(t *testing.T) {
+	runID := uuid.New()
+	reg := secretmask.NewRegistry()
+	if err := reg.Add(runID, []byte("KEYLINE-1\nKEYLINE-2\n")); err != nil {
+		t.Fatal(err)
+	}
+	const head = "output\nKEYLINE-1\n"
+	marker := recording.LogCutMarker(int64(len(head)), int64(len(head)))
+	got, err := io.ReadAll(buildMaskingBody(strings.NewReader(head+marker), reg, runID))
+	want := "output\n" + string(secretmask.Placeholder()) + string(recording.StoredLogMarker([]byte(marker)))
+	if err != nil || string(got) != want || strings.Contains(string(got), "truncated") {
+		t.Fatalf("stored %q, %v; want %q", got, err, want)
+	}
+}
+
 // chunkedReader returns at most n bytes per Read.
 type chunkedReader struct {
 	r io.Reader

@@ -463,9 +463,12 @@ func (s PG) ClearWorkspaceActiveRun(ctx context.Context, id, runID uuid.UUID) (b
 // build record (build-once/reuse-many) in one statement. It is a
 // compare-and-swap on the image_ref the caller observed: that is what fences a
 // run-launch build against a concurrent build (design env-build-record §3.1).
+// It also compares owned_by, so a build its owner started before a handover
+// never sets the image of a workspace that is no longer theirs.
 // applied=false means another build moved image_ref first (or the workspace is
-// gone); the caller keeps its own image and must not reclaim the old tag.
-func (s PG) SetWorkspaceBuiltImage(ctx context.Context, id uuid.UUID, observedRef, imageRef, builtHash string, rec *types.ImageBuild) (bool, error) {
+// gone or changed owner); the caller keeps its own image and must not reclaim
+// the old tag.
+func (s PG) SetWorkspaceBuiltImage(ctx context.Context, id uuid.UUID, owner, observedRef, imageRef, builtHash string, rec *types.ImageBuild) (bool, error) {
 	// workspaceImageBuildParam folds a marshal error to NULL, which would move image_ref
 	// and leave a record that silently reads unrecorded: fail before the swap instead.
 	if rec != nil {
@@ -475,8 +478,8 @@ func (s PG) SetWorkspaceBuiltImage(ctx context.Context, id uuid.UUID, observedRe
 	}
 	tag, err := s.Pool.Exec(ctx,
 		`UPDATE workspaces SET image_ref=$1, built_profile_hash=$2, image_build=$3, updated_at=now() `+
-			`WHERE id=$4 AND image_ref IS NOT DISTINCT FROM $5`,
-		imageRef, builtHash, workspaceImageBuildParam(rec), id, observedRef)
+			`WHERE id=$4 AND image_ref IS NOT DISTINCT FROM $5 AND owned_by=$6`,
+		imageRef, builtHash, workspaceImageBuildParam(rec), id, observedRef, owner)
 	if err != nil {
 		return false, fmt.Errorf("store: set workspace built image: %w", err)
 	}

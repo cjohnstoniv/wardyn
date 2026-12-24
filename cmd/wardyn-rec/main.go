@@ -14,11 +14,12 @@
 //  1. -out-dir <path>    Copy the finished cast file into path/<run-id>.cast
 //     (or .log for the fallback). This is the shared-volume
 //     path used in compose/kind deployments.
-//  2. -upload-url <url>  HTTP PUT the cast to <url> with a Bearer token from
-//     -run-token (or WARDYN_RUN_TOKEN env). Used when the
-//     control plane is reachable from the agent container.
+//  2. -upload-url <url>  HTTP PUT the cast to <url>, the run proxy's recording
+//     route. The upload carries no credential: the proxy
+//     adds the run token, which never enters the sandbox.
 //     An asciinema cast goes up in parts while it records
-//     (tail.go); a .log goes up in one request at exit.
+//     (tail.go); a .log goes up whole each time, on the
+//     same waits, and once more at exit.
 //
 // -upload-url takes precedence: given both, wardyn-rec ignores -out-dir and
 // says so. The control plane's launcher (RecorderArgv,
@@ -113,16 +114,6 @@ func run(args []string) error {
 	// Delivery flags.
 	outDir := fs.String("out-dir", "", "copy finished recording into this shared-volume directory")
 	uploadURL := fs.String("upload-url", "", "PUT finished cast to this URL (control-plane endpoint)")
-	// EMPTY default + write-through, never a default seeded from the env
-	// (F157, the same rule cliutil.FlagEnv states at length): flag captures the
-	// default it is handed as Flag.DefValue and PrintDefaults renders it as
-	// `(default "…")` on -help AND on every parse error, so seeding it here put
-	// the live run token on stderr. This FlagSet is private (ContinueOnError,
-	// not flag.CommandLine), which is why it cannot simply call FlagEnv.
-	runToken := fs.String("run-token", "", "bearer token for -upload-url auth (env: WARDYN_RUN_TOKEN)")
-	if v := os.Getenv("WARDYN_RUN_TOKEN"); v != "" {
-		*runToken = v
-	}
 	contract := fs.Bool("contract", false, "print the image contract line and exit (a pre-wrapped image's registration check)")
 	// A wardyn-rec older than this flag refuses it and runs nothing, so a recording-only run never starts on a recorder
 	// that would pass its output through.
@@ -189,7 +180,7 @@ func run(args []string) error {
 		}
 		var upload func() error
 		if *uploadURL != "" {
-			upload = startTailUploader(cast, *uploadURL, *runToken).finish
+			upload = startTailUploader(cast, *uploadURL).finish
 		}
 		exitCode, err := runAsciinema(path, cast, agentArgv, recStdout)
 		if err != nil {
@@ -204,10 +195,10 @@ func run(args []string) error {
 		return deliverThenExit(cast, *outDir, upload, exitCode, finishCopy)
 	}
 
-	// Fallback: plain log capture. A .log has no header to re-prefix, so it
-	// uploads in one PUT at exit rather than in parts (uploadLog).
+	// Fallback: plain log capture. A .log has no header to re-prefix, so it uploads whole rather than in parts:
+	// so far, while the agent runs (startLogUploader), then once more at exit.
 	return recordPlainLog(logFile(*castDir, *runID), plainLogOpts{
-		agentArgv: agentArgv, outDir: *outDir, uploadURL: *uploadURL, runToken: *runToken,
+		agentArgv: agentArgv, outDir: *outDir, uploadURL: *uploadURL,
 		copyOut: copyOut, frame: frame, recordingOnly: *recordingOnly,
 	})
 }
@@ -216,7 +207,7 @@ func run(args []string) error {
 // and whether its output is copied to the terminal, framed, or kept in the recording alone.
 type plainLogOpts struct {
 	agentArgv                     []string
-	outDir, uploadURL, runToken   string
+	outDir, uploadURL             string
 	copyOut, frame, recordingOnly bool
 }
 
@@ -241,6 +232,10 @@ func recordPlainLog(log string, o plainLogOpts) error {
 		// Written before the agent starts, so it is the first thing on the terminal; one the terminal did not take in
 		// time is not followed by the closing line.
 		o.frame = writeMarkerLine(types.RecorderStdoutLine)
+	}
+	var upload func() error
+	if o.uploadURL != "" {
+		upload = startLogUploader(log, o.uploadURL)
 	}
 	res, err := recordToLog(log, o.agentArgv, agentOut, agentErr)
 	if o.frame && err == nil && !res.cut && !res.mirrorLost {
@@ -273,10 +268,6 @@ func recordPlainLog(log string, o plainLogOpts) error {
 		warnBestEffort("wardyn-rec: " + err.Error())
 		finishCopy()
 		return errReported
-	}
-	var upload func() error
-	if o.uploadURL != "" {
-		upload = func() error { return retryFinal(func() error { return uploadLog(log, o.uploadURL, o.runToken) }) }
 	}
 	// Delivery first, so its diagnostics are written ahead of the closing line (best effort); finishCopy's join is
 	// bounded.
@@ -848,12 +839,12 @@ func copyToDir(srcPath, dstDir string) error {
 // uploadCast PUTs the recording file to uploadURL with Bearer auth (putBody).
 // The server is expected to return 2xx on success. It makes one attempt; the
 // delivery at exit retries it (retryFinal).
-func uploadCast(srcPath, uploadURL, runToken string) error {
+func uploadCast(srcPath, uploadURL string) error {
 	data, err := os.ReadFile(srcPath)
 	if err != nil {
 		return fmt.Errorf("read cast: %w", err)
 	}
-	return putCast(data, uploadURL, runToken, 1)
+	return putCast(data, uploadURL, 1)
 }
 
 // maxLogUploadBytes is the control plane's single-PUT body cap
@@ -869,7 +860,7 @@ const logMarkerReserve = 512
 // complete. A longer one, which the server would refuse whole, goes up as a
 // bounded prefix followed by a marker saying it is cut; the file itself is
 // untouched, so the local and out-dir copies stay complete.
-func uploadLog(srcPath, uploadURL, runToken string) error {
+func uploadLog(srcPath, uploadURL string) error {
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return fmt.Errorf("open log: %w", err)
@@ -881,12 +872,17 @@ func uploadLog(srcPath, uploadURL, runToken string) error {
 	}
 	size := info.Size()
 	if size <= maxLogUploadBytes {
-		return putBody(io.NewSectionReader(f, 0, size), size, uploadURL, runToken, true, 1)
+		return putBody(io.NewSectionReader(f, 0, size), size, uploadURL, true, 1)
 	}
-	keep := cutAtLine(f, int64(maxLogUploadBytes-logMarkerReserve))
+	return putLogPrefix(f, cutAtLine(f, int64(maxLogUploadBytes-logMarkerReserve)), size, uploadURL, 1)
+}
+
+// putLogPrefix PUTs the first keep of f's size bytes and the marker that says the log is cut there, by which the
+// control plane also masks a secret the cut split. finalPart is putBody's.
+func putLogPrefix(f *os.File, keep, size int64, uploadURL string, finalPart int) error {
 	marker := recording.LogCutMarker(keep, size)
 	return putBody(io.MultiReader(io.NewSectionReader(f, 0, keep), strings.NewReader(marker)),
-		keep+int64(len(marker)), uploadURL, runToken, true, 1)
+		keep+int64(len(marker)), uploadURL, true, finalPart)
 }
 
 // logCutWindow is how far back cutAtLine looks for a line end.
@@ -910,15 +906,15 @@ func cutAtLine(f *os.File, keep int64) int64 {
 
 // putCast is uploadCast's request, shared with the tail uploader's parts. finalPart, when above 0, marks
 // this upload as the cast's last and names its part number (recording.FinalHeader).
-func putCast(data []byte, uploadURL, runToken string, finalPart int) error {
-	return putBody(bytes.NewReader(data), int64(len(data)), uploadURL, runToken, false, finalPart)
+func putCast(data []byte, uploadURL string, finalPart int) error {
+	return putBody(bytes.NewReader(data), int64(len(data)), uploadURL, false, finalPart)
 }
 
 // putBody PUTs n bytes from body. The length is declared, so the request is
 // never chunked, and the client deadline scales with it (uploadTimeout). plainLog says the body is
 // a plain log rather than a cast, so the server does not have to guess from its first bytes. finalPart,
 // when above 0, is this upload's part number and marks it as the last (recording.FinalHeader).
-func putBody(body io.Reader, n int64, uploadURL, runToken string, plainLog bool, finalPart int) error {
+func putBody(body io.Reader, n int64, uploadURL string, plainLog bool, finalPart int) error {
 	client := &http.Client{Timeout: uploadTimeout(int(n)), Transport: uploadTransport()}
 	req, err := http.NewRequest(http.MethodPut, uploadURL, body)
 	if err != nil {
@@ -931,9 +927,6 @@ func putBody(body io.Reader, n int64, uploadURL, runToken string, plainLog bool,
 	}
 	if finalPart > 0 {
 		req.Header.Set(recording.FinalHeader, strconv.Itoa(finalPart))
-	}
-	if runToken != "" {
-		req.Header.Set("Authorization", "Bearer "+runToken)
 	}
 
 	resp, err := client.Do(req)

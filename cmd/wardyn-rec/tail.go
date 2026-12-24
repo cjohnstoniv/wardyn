@@ -44,16 +44,20 @@ var (
 	// tailRetry spaces the attempts after a refused part, so an unreachable
 	// control plane is not re-sent up to partMaxBytes on every poll.
 	tailRetry = 10 * time.Minute
+	// logRefresh is the longest a plain log's upload stands while the agent runs. Retention goes by the last write and
+	// its shortest window is a day, and this upload is the run's only recording, so it goes up again well inside that,
+	// also when it would send the same bytes: an agent that prints nothing, or a log past the upload cap.
+	logRefresh = 12 * time.Hour
 )
 
 type tailUploader struct {
-	cast, url, token string
-	header           []byte    // the cast's first line, newline included; nil until written
-	off              int64     // offset of the first cast byte not yet uploaded
-	part             int       // the next part's number, from 1
-	due              time.Time // when the interval trigger fires
-	retryAt          time.Time // no mid-run attempt before this, after a refusal
-	stop, done       chan struct{}
+	cast, url  string
+	header     []byte    // the cast's first line, newline included; nil until written
+	off        int64     // offset of the first cast byte not yet uploaded
+	part       int       // the next part's number, from 1
+	due        time.Time // when the interval trigger fires
+	retryAt    time.Time // no mid-run attempt before this, after a refusal
+	stop, done chan struct{}
 }
 
 // partWait is how long part n waits for the interval trigger.
@@ -61,9 +65,9 @@ func partWait(n int) time.Duration {
 	return min(partInterval, firstPartInterval<<min(max(n-1, 0), 16))
 }
 
-func startTailUploader(cast, url, token string) *tailUploader {
+func startTailUploader(cast, url string) *tailUploader {
 	t := &tailUploader{
-		cast: cast, url: url, token: token, part: 1, due: time.Now().Add(partWait(1)),
+		cast: cast, url: url, part: 1, due: time.Now().Add(partWait(1)),
 		stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	go t.loop()
@@ -113,7 +117,7 @@ func (t *tailUploader) flush(final bool) error {
 				return nil
 			}
 			// No complete header line at exit: send the file as it stands.
-			return uploadCast(t.cast, t.url, t.token)
+			return uploadCast(t.cast, t.url)
 		}
 		t.header, t.off = h, int64(len(h))
 	}
@@ -158,7 +162,7 @@ func (t *tailUploader) flush(final bool) error {
 		if last {
 			finalPart = t.part
 		}
-		if err := putCast(body, url, t.token, finalPart); err != nil {
+		if err := putCast(body, url, finalPart); err != nil {
 			t.retryAt = time.Now().Add(tailRetry)
 			return fmt.Errorf("part %d: %w", t.part, err)
 		}
@@ -169,6 +173,65 @@ func (t *tailUploader) flush(final bool) error {
 			return nil
 		}
 	}
+}
+
+// startLogUploader uploads the plain log so far while the agent runs, so a sandbox killed or lost before the agent
+// exits leaves a recording. The waits are the cast's (partWait), up to logRefresh, but each upload is the log from its
+// start and replaces the one before, unmarked, so the recording stays open. The finish it returns stops that and uploads the whole log as
+// final, retried as the cast's last part is (retryFinal). Mid-run errors stay quiet, as the cast's do.
+func startLogUploader(log, url string) (finish func() error) {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		n, sent, at, wait := 1, int64(0), time.Now(), partWait(1)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(wait):
+			}
+			if time.Since(at) >= logRefresh {
+				sent = 0
+			}
+			switch now, err := uploadLogSoFar(log, url, sent); {
+			case err != nil:
+				wait = tailRetry
+			case now == sent:
+				wait = tailPoll
+			default:
+				n, sent, at = n+1, now, time.Now()
+				wait = min(partWait(n), logRefresh)
+			}
+		}
+	}()
+	return func() error {
+		close(stop)
+		<-done
+		return retryFinal(func() error { return uploadLog(log, url) })
+	}
+}
+
+// uploadLogSoFar uploads the log's whole lines so far, up to the upload cap, and returns how many bytes that was: sent,
+// with nothing uploaded, when that is no more than last time.
+func uploadLogSoFar(log, url string, sent int64) (int64, error) {
+	f, err := os.Open(log)
+	if err != nil {
+		return sent, fmt.Errorf("open log: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return sent, fmt.Errorf("stat log: %w", err)
+	}
+	size := info.Size()
+	keep := cutAtLine(f, min(size, int64(maxLogUploadBytes-logMarkerReserve)))
+	if keep <= sent {
+		return sent, nil
+	}
+	if size <= maxLogUploadBytes-logMarkerReserve {
+		size = keep // only a line still being written is left out: the marker says log so far, not a cut
+	}
+	return keep, putLogPrefix(f, keep, size, url, 0)
 }
 
 // uploadTransport is a clone of http.DefaultTransport with a bounded DialContext (uploadDialTimeout's doc) and

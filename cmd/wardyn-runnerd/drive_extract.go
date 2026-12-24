@@ -258,13 +258,15 @@ func (c *driveOpenCopy) addFile(root *os.Root, tr *tar.Reader, h *tar.Header, na
 	return nil
 }
 
-// finishSent is finish after a write back that sent everything: a folder that changed after the send stays.
-func (d *driveOpenDest) finishSent(out io.Writer, s driveOpenSent) {
-	if n := d.changed(s, ".") + d.vanished(s); n > 0 {
-		fmt.Fprintf(out, "The folder %s is kept: %s in it changed after it was sent and did not go back.\n", d.shown, driveOpenCount(n, "item", "items"))
-		return
+// finishSent is finish after a write back that sent everything: a folder that changed after the send stays, and
+// left is how many items in it did.
+func (d *driveOpenDest) finishSent(out io.Writer, s driveOpenSent) (left int) {
+	if left = d.changed(s, ".") + d.vanished(s); left > 0 {
+		fmt.Fprintf(out, "The folder %s is kept: %s in it changed after it was sent and did not go back.\n", d.shown, driveOpenCount(left, "item", "items"))
+		return left
 	}
 	d.finish(out)
+	return 0
 }
 
 // vanished is how many sent items are no longer in the folder; a folder that went counts once, with all it held.

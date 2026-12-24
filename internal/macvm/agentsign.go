@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
 )
 
@@ -97,10 +98,10 @@ func AgentSigningIdentity(ctx context.Context, dir string) (*x509.Certificate, e
 		return nil, err
 	}
 	// The key first: the certificate is what says the identity is made.
-	if err := writeFileAtomic(filepath.Join(dir, agentSigningKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+	if err := atomicfile.Write(filepath.Join(dir, agentSigningKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, agentSigningCert), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+	if err := atomicfile.Write(filepath.Join(dir, agentSigningCert), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
 		return nil, err
 	}
 	return x509.ParseCertificate(der)
@@ -145,27 +146,6 @@ func checkAgentSigningKey(path string, cert *x509.Certificate) error {
 		return fmt.Errorf("%s is not the certificate's key", path)
 	}
 	return nil
-}
-
-// writeFileAtomic writes b to path, at mode, through a temp file and a rename.
-func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }
 
 // AgentRequirement is the designated requirement of a guest agent signed with cert: the identifier, and

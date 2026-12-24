@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -150,13 +151,7 @@ func (r *guestReady) accepted(batch []types.AuditEvent) {
 		if !groundtruth.IsGuestProbe(ev.Action, ev.Data, r.probe) {
 			continue
 		}
-		tmp := r.path + ".tmp"
-		if err := os.WriteFile(tmp, nil, 0o600); err != nil {
-			slog.Error("wardyn-tetragon-ingest: cannot write the ready file", slog.Any("err", err))
-			return
-		}
-		if err := os.Rename(tmp, r.path); err != nil {
-			_ = os.Remove(tmp)
+		if err := atomicfile.Write(r.path, nil, 0o600); err != nil {
 			slog.Error("wardyn-tetragon-ingest: cannot write the ready file", slog.Any("err", err))
 			return
 		}

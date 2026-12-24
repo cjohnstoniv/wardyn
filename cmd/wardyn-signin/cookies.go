@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 // maxExport caps what one share carries (the 0.10.0 ruling: 512 KiB).
@@ -151,22 +153,7 @@ func cmdImport(args []string, in io.Reader) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".import-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, site+".json")); err != nil {
+	if err := atomicfile.Write(filepath.Join(dir, site+".json"), b, 0o600); err != nil {
 		return err
 	}
 	fmt.Printf("%d\n", len(st.Cookies))

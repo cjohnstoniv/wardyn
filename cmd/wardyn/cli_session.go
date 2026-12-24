@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zalando/go-keyring"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 	"github.com/cjohnstoniv/wardyn/internal/filelock"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -282,21 +283,7 @@ func (f fileStore) save(items map[string]cliItem) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(f.dir, "."+cliSessionFile+".*")
-	if err != nil {
-		return err
-	}
-	_, werr := tmp.Write(body)
-	cerr := tmp.Chmod(0o600)
-	if err := errors.Join(werr, cerr, tmp.Close()); err != nil {
-		_ = os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), f.path()); err != nil {
-		_ = os.Remove(tmp.Name())
-		return err
-	}
-	return nil
+	return atomicfile.Write(f.path(), body, 0o600)
 }
 
 // lockRefresh takes <dir>/cli.lock, waiting up to cliLockWait. Every write of a stored item happens under

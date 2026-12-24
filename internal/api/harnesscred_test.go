@@ -494,16 +494,16 @@ func TestLoginEnv_PinWithNoConfigEnvDoesNotPanic(t *testing.T) {
 }
 
 // listedOwnRowGone is fileSecretStore, whose Get honours the own-row-only read,
-// with an owner's List that still names the roster AWS SSO row: the row was
-// deleted between readAWSSSOBlob's List and its read.
+// with an owner's List that still names every operator row, as if the owner's
+// own row of that name was deleted between a reader's List and its read.
 type listedOwnRowGone struct{ fileSecretStore }
 
 func (s listedOwnRowGone) For(owner string) secretstore.Store {
 	return listedOwnRowGone{s.fileSecretStore.For(owner).(fileSecretStore)}
 }
 
-func (s listedOwnRowGone) List(context.Context) ([]string, error) {
-	return []string{harnessCredSecretName(awsSSOProvider)}, nil
+func (s listedOwnRowGone) List(ctx context.Context) ([]string, error) {
+	return s.fileSecretStore.For("").List(ctx)
 }
 
 // TestReadAWSSSOBlob_PerUserRowGoneAfterListIsAbsent: a member's AWS SSO row
@@ -528,6 +528,36 @@ func TestReadAWSSSOBlob_PerUserRowGoneAfterListIsAbsent(t *testing.T) {
 	}
 	if blob, found, err := s.readAWSSSOBlob(ctx, member); err != nil || !found || blob.AccessToken != "member-access-token-1234567890" {
 		t.Errorf("member's own row: found=%v err=%v access=%q, want the member's", found, err, blob.AccessToken)
+	}
+}
+
+// TestOwnCredentialRowGoneAfterListIsAbsent: a person's Azure DevOps sign-in,
+// Azure DevOps token or model-provider credential deleted after the List reads
+// as absent, never as the operator's row of the same name.
+func TestOwnCredentialRowGoneAfterListIsAbsent(t *testing.T) {
+	ctx := context.Background()
+	sec := listedOwnRowGone{newFileSecretStore()}
+	s := &Server{cfg: Config{Secrets: sec, Now: func() time.Time { return awsSSOTestFixedNow }}}
+	const owner, row, key = "alice@example.com", "row-1", "shared-name"
+	expires := awsSSOTestFixedNow.AddDate(0, 0, 5)
+	for name, v := range map[string]any{
+		adoEntraSecretName(row):  adoEntraBlob{RefreshToken: "operator-refresh", Scopes: []string{"s"}, TenantID: "t", ClientID: "c", Subject: "operator"},
+		adoOwnPATSecretName(row): adoOwnPATBlob{Token: "operator-token", Org: "contoso", ExpiresOn: expires},
+		key:                      "operator-value",
+	} {
+		raw, _ := json.Marshal(v)
+		if err := sec.Put(ctx, name, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, found, err := s.readADOEntraBlob(ctx, owner, row); err != nil || found {
+		t.Errorf("azure devops sign-in: found=%v err=%v, want absent", found, err)
+	}
+	if _, found, err := s.readADOOwnPAT(ctx, owner, row); err != nil || found {
+		t.Errorf("azure devops token: found=%v err=%v, want absent", found, err)
+	}
+	if _, found, err := s.ownSecret(ctx, owner, key); err != nil || found {
+		t.Errorf("model-provider credential: found=%v err=%v, want absent", found, err)
 	}
 }
 

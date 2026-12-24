@@ -223,7 +223,7 @@ func TestRunBuild_AKilledRunBuildsNothing(t *testing.T) {
 // builtImageStore is createDetachStore that also caches a workspace's built image.
 type builtImageStore struct{ *createDetachStore }
 
-func (builtImageStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, *types.ImageBuild) (bool, error) {
+func (builtImageStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, string, *types.ImageBuild) (bool, error) {
 	return true, nil
 }
 

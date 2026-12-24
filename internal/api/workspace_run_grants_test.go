@@ -61,7 +61,7 @@ func (s *fkGrantStore) ClearWorkspaceActiveRun(context.Context, uuid.UUID, uuid.
 func (s *fkGrantStore) SetWorkspaceRecordResult(_ context.Context, _ uuid.UUID, _ string, _ json.RawMessage, _ string, _ uuid.UUID) (types.Workspace, bool, error) {
 	return s.ws, true, nil
 }
-func (s *fkGrantStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, imageRef, _ string, _ *types.ImageBuild) (bool, error) {
+func (s *fkGrantStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, _, imageRef, _ string, _ *types.ImageBuild) (bool, error) {
 	s.mu.Lock()
 	s.built = imageRef
 	s.mu.Unlock()

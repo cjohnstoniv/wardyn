@@ -20,7 +20,7 @@ func TestSetWorkspaceBuiltImage_UnencodableRecordFailsBeforeTheSwap(t *testing.T
 	rec := &types.ImageBuild{Inputs: types.ImageBuildInputs{
 		Features: []types.ImageBuildFeature{{Ref: "f", Options: map[string]any{"v": math.NaN()}}},
 	}}
-	applied, err := store.PG{}.SetWorkspaceBuiltImage(context.Background(), uuid.New(), "", "img", "key", rec)
+	applied, err := store.PG{}.SetWorkspaceBuiltImage(context.Background(), uuid.New(), "", "", "img", "key", rec)
 	if err == nil || applied {
 		t.Fatalf("SetWorkspaceBuiltImage = (%v, %v), want an error and no swap", applied, err)
 	}

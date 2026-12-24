@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 // macOSVMLimitsName is the file in the runner's state directory that keeps the organisation's per-run
@@ -46,29 +48,13 @@ func (m *macOSVMs) saveLimits(cpuMillis, memoryMiB int64) {
 	}
 }
 
-// writeLimits replaces the file whole: a temporary file in the same directory, then a rename.
+// writeLimits replaces the file whole.
 func writeLimits(path string, l savedLimits) error {
 	data, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), macOSVMLimitsName+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return atomicfile.Write(path, data, 0o600)
 }
 
 // prepareLimits is the per-run CPUs and memory (MiB) `macos-vm prepare` sizes its VM at: a flag that is

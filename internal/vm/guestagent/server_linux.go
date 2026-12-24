@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
@@ -398,24 +399,7 @@ func writeFence(dir string, f PauseFence) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, fenceFile)
-	tmp := path + ".tmp"
-	_ = os.Remove(tmp)
-	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = fh.Write(b)
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return atomicfile.Write(filepath.Join(dir, fenceFile), b, 0o600)
 }
 
 // writeFile writes a managed file: created fresh (an existing one is replaced, never followed), root's

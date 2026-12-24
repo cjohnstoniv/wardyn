@@ -883,6 +883,25 @@ func TestExec_RecordingChoiceInspectFailure(t *testing.T) {
 			t.Fatalf("a refused exec still created %v", f.lastExecCmd)
 		}
 	})
+	t.Run("an answer with no config refuses", func(t *testing.T) {
+		f := newFakeDocker()
+		f.images["busybox:latest"] = true
+		d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", Record: true})
+		sb, err := d.CreateSandbox(context.Background(), testSpec())
+		if err != nil {
+			t.Fatalf("CreateSandbox: %v", err)
+		}
+		f.mu.Lock()
+		f.containers[sb.Ref].cfg = nil
+		f.lastExecCmd = nil
+		f.mu.Unlock()
+		if _, err := d.Exec(context.Background(), sb.Ref, []string{"claude"}); !errors.Is(err, runner.ErrRecordingChoiceUnknown) {
+			t.Fatalf("Exec = %v, want ErrRecordingChoiceUnknown", err)
+		}
+		if f.lastExecCmd != nil {
+			t.Fatalf("the refused exec still created %v", f.lastExecCmd)
+		}
+	})
 	t.Run("recording off never inspects", func(t *testing.T) {
 		f, err := start(t, false, 2)
 		if err != nil {

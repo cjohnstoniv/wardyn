@@ -290,7 +290,8 @@ func adoEntraValidRowID(rowID string) bool {
 // The LIST comes first and is the whole reason this is not a one-liner: the
 // owner view's Get falls back to the operator's row by contract, so without the
 // list an operator's captured session would be served to any member who has
-// captured nothing. For("").List() is never consulted, so the owner's own rows
+// captured nothing. The Get then runs under secretstore.GrantRead(ctx, true), so
+// a row deleted after the List reads as absent too. For("").List() is never consulted, so the owner's own rows
 // are all this can see. An empty owner is refused outright rather than read as
 // the operator namespace: this credential is per-person by construction, and
 // there is no principal to read it for.
@@ -334,7 +335,8 @@ func (s *Server) readEntraBlob(ctx context.Context, owner string, ec entraCaptur
 	if !slices.Contains(own, name) {
 		return adoEntraBlob{}, false, nil
 	}
-	raw, err := st.Get(ctx, name)
+	readCtx, _ := secretstore.GrantRead(ctx, true) // own row only, even when it is deleted after the List
+	raw, err := st.Get(readCtx, name)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return adoEntraBlob{}, false, nil
 	}

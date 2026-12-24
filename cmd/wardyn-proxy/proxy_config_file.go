@@ -6,8 +6,8 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 )
 
@@ -60,31 +60,9 @@ func StageProxyConfig(src, dst string) error {
 		return fmt.Errorf("wardyn-proxy: stage config: invalid config JSON from %s: %w", src, err)
 	}
 
-	dstDir := filepath.Dir(dst)
-	tmp, err := os.CreateTemp(dstDir, ".wardyn-proxy-config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("wardyn-proxy: stage config: create temp file in %s: %w", dstDir, err)
-	}
-	tmpPath := tmp.Name()
-	// Best-effort cleanup: a no-op once the rename below succeeds, and the
-	// only recourse if any step before it fails.
-	defer os.Remove(tmpPath)
-
-	if _, werr := tmp.Write(data); werr != nil {
-		tmp.Close()
-		return fmt.Errorf("wardyn-proxy: stage config: write %s: %w", tmpPath, werr)
-	}
-	if cerr := tmp.Close(); cerr != nil {
-		return fmt.Errorf("wardyn-proxy: stage config: close %s: %w", tmpPath, cerr)
-	}
-	// Chmod BEFORE rename: renaming first would leave a window in which dst
-	// exists at the temp file's mode (os.CreateTemp's 0600, owner-writable)
-	// rather than the read-only stagedConfigMode.
-	if cerr := os.Chmod(tmpPath, stagedConfigMode); cerr != nil {
-		return fmt.Errorf("wardyn-proxy: stage config: chmod %s: %w", tmpPath, cerr)
-	}
-	if rerr := os.Rename(tmpPath, dst); rerr != nil {
-		return fmt.Errorf("wardyn-proxy: stage config: rename %s to %s: %w", tmpPath, dst, rerr)
+	// The mode is set before the rename: the other way round dst would exist for a moment owner-writable.
+	if err := atomicfile.Write(dst, data, stagedConfigMode); err != nil {
+		return fmt.Errorf("wardyn-proxy: stage config: write %s: %w", dst, err)
 	}
 	return nil
 }
