@@ -332,8 +332,8 @@ require_admin_token() {
 }
 
 # Member mode (WARDYN_USER_DESKTOP) asserts the developer is never an admin, and the admin token is what keeps it so:
-# without one, compose substitutes the PUBLISHED demo token, which wardynd only warns about on a loopback bind, so
-# every local account could act as operator. Until MDM has delivered secret.env with a real token, refuse to bring
+# without one, compose substitutes the PUBLISHED demo token, which wardynd refuses to start member mode with, so
+# the stack would restart in a loop. Until MDM has delivered secret.env with a real token, refuse to bring
 # the stack up; `down` above still stops an incomplete install. Each value is taken from the process environment
 # (secret.env included) when it is set there, else from the envelope, the order compose uses. The truthy spellings
 # are wardynd's own, and a WARDYN_USER_DESKTOP that is neither on nor off is refused.
