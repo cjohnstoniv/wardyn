@@ -745,7 +745,7 @@ k8s:
   # into the manifest when this is empty, and it is the same class of leak as the
   # default-ServiceAccount binding the chart already refuses outright.
   # Empty also means run pods sit in the same namespace as wardynd, which is why
-  # the control-plane NetworkPolicy withholds ssh/uiSandbox from wardyn.managed
+  # the control-plane NetworkPolicy withholds http/ssh/uiSandbox from wardyn.managed
   # pods (see networkPolicy.ingress.from).
   runsNamespace: ""
   # Accept the ceiling above. k8s.enabled with an EMPTY runsNamespace, or one naming the release namespace, is refused
@@ -1054,19 +1054,18 @@ networkPolicy:
     # NEVER applied to service.internalPort: the proxy-facing TLS listener has
     # its own rule (this namespace + k8s.runsNamespace), so a peer you add here
     # for the console cannot reach the port credentials are resolved on.
-    # Empty => `podSelector: {}`, i.e. all pods in THIS namespace only; add peers
-    # (e.g. your ingress controller's namespace) to widen. Do NOT widen with a
+    # Empty => all pods in THIS namespace except run pods (labelled
+    # wardyn.managed); add peers (e.g. your ingress controller's namespace) to widen. Do NOT widen with a
     # bare `namespaceSelector: {}` — that means ALL namespaces, not this one.
     #
-    # ssh.enabled / uiSandbox.enabled get a SECOND rule from this same list,
-    # with one rewrite: a bare `podSelector: {}` entry (the "keep the default
-    # same-namespace peer and add mine" idiom) becomes "every pod in this
-    # namespace EXCEPT ones labelled wardyn.managed". SSH and the UI-sandbox
-    # gateway are operator/human surfaces, and with k8s.runsNamespace empty (the
-    # default) a run's agent pod and proxy sidecar are in THIS namespace — so
-    # without that rewrite the catch-all peer hands them both ports. Every other
-    # peer shape you write (ipBlock, namespaceSelector, a podSelector with
-    # labels) is passed through untouched to both rules.
+    # ssh.enabled / uiSandbox.enabled add their ports for this same list. A bare
+    # `podSelector: {}` entry (the "keep the default same-namespace peer and add
+    # mine" idiom) becomes the default: every pod in this namespace EXCEPT ones
+    # labelled wardyn.managed. The console, SSH and the UI-sandbox gateway are
+    # operator/human surfaces, and under k8s.allowRunsInReleaseNamespace a run's
+    # agent pod and proxy sidecar are in THIS namespace; the proxy uses
+    # service.internalPort only. Every other peer shape you write (ipBlock,
+    # namespaceSelector, a podSelector with labels) is passed through untouched.
     from: []
   egress:
     # Additional NetworkPolicy egress rules (e.g. OIDC issuer, SIEM webhooks).

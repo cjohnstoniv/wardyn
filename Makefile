@@ -961,7 +961,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$pon" | grep -A1 "name: WARDYN_RECORDING_STORE" | grep -q 'value: "fs"' || { echo "chart with persistence on no longer selects the fs store"; exit 1; }; \
 	echo "$$pon" | grep -A1 "name: WARDYN_RECORDING_DIR" | grep -q 'value: "/data/recordings"' || { echo "chart with persistence on left WARDYN_RECORDING_DIR off the persistent mount"; exit 1; }; \
 	echo "$$pon" | grep -A15 "kind: PersistentVolumeClaim" | grep -q "helm.sh/resource-policy: keep" || { echo "the persistence PVC lost helm.sh/resource-policy: keep — turning persistence off (as HA requires) or uninstalling would delete every fs recording and the audit quarantine"; exit 1; }; \
-	echo "$$out" | grep -q "podSelector: {}" || { echo "chart ingress default is not same-namespace"; exit 1; }; \
+	echo "$$out" | grep -A5 "^    - from:" | grep -q "key: wardyn.managed" || { echo "chart ingress default is not same-namespace minus run pods"; exit 1; }; \
 	echo "$$out" | grep -A4 "podSelector:" | grep -q "app.kubernetes.io/component: control-plane" || { echo "NetworkPolicy podSelector no longer pins to the control-plane pod — a sandbox pod with a matching name+instance label would inherit wardynd's own egress"; exit 1; }; \
 	[ "$$(echo "$$out" | grep -c 'namespaceSelector: {}')" = "1" ] || { echo "unexpected namespaceSelector: {} peer (only the DNS egress rule may be cluster-wide)"; exit 1; }; \
 	[ "$$(echo "$$out" | grep -c 'automountServiceAccountToken: false')" = "2" ] || { echo "default render does not show automount:false exactly twice (the created ServiceAccount object + the pod spec) — k8s.enabled and ssh.enabled both default off, so both must still default-deny the API server token"; exit 1; }; \
@@ -1514,24 +1514,20 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	@helm template wardyn ./deploy/helm/wardyn --set env.WARDYN_SSO_ONLY=true --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_OIDC_ISSUER=https://issuer.example --set env.WARDYN_OIDC_OPERATOR_EMAILS=a@example.com 2>&1 | grep -q "WARDYN_SSO_ONLY in env/extraEnv is set together with an admin token" || { echo "chart no longer refuses env.WARDYN_SSO_ONLY=true alongside an admin token — the daemon reads that variable as the sso-only posture and would refuse to boot"; exit 1; }
 	@helm template wardyn ./deploy/helm/wardyn --set env.WARDYN_SSO_ONLY=yes --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_OIDC_ISSUER=https://issuer.example --set env.WARDYN_OIDC_OPERATOR_EMAILS=a@example.com 2>&1 | grep -q "WARDYN_SSO_ONLY in env/extraEnv is set together with an admin token" || { echo "chart no longer refuses env.WARDYN_SSO_ONLY=yes alongside an admin token — the daemon reads that variable as the sso-only posture and would refuse to boot"; exit 1; }
 	@# ── R5 W4-deploy: refusals and invariants added in the 0.7 hardening wave ──
-	@# F018/F193: ssh + the UI-sandbox gateway are OPERATOR/HUMAN ports, and
-	@# k8s.runsNamespace defaults to EMPTY — runs land in THIS namespace, so the
-	@# http rule's `podSelector: {}` peer (every pod here) covers every agent pod
-	@# and proxy sidecar. Ingress rules are additive, so those two ports must ride
-	@# a rule whose peer EXCLUDES wardyn.managed pods, or the invariant the
-	@# runsNamespace-differs rule states ("never ssh, never the UI gateway") holds
-	@# only in the configuration almost nobody is in.
+	@# F018/F193: http, ssh and the UI-sandbox gateway are OPERATOR/HUMAN ports, and with
+	@# k8s.allowRunsInReleaseNamespace runs land in THIS namespace, so a bare `podSelector: {}`
+	@# peer (every pod here) covers every agent pod and proxy sidecar. The peer for these ports
+	@# must EXCLUDE wardyn.managed pods; a run's proxy uses the internal TLS port only.
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set ssh.enabled=true --set ssh.advertiseHost=h.example --set uiSandbox.enabled=true --set uiSandbox.advertiseURL=https://u.example); \
-	for port in ssh ui; do \
+	for port in http ssh ui; do \
 		rule=$$(echo "$$out" | awk -v p="port: $$port" '/^    - from:/{r=""} {r=r"\n"$$0} $$0 ~ p {print r; exit}'); \
 		echo "$$rule" | grep -q 'key: wardyn.managed' || { echo "the NetworkPolicy rule granting $$port does not exclude wardyn.managed pods — with k8s.runsNamespace empty (the default) every agent pod and proxy sidecar in this namespace can reach an operator/human port"; exit 1; }; \
 		echo "$$rule" | grep -q 'operator: DoesNotExist' || { echo "the $$port rule names wardyn.managed but not DoesNotExist — a matchLabels/Exists selector would ADMIT run pods instead of excluding them"; exit 1; }; \
 		echo "$$rule" | grep -q 'podSelector: {}' && { echo "the $$port rule still carries the bare same-namespace podSelector — that peer IS every run pod"; exit 1; } || true; \
-	done; \
-	echo "$$out" | grep -q 'podSelector: {}' || { echo "the http rule lost its same-namespace default peer — a run's proxy sidecar in this namespace could no longer call back for mints/approvals/recording uploads"; exit 1; }
+	done
 	@# ...and the same when the operator supplies their own peer list in the
 	@# documented "keep the default peer, add mine" shape (deploy/kind/quickstart.sh,
-	@# the chart README): the bare catch-all is rewritten for the ssh/ui rule, every
+	@# the chart README): the bare catch-all is rewritten to exclude run pods, every
 	@# other peer they wrote is passed through untouched.
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set ssh.enabled=true --set ssh.advertiseHost=h.example --set-json 'networkPolicy.ingress.from=[{"podSelector":{}},{"ipBlock":{"cidr":"172.18.0.0/16"}}]'); \
 	rule=$$(echo "$$out" | awk '/^    - from:/{r=""} {r=r"\n"$$0} /port: ssh/{print r; exit}'); \

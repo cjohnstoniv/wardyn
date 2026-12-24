@@ -826,7 +826,7 @@ helm upgrade --install wardyn ./deploy/helm/wardyn -n wardyn \
 
 ## Split SSH exposure
 
-- `ssh.enabled` adds an SSH port to wardynd's EXISTING Service (no second Service object), so by default SSH shares whatever exposure HTTP has (`service.type`, `networkPolicy.ingress.from`). Run pods are excluded from the same-namespace peers for the SSH port.
+- `ssh.enabled` adds an SSH port to wardynd's EXISTING Service (no second Service object), so by default SSH shares whatever exposure HTTP has (`service.type`, `networkPolicy.ingress.from`). Run pods are excluded from the same-namespace peers for the HTTP and SSH ports.
 - To expose SSH differently — e.g. its own `LoadBalancer` while HTTP stays internal `ClusterIP` — bring your own minimal Service targeting the same pods:
 
 ```yaml
@@ -923,7 +923,7 @@ extraObjects:
 ## Scraping `/metrics` through the NetworkPolicy
 
 - `GET /metrics` needs the admin bearer token ([docs/operations/monitoring.md](../../../docs/operations/monitoring.md)) — and on Kubernetes it also needs a route.
-- The chart's default-deny NetworkPolicy admits **this namespace only**, so a Prometheus running in a `monitoring` namespace is dropped before it reaches wardynd, which is indistinguishable from a target that is down.
+- The chart's default-deny NetworkPolicy admits **this namespace only** (run pods excepted), so a Prometheus running in a `monitoring` namespace is dropped before it reaches wardynd, which is indistinguishable from a target that is down.
 - `networkPolicy.ingress.from` **REPLACES** that same-namespace default rather than adding to it, so name every peer that must reach the pod:
 
 ```yaml
