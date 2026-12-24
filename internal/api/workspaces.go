@@ -763,7 +763,7 @@ func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ws.Attachments, ws.BaseImageID = atts, baseImageID
-		imageChanged = !baseImageEqual(prevImage, req.BaseImage) && !samePrewrappedRow(prevImage, prevImageID, baseImageID)
+		imageChanged = baseImageChanged(prevImage, req.BaseImage, prevImageID, baseImageID)
 		if sourcesChanged {
 			// New CONTENT: everything reviewed against the old sources is stale.
 			// (Tier-1 contracts are untouched — they live on the sources.)
@@ -888,11 +888,15 @@ func baseImageEqual(a, b *types.WorkspaceBaseImage) bool {
 	return a.Kind == b.Kind && a.Image == b.Image && slices.Equal(a.Steps, b.Steps)
 }
 
-// samePrewrappedRow reports whether a workspace whose base prev was read back from the prewrapped row prevID
-// attaches that row again. It is then the same image whatever kind the request spells: a base naming a ready
-// prewrapped image attaches its row (readyPrewrappedBase) and is read back with that row's kind.
-func samePrewrappedRow(prev *types.WorkspaceBaseImage, prevID, id *uuid.UUID) bool {
-	return prewrappedBase(prev) && prevID != nil && id != nil && *prevID == *id
+// baseImageChanged reports whether an edit moves a workspace to another image. The attached rows decide when there are
+// two: a row is one image, and a base naming a ready prewrapped image attaches that image's row whatever kind the
+// request spells (readyPrewrappedBase). So a save of the same choice is a change once its image became prewrapped, and
+// none when it is read back with that row's kind. With a row missing on either side the choices are compared.
+func baseImageChanged(prev, req *types.WorkspaceBaseImage, prevID, id *uuid.UUID) bool {
+	if prevID != nil && id != nil {
+		return *prevID != *id
+	}
+	return !baseImageEqual(prev, req)
 }
 
 // handleSetWorkspaceLLMCred binds (or clears) the operator-owned model/harness
