@@ -978,7 +978,8 @@ commands are the ones in "Back them up" and "Restore them", and in
   - An empty environment value is ignored, so `WARDYN_AUDIT_SPOOL=` keeps the default path. Only the flag `-audit-spool=`
     (empty) disables the spool. With no spool a failed write is logged only (`AUDIT WRITE FAILED`).
   - A spool that cannot be opened at boot is also absent: one WARN, `audit spool unavailable (failed audit writes will
-    be logged only)`, and wardynd carries on.
+    be logged only)`, and wardynd carries on. With `WARDYN_AUDIT_STRICT` on, wardynd refuses to start instead and names
+    the path; `-audit-spool=` (empty) is how to run strict audit without a spool.
   - When the append itself fails (a full disk, a failed write or fsync), wardynd logs
     `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)` at ERROR with the action. That event is not durably kept (a failed
     fsync can still leave its line on disk): alert on that line.

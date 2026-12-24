@@ -231,7 +231,7 @@ func run() error {
 	denials := &audit.DenialCoalescer{}
 	maskScopes := &maskScope{}
 	sealSrc := newAuditSealSource(sealModeOf(f)) // validated by validateBootPosture above
-	maskedRec, fan, auditSpool, auditDrainRec, err := buildAuditChain(rootCtx, *f.auditSinks, *f.auditSpool, *f.auditSource, pool, maskReg, sealSrc, serveChain{scope: maskScopes, denials: denials})
+	maskedRec, fan, auditSpool, auditDrainRec, err := buildAuditChain(rootCtx, *f.auditSinks, *f.auditSpool, *f.auditSource, pool, maskReg, sealSrc, serveChain{scope: maskScopes, denials: denials, strict: *f.auditStrict})
 	if err != nil {
 		return err
 	}
