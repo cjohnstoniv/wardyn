@@ -286,4 +286,6 @@ type Server struct {
 	// real ~35s budget. Zero (the default) means "use backgroundShutdownBudget".
 	// See background.go; signInCaptureKillGrace is ssotoken.go's (tests set 0).
 	bgWaitBudget, signInCaptureKillGrace time.Duration
+	// strandGrace overrides strandedDispatchGrace for this server only (tests); zero means the constant.
+	strandGrace time.Duration
 }

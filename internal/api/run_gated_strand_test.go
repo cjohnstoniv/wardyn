@@ -624,7 +624,9 @@ func TestGatedStrand_S17StartLeftByAFailedWrite(t *testing.T) {
 	t.Run("pod gone", func(t *testing.T) {
 		run := strandGateRun(false, "")
 		srv, rn, fake, _ := strandGateFixture(t, run, runner.Status{State: types.RunStopped, Message: "sandbox not found"})
+		srv.strandGrace = time.Millisecond
 		strandGateSweep(t, srv, fake)
+		srv.WaitBackground()
 		seen := fake.seen()
 		if seen.run.State != types.RunFailed || !strings.Contains(seen.hint, "never exec'd") {
 			t.Fatalf("state %s, hint %q; want the strand guard's FAILED end", seen.run.State, seen.hint)

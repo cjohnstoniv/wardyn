@@ -431,7 +431,7 @@ func TestRunWatcherSweeper_PeriodicallyReapsUndispatchedOrphans(t *testing.T) {
 // close: a claimed non-interactive TASK run with a sandbox_ref but NO agent_exec_id
 // (a crash between SetSandboxRef and Exec) must be finalized FAILED — NOT re-watched
 // — even when it is YOUNG (well inside undispatchedGrace). Its dispatcher held the
-// watcher lease continuously, so a stale-lease claim proves the dispatcher is gone
+// watcher lease and did not stamp it again within the grace after the claim, so it is gone
 // and no agent will ever be exec'd; probing the idle sleep-infinity container would
 // read RUNNING forever and strand it. Counterfactual: with the old age>grace gate a
 // run this young fell through to reconcileWatch and stranded (transitioned stays
@@ -446,10 +446,12 @@ func TestSweepRunWatchers_NeverExecdRunFinalizesWithoutAgeGate(t *testing.T) {
 	cfg.Runner = &fakeRunner{} // AgentStatus would report RUNNING — must not be consulted
 	cfg.Broker = h.broker
 	srv := testServer(t, cfg)
+	srv.strandGrace = time.Millisecond
 
 	if err := srv.sweepRunWatchers(context.Background()); err != nil {
 		t.Fatalf("sweepRunWatchers: %v", err)
 	}
+	srv.WaitBackground()
 	to, got := fake.finalTransition()
 	if !got || to != types.RunFailed {
 		t.Fatalf("a never-exec'd task run must finalize FAILED regardless of age; transitioned=%v to=%q", got, to)

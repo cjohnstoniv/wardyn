@@ -141,11 +141,57 @@ func TestSweepRunWatchers_AnExecRecordedAfterTheClaimKeepsTheRun(t *testing.T) {
 	cfg.Runner = &fakeRunner{}
 	cfg.Broker = h.broker
 	srv := testServer(t, cfg)
+	srv.strandGrace = time.Millisecond
 
 	if err := srv.sweepRunWatchers(context.Background()); err != nil {
 		t.Fatalf("sweepRunWatchers: %v", err)
 	}
+	srv.WaitBackground()
 	if fake.wrote() {
 		t.Error("a run whose dispatcher recorded its agent after the claim was ended from the stale snapshot")
+	}
+}
+
+// graceStampStore is a strandedWriteStore whose lease is stamped by a live dispatcher after the claim: its
+// guarded write lands only when it does not ask about the watcher's heartbeat.
+type graceStampStore struct {
+	*strandedWriteStore
+	asked time.Duration
+}
+
+func (s *graceStampStore) UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, from, to types.RunState, ref, execID string, checkWatcher bool, staleAfter time.Duration) (bool, error) {
+	s.asked = staleAfter
+	if checkWatcher {
+		return false, nil
+	}
+	return s.strandedWriteStore.UpdateRunStateIfStranded(ctx, id, from, to, ref, execID, checkWatcher, staleAfter)
+}
+
+// TestSweepRunWatchers_ADispatcherThatStampsInTheGraceKeepsItsRun: a stale lease alone does not end a run whose
+// agent has not started. The end waits out the grace and asks for a heartbeat no younger than it, so a dispatcher
+// that outlived a database outage keeps its run.
+func TestSweepRunWatchers_ADispatcherThatStampsInTheGraceKeepsItsRun(t *testing.T) {
+	h := newHarness(t)
+	run := execRun(t, "")
+	run.Task = "t"
+	fake := &graceStampStore{strandedWriteStore: &strandedWriteStore{bootReconcileStore: &bootReconcileStore{run: run}}}
+	cfg := baseTestConfig(h, fake)
+	cfg.Runner = &fakeRunner{}
+	cfg.Broker = h.broker
+	srv := testServer(t, cfg)
+	srv.strandGrace = 20 * time.Millisecond
+
+	if err := srv.sweepRunWatchers(context.Background()); err != nil {
+		t.Fatalf("sweepRunWatchers: %v", err)
+	}
+	srv.WaitBackground()
+	if fake.asked != 20*time.Millisecond {
+		t.Errorf("the end asked for a heartbeat older than %s, want the grace", fake.asked)
+	}
+	if fake.wrote() {
+		t.Error("a run whose dispatcher stamped its lease in the grace was ended")
+	}
+	if strandedDispatchGrace <= watcherHeartbeatInterval || strandedDispatchGrace >= watcherLeaseStaleAfter {
+		t.Errorf("strandedDispatchGrace %s must lie between the heartbeat interval and the stale limit", strandedDispatchGrace)
 	}
 }

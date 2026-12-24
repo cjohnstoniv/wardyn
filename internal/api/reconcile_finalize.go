@@ -48,6 +48,7 @@ func (s *Server) reconcileFinalizeExit(ctx context.Context, runID uuid.UUID, to 
 type strandedSnapshot struct {
 	ref, execID  string
 	checkWatcher bool
+	staleAfter   time.Duration // how old the watcher's last heartbeat must be, with checkWatcher
 }
 
 // runStrandedEnder is the optional store write that holds a stranded run's end to its snapshot.
@@ -73,7 +74,7 @@ func (s *Server) casRunStateStranded(ctx context.Context, runID uuid.UUID, from,
 	if from == types.RunRunning && to.IsTerminal() {
 		release = s.FenceRunStarts(ctx, runID)
 	}
-	applied, err := ender.UpdateRunStateIfStranded(ctx, runID, from, to, snap.ref, snap.execID, snap.checkWatcher, watcherLeaseStaleAfter)
+	applied, err := ender.UpdateRunStateIfStranded(ctx, runID, from, to, snap.ref, snap.execID, snap.checkWatcher, snap.staleAfter)
 	release()
 	s.runStateMoved(runID, from, to, applied)
 	return applied, err
