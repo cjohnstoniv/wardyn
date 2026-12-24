@@ -55,7 +55,7 @@ export const RUNNERS = {
   REVOKE: "Revoke",
   REVOKE_TITLE: (name: string) => `Revoke ${name}?`,
   REVOKE_BODY:
-    "Every run on it ends now, and their credentials are revoked at once. Its runner stops their network now, or when it next connects if it's offline. To use this computer again, its owner registers it again.",
+    "Every run on it ends now, and Wardyn issues them no more credentials. Its runner stops their network now, or when it next connects if it's offline. To use this computer again, its owner registers it again.",
   OFF_TITLE: "Runners are off",
   OFF_BODY:
     "People can't register their own computers to run their runs. With runners on, each person can register a computer that runs only their own runs, under your policy and audit.",
@@ -163,7 +163,7 @@ export const MY_RUNNER = {
   LAST_SEEN: (when: string) => `Last seen ${when}`,
   ROOTS_HINT: "Runs on it can use folders inside these only. They're set on the computer itself.",
   REVOKE_OWN_BODY:
-    "Runs on it end now, and their credentials are revoked. Its runner stops their network now, or when it next connects. To use this computer again, register it again.",
+    "Runs on it end now, and Wardyn issues them no more credentials. Its runner stops their network now, or when it next connects. To use this computer again, register it again.",
   FETCH_FAILED: "Couldn't load your runners.",
   REVOKED_BY: (name: string, who: string, when: string) => `${name} was revoked by ${who} ${when}. Register it again to use it.`,
 } as const;
