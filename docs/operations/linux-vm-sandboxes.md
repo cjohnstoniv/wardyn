@@ -24,7 +24,7 @@
 | Confinement | The VM boundary, which the runner treats as the `CC3` family (hardware virtualisation). The run's recorded `confinement_class` stays the one it asked for |
 | Network | On a Docker runner, QEMU's only link is the network relay (`wardyn-vmnet`), which hands connections to allowed hosts to the run's proxy. A Kubernetes VM pod has no relay yet |
 | Proxy variables | `HTTPS_PROXY`, `HTTP_PROXY` and `WARDYN_PROXY_URL` name the run's proxy. The relay carries a connection to the proxy itself unchanged, and the proxy checks what is sent on it as it checks a container's |
-| Open connections | The relay holds at most 1,024 per run on port 80, and 1,024 more on the other granted ports. One past either is refused and reported as `tunnel-limit`; the cap does not evict existing connections; lower process or container resource limits can bind first |
+| Open connections | The relay holds at most 1,024 per run on port 80, and 1,024 on other granted ports. One past either is refused and reported as `tunnel-limit`; existing connections stay; lower process or container limits can bind first |
 | Refused traffic | A port or host not allowed, a raw IP or an outside DNS resolver: a deny decision each. Dropped IPv6 and ICMP frames: one row a second per kind, with a repeat count. Global IPv6 connects find no route |
 | Output | The harness's output is kept on the VM's disk, at most 64 MiB, with a closing line that says so |
 | AWS sign-ins | Ending a run wipes `~/.aws/sso/cache` and `~/.aws/cli/cache` in the guest, and the run record says when it cannot |
