@@ -1126,9 +1126,8 @@ podAnnotations: {}
 # waits for (a run launch, a superseded sign-in's teardown and revokes: up to 50s), then
 # the audit sinks' final flush (the webhook sink's own timeout: 15s). The
 # Kubernetes default of 30s can SIGKILL a teardown mid-KillSandbox, leaving
-# the run KILLED with its sandbox still up and no run.kill row. Keep it at 85
-# or above. 0 is not supported: the template's `| default` treats an explicit
-# 0 the same as unset and falls back to the chart default.
+# the run KILLED with its sandbox still up and no run.kill row. The chart
+# raises any lower value to 85, and the install notes say so (0 counts as unset).
 terminationGracePeriodSeconds: 85
 
 # Pod-level security context. distroless:nonroot runs as uid/gid 65532.
