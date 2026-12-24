@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -92,7 +93,7 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 		open, operr := f.Stat()
 		cur, curerr := statSpool(a.path)
 		if operr == nil && errors.Is(curerr, fs.ErrNotExist) {
-			if err := a.restoreDeleted(open.Size()); err != nil {
+			if err := a.restoreDeleted(open.Size()); err != nil && !errors.Is(err, errSpoolReplaced) {
 				unlock()
 				return nil, false, err
 			}
@@ -118,17 +119,19 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 
 // restoreDeleted makes the spool again after someone deleted its file: a.f still holds the file, size bytes of it, so
 // what waits in it is copied to a new one, and no event is lost. The caller then finds a.f replaced, as after another
-// process's rewrite. A spool another process made meanwhile is left alone. After an error the file is still missing
-// and a.f still holds the events, so the next lock tries again.
+// process's rewrite. A spool another process made meanwhile is left alone, and is errSpoolReplaced. After any other
+// error the file is still missing and a.f still holds the events, so the next lock tries again.
 //
 // Caller must hold a.mu and the lock of a.f.
 func (a *AuditSpool) restoreDeleted(size int64) error {
 	from := min(a.consumed, size)
-	tmp := a.path + ".restore"
-	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	// A new name each time: a process that dies after the link leaves a second name for the live spool, and opening
+	// that one to write would empty it.
+	tf, err := os.CreateTemp(filepath.Dir(a.path), filepath.Base(a.path)+".restore-*")
 	if err != nil {
 		return err
 	}
+	tmp := tf.Name()
 	defer os.Remove(tmp)
 	defer tf.Close()
 	if err := a.stageRewrite(tf, nil, from, size); err != nil {
@@ -137,14 +140,20 @@ func (a *AuditSpool) restoreDeleted(size int64) error {
 	a.writeSpoolCursor(0) // it describes the deleted file
 	log := slog.With(slog.String("path", a.path), slog.Int64("waiting_bytes", size-from))
 	err = os.Link(tmp, a.path) // not a rename, which would replace a spool made meanwhile
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		// A filesystem with no hard links. The copy took a while, so the path is looked at again.
+		if _, serr := os.Lstat(a.path); errors.Is(serr, fs.ErrNotExist) {
+			err = os.Rename(tmp, a.path)
+		} else if serr == nil {
+			err = fs.ErrExist
+		}
+	}
 	if errors.Is(err, fs.ErrExist) {
 		log.Error("wardynd: the audit spool file was deleted while wardynd had it open, and another one took its place; the events that waited in the deleted one are lost")
-		return nil
+		return errSpoolReplaced
 	}
-	if err != nil { // a filesystem with no hard links
-		if err := os.Rename(tmp, a.path); err != nil {
-			return err
-		}
+	if err != nil {
+		return err
 	}
 	log.Error("wardynd: the audit spool file was deleted while wardynd had it open; it was made again with the events that still waited in it")
 	a.dirUnsynced = true
@@ -188,7 +197,7 @@ var errSpoolReplaced = errors.New("the spool file was replaced while it was in u
 
 // keepNamed answers whether what was just written to a.f is in the spool: the file can be deleted after tryLockFile
 // looked. A deleted one is made again, the new line with it. One replaced by another file cannot be, so that is an
-// error. No process that takes the lock replaces it here.
+// error, and so is not knowing. No process that takes the lock replaces it here.
 //
 // Caller must hold a.mu and the file lock.
 func (a *AuditSpool) keepNamed() error {
@@ -203,7 +212,7 @@ func (a *AuditSpool) keepNamed() error {
 	if err == nil && !os.SameFile(open, cur) {
 		return errSpoolReplaced
 	}
-	return nil // a failed lookup says nothing against a file that was at the path before the write
+	return err
 }
 
 // catchUp brings the cursor and the count of waiting lines in step with the spool's size on disk. Lines another

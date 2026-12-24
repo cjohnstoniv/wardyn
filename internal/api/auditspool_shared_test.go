@@ -500,6 +500,27 @@ func TestAuditSpoolFileDeletedDuringAnAppend(t *testing.T) {
 	}
 }
 
+// An append whose file is deleted under it, and whose name another process takes before the copy is published, fails.
+func TestAuditSpoolRestoreFindsAnotherSpool(t *testing.T) {
+	path, daemon, _ := spoolPair(t)
+	if err := daemon.Append(newTestEvent("run.create")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".restore-1", nil, 0o600); err != nil { // an interrupted restore's
+		t.Fatal(err)
+	}
+	if err := daemon.restoreDeleted(daemon.counted); !errors.Is(err, errSpoolReplaced) {
+		t.Errorf("restoreDeleted beside a spool at the path = %v, want errSpoolReplaced", err)
+	}
+	left, err := filepath.Glob(path + ".restore-*")
+	if err != nil || len(left) != 1 {
+		t.Errorf("staging files %q (err %v), want the interrupted one alone", left, err)
+	}
+	if daemon.Lines() != 1 {
+		t.Errorf("%d lines waiting, want the spool untouched with 1", daemon.Lines())
+	}
+}
+
 // An append that cannot read the spool's last byte puts a newline first, so a torn tail does not take the event
 // with it, and the count is right again once the file can be read.
 func TestAuditSpoolAppendWhenTheLastByteCannotBeRead(t *testing.T) {
