@@ -496,14 +496,14 @@ func TestParseMemberMountPolicy_FailsClosed(t *testing.T) {
 		})
 	}
 
-	p, warns, err := ParseUserMountPolicy("/srv/projects, /srv/scratch", `{"Alice@corp.example": ["/srv/alice"]}`, "/srv/projects", "/srv/projects/vendor")
+	p, warns, err := ParseUserMountPolicy("/srv/projects, /srv/scratch", `{"Auth0|Alice": ["/srv/alice"]}`, "/srv/projects", "/srv/projects/vendor")
 	if err != nil {
 		t.Fatalf("valid config: %v", err)
 	}
 	if len(warns) != 0 {
 		t.Errorf("warnings = %v, want none for narrow roots", warns)
 	}
-	if got := p.RootsFor("alice@corp.example"); len(got) != 1 || got[0] != "/srv/alice" {
+	if got := p.RootsFor("auth0|alice"); len(got) != 1 || got[0] != "/srv/alice" {
 		t.Errorf("RootsFor = %v, want the lowercased map entry", got)
 	}
 	if got := p.RootsFor("bob"); len(got) != 2 {
@@ -540,6 +540,20 @@ func TestParseMemberMountPolicy_WarnsOnWideRoots(t *testing.T) {
 	}
 	if len(warns) == 0 {
 		t.Error("a per-member root of / produced no warning")
+	}
+}
+
+// A per-member entry is found by the OIDC sub alone, so one keyed by an email must not be silent.
+func TestParseMemberMountPolicy_WarnsOnAnEmailKey(t *testing.T) {
+	p, warns, err := ParseUserMountPolicy("/srv/projects", `{"Bob@corp.example": [], "auth0|alice": []}`, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], `"bob@corp.example"`) {
+		t.Fatalf("warnings = %q, want one naming the email key", warns)
+	}
+	if got := p.RootsFor("auth0|bob"); len(got) != 1 {
+		t.Fatalf("RootsFor(bob's sub) = %v, want the shared root", got)
 	}
 }
 

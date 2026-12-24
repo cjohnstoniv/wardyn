@@ -106,7 +106,8 @@ type UserMountPolicy struct {
 	// override. A principal with an entry uses ONLY that entry — per-member
 	// REPLACES shared, since it exists to be the more restrictive control,
 	// and a union would make adding a row widen rather than narrow. Keys are
-	// lowercased principals (OIDC sub or email).
+	// lowercased principals, the OIDC sub that owns a workspace; an email is
+	// never looked up.
 	RootsByPrincipal map[string][]string
 	// WritableRoots (WARDYN_USER_WRITABLE_ROOTS) is where a member may mark
 	// their own mount writable. Empty = nowhere.
@@ -678,8 +679,9 @@ func parseRootList(name, raw string) ([]string, error) {
 	return out, nil
 }
 
-// bootWarnings returns notices for the two roots that are allowed (WARN, not
-// refuse) but don't bound what an operator setting them expects. They're
+// bootWarnings returns a notice for a per-member key that looks like an email
+// (RootsByPrincipal), and one for each of the two roots that are allowed (WARN,
+// not refuse) but don't bound what an operator setting them expects. They're
 // warned about for OPPOSITE reasons and get OPPOSITE sentences — a merged
 // sentence would send an operator hunting the wrong failure:
 //
@@ -719,6 +721,9 @@ func (p UserMountPolicy) bootWarnings() []string {
 	check("WARDYN_USER_WRITABLE_ROOTS", p.WritableRoots)
 	for _, principal := range slices.Sorted(maps.Keys(p.RootsByPrincipal)) {
 		check("WARDYN_USER_WORKSPACE_ROOTS_MAP["+principal+"]", p.RootsByPrincipal[principal])
+		if strings.Contains(principal, "@") {
+			out = append(out, fmt.Sprintf("WARDYN_USER_WORKSPACE_ROOTS_MAP has an entry for %q, which looks like an email: entries match a person's OIDC sub only, so unless that is their sub the entry does nothing and WARDYN_USER_WORKSPACE_ROOTS applies to them", principal))
+		}
 	}
 	return out
 }
