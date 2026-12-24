@@ -745,7 +745,7 @@ func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		resetBuild, staleImage = false, ""
 		sourcesChanged = !slices.EqualFunc(ws.Sources, req.Sources, workspaceSourceContentEqual)
 		stampEgressEdit := false
-		imageChanged = !baseImageEqual(ws.BaseImage, req.BaseImage)
+		prevImage, prevImageID := ws.BaseImage, ws.BaseImageID
 		ws.Name, ws.Sources, ws.BaseImage = req.Name, req.Sources, normalizeRecommended(req.BaseImage)
 		// Three-tier: the edited composition upserts+attaches through the library
 		// exactly as create does — the hydrated read makes attachments
@@ -763,6 +763,7 @@ func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ws.Attachments, ws.BaseImageID = atts, baseImageID
+		imageChanged = !baseImageEqual(prevImage, req.BaseImage) && !samePrewrappedRow(prevImage, prevImageID, baseImageID)
 		if sourcesChanged {
 			// New CONTENT: everything reviewed against the old sources is stale.
 			// (Tier-1 contracts are untouched — they live on the sources.)
@@ -885,6 +886,13 @@ func baseImageEqual(a, b *types.WorkspaceBaseImage) bool {
 		return a == b
 	}
 	return a.Kind == b.Kind && a.Image == b.Image && slices.Equal(a.Steps, b.Steps)
+}
+
+// samePrewrappedRow reports whether a workspace whose base prev was read back from the prewrapped row prevID
+// attaches that row again. It is then the same image whatever kind the request spells: a base naming a ready
+// prewrapped image attaches its row (readyPrewrappedBase) and is read back with that row's kind.
+func samePrewrappedRow(prev *types.WorkspaceBaseImage, prevID, id *uuid.UUID) bool {
+	return prewrappedBase(prev) && prevID != nil && id != nil && *prevID == *id
 }
 
 // handleSetWorkspaceLLMCred binds (or clears) the operator-owned model/harness
