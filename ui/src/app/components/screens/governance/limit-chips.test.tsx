@@ -29,16 +29,12 @@ describe("limitChips and limitsBoundNothing", () => {
     ["max_memory_mib", { max_memory_mib: 2048 }, `${LIMITS_CHIP.MEMORY}: 2048`],
     ["max_ephemeral_disk_mib", { max_ephemeral_disk_mib: 4096 }, `${GOV.LIMIT_EPHEMERAL_LABEL}: 4096`],
     ["max_drive_size_mib", { max_drive_size_mib: 1024 }, `${GOV.LIMIT_DRIVE_SIZE_LABEL}: 1024`],
+    ["max_run_model_tokens", { max_run_model_tokens: 1000 }, `${GOV.LIMIT_MODEL_TOKENS_LABEL}: 1000`],
+    ["max_run_model_requests_per_minute", { max_run_model_requests_per_minute: 60 }, `${GOV.LIMIT_MODEL_RPM_LABEL}: 60`],
+    ["required_image_signers", { required_image_signers: ["release-key", "site"] }, "required_image_signers: release-key, site"],
   ] as [string, GovernanceLimits, string][])("a profile whose only limit is %s draws a chip and is not 'None'", (_field, limits, chip) => {
     render(<>{limitChips(limits)}</>);
     expect(screen.getByText(chip)).toBeInTheDocument();
-    expect(limitsBoundNothing(limits)).toBe(false);
-  });
-
-  it.each([
-    ["max_run_model_tokens", { max_run_model_tokens: 1000 }],
-    ["max_run_model_requests_per_minute", { max_run_model_requests_per_minute: 60 }],
-  ] as [string, GovernanceLimits][])("a profile whose only limit is %s is not 'None'", (_field, limits) => {
     expect(limitsBoundNothing(limits)).toBe(false);
   });
 
