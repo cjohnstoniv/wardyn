@@ -459,3 +459,13 @@ func TestCreateRunImage_BaseImageWrapFailureFailsTheRunOnTheWorkspaceDoorsAlike(
 		t.Errorf("run.build failure rows = %d, want exactly one", rows)
 	}
 }
+
+// TestWorkspaceRunImage_BaseImageWrapFailureIsAnError: a record or verify session's door answers the failure too,
+// never another image.
+func TestWorkspaceRunImage_BaseImageWrapFailureIsAnError(t *testing.T) {
+	srv, _, _, run, ctx := runBuildFixture(t, newStoppableBuilder())
+	srv.cfg.ImageBuilder = &failingBaseBuilder{}
+	if image, _, err := srv.workspaceRunImage(ctx, run.ID, buildDoorWorkspace()); err == nil {
+		t.Errorf("workspaceRunImage answered %q after the chosen base image failed to wrap, want an error", image)
+	}
+}
