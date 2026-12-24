@@ -390,6 +390,21 @@ func installDefault(tmp, dst string) error {
 	return nil
 }
 
+// keepOriginal is agent-run-lib.sh's keep_home_original: a file that b is about to replace moves to
+// <dst>.wardyn-saved. Only the first one found is kept, so a later start never puts a file Wardyn wrote over it.
+func (a *AgentRun) keepOriginal(dst, rel string, b []byte) {
+	saved := dst + ".wardyn-saved"
+	if _, err := os.Lstat(saved); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if old, err := os.ReadFile(dst); err != nil || bytes.Equal(old, b) {
+		return
+	}
+	if os.Rename(dst, saved) == nil {
+		a.say(rel + " now names the organisation's mirror; the file that was there is " + rel + ".wardyn-saved")
+	}
+}
+
 // homeRecords writes the "<home-relative path>\t<base64>" lines the control plane sends for a component's
 // files under HOME. A record is written for the run's home, so a Linux home in its content (an AWS
 // credential_process path) is the guest's.
@@ -411,6 +426,9 @@ func (a *AgentRun) homeRecords(label, records string, mode os.FileMode) {
 		dst := filepath.Join(home, rel)
 		if err == nil {
 			err = os.MkdirAll(filepath.Dir(dst), 0o755)
+		}
+		if err == nil && label == "artifact" {
+			a.keepOriginal(dst, rel, b)
 		}
 		if err == nil {
 			err = writeFileMode(dst, b, mode)

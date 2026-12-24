@@ -498,12 +498,14 @@ seed_claude_onboarding() {
 # injected proxy-side) in WARDYN_ARTIFACT_CONFIG_B64 as newline-delimited
 # "<home-relative-path>\t<base64(content)>" records. Materialize each under $HOME
 # before any clone/install so npm/pip/cargo/maven/nuget pull from the corp mirror
-# (go rides GOPROXY/GOSUMDB env, set directly on the sandbox). Paths are a fixed,
+# (go rides GOPROXY/GOSUMDB env, set directly on the sandbox). A file of the image's
+# or the user's own is kept beside it (keep_home_original). Paths are a fixed,
 # control-plane-generated set; reject any "../" defensively (never sandbox input).
 # WARDYN_ARTIFACT_DEFAULTS_B64 has the same records, each created only where the
-# path does not exist yet and never replaced: a proxies-only ~/.m2/settings.xml,
-# so Maven reaches Maven Central through wardyn-proxy without touching the
-# image's or the user's own settings.
+# path does not exist yet and never replaced: the mirrors of ecosystems the run's
+# allowlist does not name, and a proxies-only ~/.m2/settings.xml, so Maven reaches
+# Maven Central through wardyn-proxy without touching the image's or the user's
+# own settings. Of two records for one path the first lands.
 # It runs second, so a mirror's settings.xml from the first set is kept.
 # No-op when both are unset.
 install_artifact_config() {
@@ -530,12 +532,29 @@ write_home_records() {
             else
                 echo "agent-run: WARNING failed to write artifact default ${relpath}" >&2
             fi
-        elif printf '%s' "$b64" | base64 -d > "$dst" 2>/dev/null; then
+            continue
+        fi
+        keep_home_original "$dst" "$b64"
+        if printf '%s' "$b64" | base64 -d > "$dst" 2>/dev/null; then
             chmod 0644 "$dst"
         else
             echo "agent-run: WARNING failed to write artifact config ${relpath}" >&2
         fi
     done <<< "$records"
+}
+
+# keep_home_original moves a file that a record with other content is about to
+# replace to <dst>.wardyn-saved. Only the first one found is kept, so a later start
+# never puts a file Wardyn wrote over it.
+keep_home_original() {
+    local dst=$1 b64=$2
+    if [[ ! -f "$dst" || -e "$dst.wardyn-saved" || -L "$dst.wardyn-saved" ]] \
+        || [[ "$(printf '%s' "$b64" | base64 -d 2>/dev/null)" == "$(<"$dst")" ]]; then
+        return 0
+    fi
+    if mv "$dst" "$dst.wardyn-saved" 2>/dev/null; then
+        echo "agent-run: ${dst#"$HOME"/} now names the organisation's mirror; the file that was there is ${dst#"$HOME"/}.wardyn-saved" >&2
+    fi
 }
 
 # prepare_home_default writes a default's whole content to a private temp file in

@@ -74,6 +74,37 @@ func libRun(t *testing.T, env []string, script string) *exec.Cmd {
 	return cmd
 }
 
+// A file a mirror's config replaces is kept beside it. A second start, with the same or another mirror, leaves the
+// kept file as it is, and a file with the mirror's content already is not kept.
+func TestInstallArtifactConfig_KeepsTheFileItReplaces(t *testing.T) {
+	record := func(c string) string { return ".npmrc\t" + base64.StdEncoding.EncodeToString([]byte(c)) }
+	home := t.TempDir()
+	npmrc := filepath.Join(home, ".npmrc")
+	if err := os.WriteFile(npmrc, []byte("fund=false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mirror := range []string{"registry=one\n", "registry=one\n", "registry=two\n"} {
+		if out, err := libRun(t, []string{"HOME=" + home, "WARDYN_ARTIFACT_CONFIG_B64=" + record(mirror)}, "install_artifact_config\n").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if b, _ := os.ReadFile(npmrc); string(b) != mirror {
+			t.Errorf(".npmrc = %q, want %q", b, mirror)
+		}
+		if b, _ := os.ReadFile(npmrc + ".wardyn-saved"); string(b) != "fund=false\n" {
+			t.Errorf(".npmrc.wardyn-saved = %q, want the image's own", b)
+		}
+	}
+	fresh := t.TempDir()
+	for range 2 {
+		if out, err := libRun(t, []string{"HOME=" + fresh, "WARDYN_ARTIFACT_CONFIG_B64=" + record("registry=one\n")}, "install_artifact_config\n").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(fresh, ".npmrc.wardyn-saved")); err == nil {
+		t.Error("Wardyn's own file was kept as if it were the image's")
+	}
+}
+
 // The default install is create-only at the filesystem: a file or symlink that appears after the temp file is
 // written stays, and of several writers racing for one path exactly one lands, whole.
 func TestInstallHomeDefault_CreateOnly(t *testing.T) {

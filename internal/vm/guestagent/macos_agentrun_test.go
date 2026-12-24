@@ -314,6 +314,23 @@ func TestAgentRunHomeRecords(t *testing.T) {
 	}
 }
 
+// A file a mirror's config replaces is kept beside it, and a later start leaves the kept file as it is.
+func TestAgentRunHomeRecordsKeepTheFileTheyReplace(t *testing.T) {
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec", "WARDYN_ARTIFACT_CONFIG_B64": homeRecord(".npmrc", "registry=one")})
+	writeHome(t, r.home, ".npmrc", "fund=false")
+	for _, mirror := range []string{"registry=one", "registry=two"} {
+		r.a.Env["WARDYN_ARTIFACT_CONFIG_B64"] = homeRecord(".npmrc", mirror)
+		if code := r.a.Main([]string{"true"}); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		for rel, want := range map[string]string{".npmrc": mirror, ".npmrc.wardyn-saved": "fund=false"} {
+			if b, _ := os.ReadFile(filepath.Join(r.home, rel)); string(b) != want {
+				t.Errorf("%s = %q, want %q", rel, b, want)
+			}
+		}
+	}
+}
+
 // The defaults land only where HOME has nothing at the path: the image's or user's own settings stay, customised
 // or not, a symlink stays, a directory or a symlink to one gets nothing inside, and a mirror's config sent for the
 // same path stays.
