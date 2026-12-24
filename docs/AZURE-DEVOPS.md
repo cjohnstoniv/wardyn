@@ -22,6 +22,7 @@ The row's `token_mode` chooses the credential a run authorises with:
 | Needs in Entra | `vso.pats` and `vso.pats_manage` on Wardyn's own sign-in app, admin consent, and a client secret on that app | The capability permissions below, and **not** the two token permissions | Nothing |
 | Organisation policy that can block it | "Restrict personal access token (PAT) creation" | None | None |
 
+- **In every mode Azure DevOps records the person as the actor, not the run.** It cannot tell the agent's actions from the person's own; only Wardyn's audit log can.
 - **`minted_pat` is the recommendation, and the console starts a new row on it.**
 - It is the only mode where Azure DevOps itself holds the run to what it was granted.
 - A row stored without a `token_mode` (every Entra row from 0.8.1) still reads as `bearer`, so nothing changes for it until an administrator chooses.

@@ -136,7 +136,7 @@ an operator follows to turn one on and run the queue.
   - The proposer, the approver, their emails and a rejection's `reason` are personal fields: the `audit_personal_fields` erasure scope clears them from the change rows, and a pending change whose proposer is erased expires, so one with no recorded proposer is never approved.
 - **Residual risks.**
   - The `admin-token` is single-human by design; local mode authenticates nobody and answers every covered write `503` (step 1 of the [walkthrough](#four-eyes-on-governance-writes-a-walkthrough)).
-  - A database writer can change the tables directly: the audit chain then shows a target row with no `propose`/`approve` pair, which is detection, not prevention.
+  - A database writer can change the tables directly. That writes no audit row, so the chain cannot show it; only the database's own audit logging can.
   - Each change is reviewed alone: two separately approved changes can compose into a widening neither diff shows.
 - **In the console.**
   - The Governance screen's Changes tab lists pending changes with the server's diff; an approver approves or rejects there (a reason is optional).
@@ -268,7 +268,7 @@ wardyn governance set governance.json --prune    # the same apply, once the plan
   - `governance.change.bypass`: the admin token wrote or approved. Alert on it.
   - `governance.change.approve` with outcome `failure`: not applied (`error` is `stale`, `not_pending`, `refused` (unit removed) or `error`).
   - `authz.denied` with reason `second_human_required` or `admin_surface` and target `governance.change`: a self-approval, or a security admin at a role-mapping change.
-  - A target row with **no** `propose`/`approve` pair beside it, switch on: a write that did not come through the API. See the threat model's "database is not four-eyed" residual.
+  - A target row with **no** `propose`/`approve` pair beside it, switch on: a write that was not held (step 2's exempt writes, a unit admin's new unit, step 7), or the admin token's, with `governance.change.bypass` beside it. A direct database change writes no row at all: see the threat model's "database is not four-eyed" residual.
 
 **6. One super admin.**
 
