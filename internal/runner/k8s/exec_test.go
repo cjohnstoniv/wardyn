@@ -62,8 +62,9 @@ func TestExec_Success(t *testing.T) {
 	if !equalStrings(ec.Command, wantCmd) {
 		t.Errorf("ephemeral container command = %v, want %v (recorder-wrapped, masked-upload URL)", ec.Command, wantCmd)
 	}
-	if len(ec.Env) != 2 || ec.Env[0].Name != "HOME" || ec.Env[1].Name != types.RecorderStdoutEnv || ec.Env[1].Value != "1" {
-		t.Errorf("ephemeral container env = %v, want the main container's env, then %s=1", ec.Env, types.RecorderStdoutEnv)
+	if len(ec.Env) != 3 || ec.Env[0].Name != "HOME" || ec.Env[1].Name != types.RecorderSealEnv || ec.Env[1].Value != "1" ||
+		ec.Env[2].Name != types.RecorderStdoutEnv || ec.Env[2].Value != "1" {
+		t.Errorf("ephemeral container env = %v, want the main container's env, then %s=1 and %s=1", ec.Env, types.RecorderSealEnv, types.RecorderStdoutEnv)
 	}
 	if ec.SecurityContext == nil || ec.SecurityContext.RunAsNonRoot == nil || !*ec.SecurityContext.RunAsNonRoot {
 		t.Errorf("ephemeral container SecurityContext = %+v, want the full restricted set", ec.SecurityContext)

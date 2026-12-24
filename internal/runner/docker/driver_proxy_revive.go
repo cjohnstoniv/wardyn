@@ -700,14 +700,15 @@ func (d *Driver) EnsureProxyImage(ctx context.Context) error {
 	return d.ensureImage(ctx, d.proxyImage(), "", func() {})
 }
 
-// CanReplaceProxy — see runner.ProxyReviver: Docker always can.
+// CanReplaceProxy — see runner.ProxyReviver: Docker always can. A stopped agent's host folders are checked here too,
+// so a revive that could not start it is refused before it changes anything (checkStoppedAgentBinds).
 func (d *Driver) CanReplaceProxy(ctx context.Context, ref string) error {
 	if v, err := d.vmLookup(ctx, ref); err != nil {
 		return err
 	} else if v != nil {
 		return errVMUnsupported
 	}
-	return nil
+	return d.checkStoppedAgentBinds(ctx, ref)
 }
 
 // ReplaceProxy swaps the agent ref's proxy sidecar, if it still has one, for
@@ -906,6 +907,12 @@ func withFirstRenewGate(env []string) []string {
 // back, and an agent started first could take the address its own hosts
 // entry pins as wardyn-proxy. Recording dirs are prepared again as at create.
 func (d *Driver) StartSandbox(ctx context.Context, ref string) (err error) {
+	asked := false // the engine, for the start
+	defer func() {
+		if err != nil && !asked {
+			err = fmt.Errorf("%w: %w", runner.ErrAgentNotStarted, err)
+		}
+	}()
 	if v, err := d.vmLookup(ctx, ref); err != nil {
 		return err
 	} else if v != nil {
@@ -944,7 +951,14 @@ func (d *Driver) StartSandbox(ctx context.Context, ref string) (err error) {
 		return err
 	}
 	volumeDone()
+	// The engine resolves each host folder again at this start.
+	bindDone := steps.step("bind_check")
+	if err := d.checkKeptBindSources(ctx, ref); err != nil {
+		return err
+	}
+	bindDone()
 	startDone := steps.step("agent_start")
+	asked = true
 	if _, err := d.cli.ContainerStart(ctx, ref, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("docker: start agent: %w", err)
 	}

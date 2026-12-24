@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/runneragent"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/google/uuid"
@@ -96,5 +97,55 @@ func TestALateStopAfterAReviveLeavesTheRevivedProxyLive(t *testing.T) {
 	defer m.mu.Unlock()
 	if !m.mutationsDrained(id) || len(m.overtaken) != 0 {
 		t.Fatalf("drained %v, overtaken %v; want no mutation and no mark left", m.mutationsDrained(id), m.overtaken)
+	}
+}
+
+// The mark is the overtaken stop's own: a stop_proxy admitted after the revive, while the overtaken one is still in
+// flight, records ProxyStoppedAt, whichever of the two is answered first.
+func TestAStopAfterAReviveRecordsItsOwnStopBesideAnOvertakenOne(t *testing.T) {
+	for name, lateFirst := range map[string]bool{"the overtaken stop answers first": true, "the later stop answers first": false} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _, org := managerFixture(t)
+			id := createLocal(t, m, org)
+			if err := m.MutationFinished(t.Context(), runnerwire.MethodCreateSandbox, "", id, uuid.Nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			ref := id.String()
+			begin := func(method string) context.Context {
+				ctx := runner.WithCallID(t.Context())
+				if err := m.BeforeRefCall(ctx, method, ref, uuid.Nil); err != nil {
+					t.Fatalf("%s: %v", method, err)
+				}
+				return ctx
+			}
+			stopped := func() bool { return m.state.Runs[id].ProxyStoppedAt != nil }
+			finish := func(ctx context.Context, method string) {
+				if err := m.AfterRefCall(ctx, method, ref, "", uuid.Nil); err != nil {
+					t.Fatalf("%s: %v", method, err)
+				}
+				if err := m.MutationFinished(ctx, method, ref, uuid.Nil, uuid.Nil, nil); err != nil {
+					t.Fatalf("%s: %v", method, err)
+				}
+			}
+			late, revive := begin(runnerwire.MethodStopProxy), begin(runnerwire.MethodReplaceProxy)
+			finish(revive, runnerwire.MethodReplaceProxy)
+			after := begin(runnerwire.MethodStopProxy)
+			if lateFirst {
+				finish(late, runnerwire.MethodStopProxy)
+				if stopped() {
+					t.Fatal("the overtaken stop recorded the revived proxy as stopped")
+				}
+			}
+			finish(after, runnerwire.MethodStopProxy)
+			if !stopped() {
+				t.Fatal("the stop sent after the revive recorded no ProxyStoppedAt")
+			}
+			if !lateFirst {
+				finish(late, runnerwire.MethodStopProxy)
+			}
+			if !m.mutationsDrained(id) || len(m.overtaken) != 0 {
+				t.Fatalf("overtaken %v; want no mutation and no mark left", m.overtaken)
+			}
+		})
 	}
 }

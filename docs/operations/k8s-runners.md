@@ -122,7 +122,7 @@
 | `sink.port` | The decision sink port on the same Service (`8444`) |
 | `clusterDomain` | The cluster DNS suffix (`cluster.local`) |
 | `apiServer.ports`, `apiServer.peers` | The apiserver egress rule: ports `443` and `6443`, and raw NetworkPolicy peers |
-| `egress.orgCIDRs`, `egress.extra`, `egress.hardDenyCIDRs` | The organisation egress rule, extra raw egress rules, and extra CIDRs every proxy denies |
+| `egress.orgCIDRs`, `egress.extra`, `egress.hardDenyCIDRs` | The organisation egress rule, extra raw egress rules, and extra CIDRs every proxy denies. With no denied CIDR and no `apiServer.peers`, the runner logs a warning at start |
 | `k8s.*` | Sandbox placement: `sandbox.nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, labels, `runtimeClasses.CC2` and `CC3`, `imagePullSecret` |
 | `k8s.linuxVM` | `true` offers Linux VM sandboxes as pods under `runtimeClasses.CC3`, which must name a microVM runtime such as Kata: see [Linux VM sandboxes](linux-vm-sandboxes.md#on-a-kubernetes-runner) |
 | `drives.enabled` | `true` lets runs mount a drive an administrator keeps on this runner: see [Drives kept on this runner](#drives-kept-on-this-runner) |

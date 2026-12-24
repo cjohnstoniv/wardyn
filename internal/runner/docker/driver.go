@@ -345,6 +345,7 @@ func New(cfg Config) (*Driver, error) {
 	}
 	cli, err := client.New(
 		client.FromEnv,
+		client.WithHTTPRequestHook(noteSentHeaders),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("docker: new client: %w", err)

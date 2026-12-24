@@ -57,6 +57,9 @@ func k8sRunnerHooks(ctx context.Context, identity runneridentity.Identity, state
 	if err != nil {
 		return runnerRuntime{}, err
 	}
+	if w := env.hardDenyWarning(); w != "" {
+		slog.Warn("wardyn-runnerd: " + w)
+	}
 	if opts.relayListen != env.podIP.String() {
 		return runnerRuntime{}, fmt.Errorf("--relay-listen %q is not this pod's IP %s: the k8s relay binds only the pod IP", opts.relayListen, env.podIP)
 	}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -103,36 +104,47 @@ func agentContainerEnded(pod *corev1.Pod) bool {
 	return false
 }
 
-// sharedWithMain reports whether dir, as the agent's exec container sees it, is on a volume the main container
-// mounts at the same path: the deepest of the agent container's mounts that holds dir is also the main container's.
-// A dir on none of them is the agent container's own filesystem, which no other container sees.
+// sharedWithMain reports whether the agent's exec container and the main container show the same files at dir: the
+// deepest mount that holds dir is the same volume at the same path in both, and so is every mount below dir. A dir on
+// none of the agent container's mounts is that container's own filesystem, which no other container sees.
 func sharedWithMain(pod *corev1.Pod, dir string) bool {
 	dir = path.Clean(dir)
-	if !path.IsAbs(dir) {
-		return false
-	}
-	var deepest *corev1.VolumeMount
-	for i := range pod.Spec.EphemeralContainers {
-		ec := &pod.Spec.EphemeralContainers[i]
-		if ec.Name != execContainerName {
-			continue
-		}
-		for j := range ec.VolumeMounts {
-			m := &ec.VolumeMounts[j]
-			mp := path.Clean(m.MountPath)
-			if (dir == mp || strings.HasPrefix(dir, mp+"/")) && (deepest == nil || len(mp) > len(path.Clean(deepest.MountPath))) {
-				deepest = m
-			}
-		}
-	}
 	main, ok := findContainer(pod.Spec.Containers, mainContainerName)
-	if deepest == nil || !ok {
+	i := slices.IndexFunc(pod.Spec.EphemeralContainers, func(ec corev1.EphemeralContainer) bool { return ec.Name == execContainerName })
+	if !path.IsAbs(dir) || !ok || i < 0 {
 		return false
 	}
-	return slices.ContainsFunc(main.VolumeMounts, func(m corev1.VolumeMount) bool {
-		return m.Name == deepest.Name && path.Clean(m.MountPath) == path.Clean(deepest.MountPath)
-	})
+	agent, mounted := mountsAt(pod.Spec.EphemeralContainers[i].VolumeMounts, dir)
+	inMain, _ := mountsAt(main.VolumeMounts, dir)
+	return mounted && maps.Equal(agent, inMain)
 }
+
+// mountsAt is the volume behind each path that decides what a container with mounts shows at dir: the deepest mount
+// that holds dir, and every mount below it. mounted is false when none holds dir.
+func mountsAt(mounts []corev1.VolumeMount, dir string) (at map[string]string, mounted bool) {
+	at = map[string]string{}
+	deepest, volume := "", ""
+	for _, m := range mounts {
+		mp := path.Clean(m.MountPath)
+		source := path.Join(m.Name, m.SubPath, m.SubPathExpr)
+		switch {
+		case dir == mp || strings.HasPrefix(dir, mp+"/"):
+			if len(mp) > len(deepest) {
+				deepest, volume = mp, source
+			}
+		case strings.HasPrefix(mp, dir+"/"):
+			at[mp] = source
+		}
+	}
+	if deepest != "" {
+		at[deepest] = volume
+	}
+	return at, deepest != ""
+}
+
+// errAttachAgentEnded refuses Attach once the agent's exec container has ended: the kubelet runs nothing in it any
+// more, and a shell in the main container would show that container's filesystem and processes, not the agent's.
+var errAttachAgentEnded = errors.New("the agent's container has ended, so there is no agent environment to open a terminal in")
 
 // Attach opens a new interactive exec (attachShellScript, via the exec
 // subresource — not k8s's native "attach" subresource, which targets a pod's
@@ -159,6 +171,9 @@ func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptio
 	container := resolveExecContainer(pod)
 	if err := enforcedSessionRefusal(pod, container); err != nil {
 		return nil, fmt.Errorf("k8s: attach: %w", err)
+	}
+	if container == execContainerName && agentContainerEnded(pod) {
+		return nil, fmt.Errorf("k8s: attach: %w", errAttachAgentEnded)
 	}
 
 	exec, err := d.newExecutor(ns, ref, container, []string{"/bin/sh", "-c", attachShellScriptFor(opts.Observer)}, true, true)

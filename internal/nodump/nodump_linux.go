@@ -26,6 +26,11 @@ func Disable() error {
 	if err := syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{}); err != nil {
 		return fmt.Errorf("set RLIMIT_CORE to 0: %w", err)
 	}
+	return DenyTrace()
+}
+
+// DenyTrace marks the process non-dumpable and leaves its core limit, which a child would inherit, alone.
+func DenyTrace() error {
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetDumpable, 0, 0); errno != 0 {
 		return fmt.Errorf("prctl(PR_SET_DUMPABLE, 0): %w", errno)
 	}

@@ -174,6 +174,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (sb
 	}
 	seedDone()
 	agentHost.Mounts = append(agentHost.Mounts, agentMounts...)
+	recordBindSources(agentLabels, agentMounts)
 	if d.cfg.TrustedCAFile != "" {
 		agentHost.Mounts = append(agentHost.Mounts, mount.Mount{Type: mount.TypeBind, Source: d.cfg.TrustedCAFile, Target: runner.TrustedCAMountPath, ReadOnly: true})
 	}
@@ -250,7 +251,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (sb
 	}
 
 	agentStartDone := steps.step("agent_start")
-	if err := d.deliverManagedFilesAndStart(ctx, agentResp.ID, spec.ManagedFiles); err != nil {
+	if err := d.deliverManagedFilesAndStart(ctx, agentResp.ID, spec.ManagedFiles, agentLabels, agentMounts); err != nil {
 		return fail(err)
 	}
 	agentStartDone()

@@ -20,6 +20,8 @@ needs for `anthropic_subscription`.
 - `GOTMPDIR` needs the directory to exist, and unlike `GOCACHE` the go tool
   refuses to create it: `go test` compiles and EXECs its test binaries
   there, and the sandbox mounts `/tmp` noexec.
+- On Docker, only Go's temporary folder moves off `/tmp`. Another tool that runs programs from its temporary folder (a native build step, a test runner, an installer) fails there with "permission denied".
+- For such a tool, set `TMPDIR` in a component's plain config to a folder outside `/tmp` that the image already has, such as `/home/agent/.cache` in the full image. Its files then count toward the run's disk, not the `/tmp` memory limit of 256 MiB.
 - The first Go command in an image that never pre-baked the directory used
   to fail with `stat ...: no such file or directory`.
 - Nothing toolchain-specific is baked into any image for this. Two runtime

@@ -187,6 +187,34 @@ func TestCopyExecLog(t *testing.T) {
 	}
 }
 
+// A sealed log ends at the closing line that carries its seal and nowhere else: one the task printed is output, and
+// nothing the recorder writes after the sealed one, whatever its shape or size, makes the copy incomplete.
+func TestCopyExecLog_Sealed(t *testing.T) {
+	const seal = " K7QDW2NSEALWORD"
+	marker, endLine := types.RecorderStdoutLine+seal+"\n", types.RecorderStdoutEndLine+seal+"\n"
+	plain, other := types.RecorderStdoutEndLine+"\n", types.RecorderStdoutEndLine+" GUESSED\n"
+	for _, tc := range []struct {
+		name, log, wantOut string
+		wantErr            error
+	}{
+		{"the sealed line ends it", marker + "out\n" + endLine, "out\n", nil},
+		{"a plain closing line is output and cut short", marker + "out\n" + plain, "out\n" + plain, errRecorderCutShort},
+		{"another seal is output and cut short", marker + "out\n" + other, "out\n" + other, errRecorderCutShort},
+		{"a printed closing line, then the sealed one", marker + plain + other + endLine, plain + other, nil},
+		{"a diagnostic of several lines after it", marker + "out\n" + endLine + "wardyn-rec: failed:\nsecond line\n", "out\n", nil},
+		{"a long diagnostic after it", marker + "out\n" + endLine + strings.Repeat("x", 2*maxHeldDiagnostics) + "\n", "out\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, rd := range []io.Reader{strings.NewReader(tc.log), iotest.OneByteReader(strings.NewReader(tc.log))} {
+				var out strings.Builder
+				if err := copyExecLog(&out, rd, true); !errors.Is(err, tc.wantErr) || out.String() != tc.wantOut {
+					t.Errorf("copyExecLog = %q, %v; want %q, %v", out.String(), err, tc.wantOut, tc.wantErr)
+				}
+			}
+		})
+	}
+}
+
 // The closing line is held back across writes of any size, so a log split mid-line copies what a whole one does.
 func TestCopyExecLog_ClosingLineSplitAcrossReads(t *testing.T) {
 	log := types.RecorderStdoutLine + "\nab\n" + types.RecorderStdoutEndLine + "\n"
@@ -337,10 +365,12 @@ func TestExecRecorded(t *testing.T) {
 		pod  *corev1.Pod
 		want bool
 	}{
-		"under the recorder":     {pod("wardyn-rec", "-cast-dir", "/tmp", "--", "agent-run"), true},
-		"not under the recorder": {pod("agent-run", "task"), false},
-		"no command":             {pod(), false},
-		"no exec container":      {&corev1.Pod{}, false},
+		"under the recorder":         {pod("wardyn-rec", "-cast-dir", "/tmp", "--", "agent-run"), true},
+		"not under the recorder":     {pod("agent-run", "task"), false},
+		"under the gate, recorded":   {pod(enforceCmd([]string{"wardyn-rec", "-cast-dir", "/tmp", "--", "agent-run"})...), true},
+		"under the gate, unrecorded": {pod(enforceCmd([]string{"agent-run", "--", "wardyn-rec"})...), false},
+		"no command":                 {pod(), false},
+		"no exec container":          {&corev1.Pod{}, false},
 	} {
 		if got := execRecorded(tc.pod); got != tc.want {
 			t.Errorf("%s: execRecorded = %v, want %v", name, got, tc.want)

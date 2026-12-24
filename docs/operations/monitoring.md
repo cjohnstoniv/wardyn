@@ -348,7 +348,7 @@ The Docker runner logs one `sandbox start steps` line at Info for each container
 
 - `op` is `create` or `start`, `run_id` the run, `total_ms` the whole bring-up, and `<step>_ms` each step's milliseconds in the order it ran.
 - A create runs `image_check` (with any pull), `arch_check`, `proxy_image`, `network`, `proxy_start`, `seed`, `dns_seed`, `agent_create` and `agent_start`.
-- A start runs `network_check`, `proxy_check`, `volume_check` and `agent_start`.
+- A start runs `network_check`, `proxy_check`, `volume_check`, `bind_check` and `agent_start`.
 - `failed_step` names the step that returned an error, `setup` for an error before the first step, or `after_<step>` for one between steps. A failed step's `<step>_ms` ends at the failure, before any undo.
 
 ## Per-node sensor health

@@ -312,12 +312,17 @@ func (d *Driver) runAsMainProcess(ctx context.Context, ref string, p *pendingAge
 	// The choice is kept on the container either way, for RecoverOutput after a restart (mainProcFramed).
 	p.cfg.Labels = withFrameLabel(p.cfg.Labels, framed)
 	p.cfg.Cmd = cmd
-	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:           p.cfg,
-		HostConfig:       p.host,
-		NetworkingConfig: p.netcfg,
-		Name:             ref,
-	})
+	// This container is created and started here, not where its mounts were checked (CreateSandbox).
+	err := checkBindSources(p.cfg.Labels, p.host.Mounts)
+	var created client.ContainerCreateResult
+	if err == nil {
+		created, err = d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+			Config:           p.cfg,
+			HostConfig:       p.host,
+			NetworkingConfig: p.netcfg,
+			Name:             ref,
+		})
+	}
 	if err != nil {
 		d.mu.Lock()
 		delete(d.creating, ref)
@@ -501,12 +506,25 @@ func newEngineClient(cli *client.Client) engineClient {
 	}}}
 }
 
+// sentHeadersKey keys the *http.Header a caller leaves in a request's context for noteSentHeaders to fill.
+type sentHeadersKey struct{}
+
+// noteSentHeaders is the client's request hook that hands ExecInspectRaw the headers the client sent, its custom ones
+// included, which the client does not otherwise say.
+func noteSentHeaders(req *http.Request) error {
+	if h, ok := req.Context().Value(sentHeadersKey{}).(*http.Header); ok {
+		*h = req.Header.Clone()
+	}
+	return nil
+}
+
 // ExecInspectRaw asks through the client first, which negotiates the API
 // version and classifies errors, and settles the one answer the client makes
 // ambiguous (not running, exit code 0: exited cleanly, or null flattened) with
-// a second read of the same endpoint that keeps the null.
+// a second read of the same endpoint, with the same headers, that keeps the null.
 func (c engineClient) ExecInspectRaw(ctx context.Context, execID string) (execInspect, error) {
-	res, err := c.Client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
+	var sent http.Header
+	res, err := c.Client.ExecInspect(context.WithValue(ctx, sentHeadersKey{}, &sent), execID, client.ExecInspectOptions{})
 	if err != nil {
 		return execInspect{}, err
 	}
@@ -531,6 +549,9 @@ func (c engineClient) ExecInspectRaw(ctx context.Context, execID string) (execIn
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path.Join(u.Path, p), nil)
 	if err != nil {
 		return execInspect{}, fmt.Errorf("docker: exec inspect: %w", err)
+	}
+	if sent != nil {
+		req.Header = sent
 	}
 	// buildRequest's tail, minus the scheme. addr and the socket-transport
 	// Host override are reachable from the host string; the scheme is not:

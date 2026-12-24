@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // laptopPorts is the laptop local model port the tests below admit a proxy to.
@@ -411,5 +413,115 @@ func TestAProxyRemovedBeforeItsRelayAdmissionOpensIsNotAdmitted(t *testing.T) {
 	}
 	if _, open := relay.open[runID]; open {
 		t.Error("the relay admits the removed proxy's addresses; want the admission ended")
+	}
+}
+
+// startBeforeRemoveDocker runs start once, right before the first removal of a container by the id it watches.
+type startBeforeRemoveDocker struct {
+	*fakeDocker
+	id    string
+	start func()
+}
+
+func (s *startBeforeRemoveDocker) ContainerRemove(ctx context.Context, id string, o client.ContainerRemoveOptions) (client.ContainerRemoveResult, error) {
+	if start := s.start; id == s.id && start != nil {
+		s.start = nil
+		start()
+	}
+	return s.fakeDocker.ContainerRemove(ctx, id, o)
+}
+
+// A stop that acts for a generation leaves no local model admission for the proxy it removes, when that proxy's start
+// opens it after the stop closed the relay and while the container is still there (#4712).
+func TestAStopForAGenerationEndsAnAdmissionOpenedBeforeItsRemove(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	relay := &fakeModelRelay{}
+	runID := testSpec().RunID
+	w := &startBeforeRemoveDocker{fakeDocker: f, id: proxyContainerName(runID)}
+	d := newWithClient(w, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", RunnerID: "runner-1",
+		DecisionSink: newFakeSink(), Evidence: &memEvidence{m: map[uuid.UUID][]byte{}}, LocalModelRelay: relay})
+	ctx := context.Background()
+	sb, err := d.CreateSandbox(ctx, testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := errors.New("the start did not run")
+	w.start = func() { opened = d.openLocalModels(ctx, runID, w.id, laptopPorts) }
+	if err := d.StopProxyAt(ctx, sb.Ref, 1); err != nil {
+		t.Fatalf("StopProxyAt: %v", err)
+	}
+	if opened != nil {
+		t.Fatalf("the start's admission inside the stop: %v", opened)
+	}
+	if _, open := relay.open[runID]; open {
+		t.Error("the relay still admits the removed proxy's addresses")
+	}
+}
+
+// unreadableEvidence is a record store whose reads fail while broken.
+type unreadableEvidence struct {
+	*memEvidence
+	broken bool
+}
+
+func (e *unreadableEvidence) LoadEvidence(id uuid.UUID) ([]byte, error) {
+	if e.broken {
+		return nil, errors.New("injected: the record cannot be read")
+	}
+	return e.memEvidence.LoadEvidence(id)
+}
+
+// A stop or an end that acts for a generation goes through when the proxy has no key label and the run's record cannot
+// be read: the proxy goes, the end stops the agent, and no key is drained or settled until a revive that can read the
+// record settles it, once. A revive that cannot read it is refused with the running proxy left (#4712).
+func TestAStopForAGenerationDoesNotNeedTheRunsRecord(t *testing.T) {
+	for _, end := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stop", true: "end"}[end], func(t *testing.T) {
+			f := newFakeDocker()
+			f.images["busybox:latest"] = true
+			sink, ev := newFakeSink(), &unreadableEvidence{memEvidence: &memEvidence{m: map[uuid.UUID][]byte{}}}
+			d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", RunnerID: "runner-1",
+				DecisionSink: sink, Evidence: ev})
+			ctx := context.Background()
+			runID := testSpec().RunID
+			sb, err := d.CreateSandbox(ctx, testSpec())
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			p, agent := f.containers[proxyContainerName(runID)], f.containers[agentContainerName(runID)]
+			delete(p.cfg.Labels, labelSinkKey)
+			p.cfg.Labels[labelProxyGeneration] = "2"
+			f.mu.Unlock()
+			ev.broken = true
+
+			act := d.StopProxyAt
+			if end {
+				act = d.EndSandboxAt
+			}
+			if err := act(ctx, sb.Ref, 1); !errors.Is(err, runner.ErrProxyGenerationNewer) || p.removed {
+				t.Fatalf("for an older generation = %v, proxy removed %v; want it refused and the proxy left", err, p.removed)
+			}
+			if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 3); err == nil || errors.Is(err, runner.ErrProxyReplaceFailed) || p.removed {
+				t.Fatalf("a revive that cannot read the record = %v, proxy removed %v; want an error and the proxy left", err, p.removed)
+			}
+			if err := act(ctx, sb.Ref, 2); err != nil {
+				t.Fatalf("for the proxy's generation: %v", err)
+			}
+			if !p.removed || (agent.state.Status == "running") == end {
+				t.Errorf("proxy removed %v, agent %s; want the proxy gone, and the agent stopped only by the end", p.removed, agent.state.Status)
+			}
+			if len(sink.drained) != 0 || len(sink.gone) != 0 {
+				t.Errorf("drained %x, settled %x; want no key while the record cannot be read", sink.drained, sink.gone)
+			}
+			ev.broken = false
+			if _, err := d.ReplaceProxyHashedAt(ctx, sb.Ref, renderedTestConfig(t, "fresh"), 3); err != nil {
+				t.Fatalf("the next revive: %v", err)
+			}
+			if len(sink.gone) != 1 || len(sink.succeeded[runID]) != 2 {
+				t.Errorf("settled %d times over %d keys; want the first key settled once, and a second", len(sink.gone), len(sink.succeeded[runID]))
+			}
+		})
 	}
 }

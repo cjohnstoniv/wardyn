@@ -119,7 +119,7 @@ copy is permanent.
     Kubernetes runs' output to `recording`.
 - **Recording-on Kubernetes output.**
   - **The Helm chart's default records nothing** until you set `env.WARDYN_RECORDING_STORE=pg` or turn on `persistence`; `wardyn setup status` shows it in the "Session recording" row.
-  - The session recorder copies what it records to the agent container's log, as its stdout. The runner asks with `WARDYN_REC_STDOUT=1`; the copy opens with the line `wardyn-rec: terminal output follows`, which Wardyn drops.
+  - The session recorder copies what it records to the agent container's log, as its stdout. The runner asks with `WARDYN_REC_STDOUT=1`; the copy opens with `wardyn-rec: terminal output follows`, which Wardyn drops.
   - That output is masked, streamed and kept as a Docker run's is, for the same readers. The run's recording replay keeps its own rule (the owner or an operator).
   - The copy sits unmasked in the container's log on its node until the pod is deleted, as an unrecorded run's output does. The unmasked cast is already in the pod beside it.
   - Anyone with `pods/log` on the namespace can read the copy, not only `pods/exec`. A cluster log collector may ship it off the node and keep it after the pod is deleted. Before 0.11.0-rc.12 a recorded run's terminal output was in neither place.

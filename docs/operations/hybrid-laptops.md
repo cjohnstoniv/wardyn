@@ -404,6 +404,7 @@ What happens:
 - On Kubernetes, a pass back after the agent has exited reads the folder from the sandbox's main container. That
   container sees the folder only on a volume it shares with the agent, such as the work folder (`/home/agent/work`)
   of a run with a disk size (`disk_mib`), or a drive. Anywhere else no pass runs, and the run records why.
+  - The same holds where the two containers have different volumes mounted at or below the folder.
 - A Kubernetes runner older than 0.11.0 sends that pass to the agent's ended container, where it does not start.
 - On Kubernetes the first copy in, before the agent starts, has the same rule: a folder on none of those volumes fails
   its first sync, and the agent is not started. That holds whatever the run's `data_out` rule or `deny_pull`. A

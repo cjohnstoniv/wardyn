@@ -311,3 +311,70 @@ func composedReceiptPeer(ctx context.Context, t *testing.T) (*runnerwire.Peer, <
 	t.Cleanup(func() { orgPeer.Close(); peer.Close() })
 	return peer, receipts
 }
+
+// A replace_proxy that cannot read the run's record is refused before the running proxy is touched, and a registered
+// runner's dispatcher and lifecycle manager keep it so: the proxy still runs after the next lapse check, the answer does
+// not say it may be gone, and the revive goes through once the record can be read.
+func TestDispatcherReplaceThatCannotReadTheRunsRecordKeepsItsProxy(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	ev := &unreadableEvidence{memEvidence: &memEvidence{m: map[uuid.UUID][]byte{}}}
+	runnerID := uuid.New()
+	d := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", InternalNetwork: "wardyn-internal", RunnerID: runnerID.String(),
+		DecisionSink: newFakeSink(), Evidence: ev})
+	m, err := offline.New(t.TempDir(), runnerID, d, SandboxRef,
+		func(context.Context, uuid.UUID, string) (int64, bool, error) { return 0, true, nil }, func(uuid.UUID) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ctx, peer, now, spec := t.Context(), onlinePeer(t), time.Now(), testSpec()
+	if err := errors.Join(m.Clock(runnerwire.Hello{ServerTime: now}, now), m.BeforeReady(ctx, peer, false)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Lease(ctx, runnerwire.Lease{RunID: spec.RunID, TokenRenewedAt: now, EndsAt: now.Add(3 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.BeforeCreate(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := d.CreateSandbox(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(m.Created(ctx, spec, sb.Ref), m.MutationFinished(ctx, runnerwire.MethodCreateSandbox, "", spec.RunID, uuid.Nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	agent, err := runneragent.New(runneragent.Config{
+		RunnerID: runnerID.String(), Substrate: d, HoldsSandbox: m.HoldsSandbox, Covered: m.CoversRef,
+		BeforeCreate: m.BeforeCreate, Created: m.Created, CreateFailed: m.CreateFailed,
+		BeforeRefCall: m.BeforeRefCall, AfterRefCall: m.AfterRefCall, CheckSelftest: m.CheckSelftest,
+		MutationFinished: m.MutationFinished, ExecutionResult: m.ExecutionResult,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	p := f.containers[proxyContainerName(spec.RunID)]
+	delete(p.cfg.Labels, labelSinkKey)
+	f.mu.Unlock()
+	args, err := runnerwire.Marshal(runnerwire.ReplaceProxyArgs{Ref: placement.RunnerRefPrefix(runnerID.String()) + sb.Ref,
+		CfgJSON: renderedTestConfig(t, "fresh"), PolicyGeneration: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.broken = true
+	if _, err := agent.Call(ctx, peer, 1, runnerwire.MethodReplaceProxy, args); err == nil || errors.Is(err, runner.ErrProxyReplaceFailed) {
+		t.Fatalf("replace_proxy = %v, want a refusal that does not say the proxy may be gone", err)
+	}
+	if err := m.CheckLapses(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p.removed || !p.state.Running {
+		t.Fatalf("after the refusal: proxy removed %v, state %+v; want it running", p.removed, p.state)
+	}
+	ev.broken = false
+	if _, err := agent.Call(ctx, peer, 2, runnerwire.MethodReplaceProxy, args); err != nil || !p.removed {
+		t.Fatalf("replace_proxy once the record can be read = %v, old proxy removed %v; want it replaced", err, p.removed)
+	}
+}

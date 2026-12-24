@@ -14,7 +14,8 @@ import (
 // and denies, and hands it to ReplaceProxy.
 //
 // CanReplaceProxy answers ErrReviveUnsupported when ref's substrate cannot
-// replace a proxy in place. ReplaceProxy removes the old proxy, then starts
+// replace a proxy in place, and an error wrapping ErrAgentNotStarted when ref's
+// agent is stopped and its start would be refused. ReplaceProxy removes the old proxy, then starts
 // the new one at the address the agent's hosts entry pins. An error wrapping
 // ErrProxyReplaceFailed means the old proxy is, or may be, gone; any other
 // error left it untouched.
@@ -41,3 +42,7 @@ var ErrReviveUnsupported = errors.New("runner: this substrate cannot replace a s
 // ErrProxyReplaceFailed marks a ReplaceProxy that removed, or may have
 // removed, the old proxy and did not start the new one.
 var ErrProxyReplaceFailed = errors.New("runner: the old proxy may be gone and the new one did not start")
+
+// ProxyUntouched reports whether err, a ReplaceProxy's own answer, refused before the old proxy was touched
+// (ProxyReviver).
+func ProxyUntouched(err error) bool { return err != nil && !errors.Is(err, ErrProxyReplaceFailed) }

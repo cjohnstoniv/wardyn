@@ -123,7 +123,7 @@ func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, e
 		if recordingOnly {
 			ask = "0"
 		}
-		env = append(slices.Clone(main.Env), corev1.EnvVar{Name: types.RecorderStdoutEnv, Value: ask})
+		env = append(slices.Clone(main.Env), corev1.EnvVar{Name: types.RecorderSealEnv, Value: ask}, corev1.EnvVar{Name: types.RecorderStdoutEnv, Value: ask})
 	}
 	if enforcedPod(pod) { // outermost: the policy is checked in this container before anything of the agent's runs
 		cmd = enforceCmd(cmd)

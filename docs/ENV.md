@@ -195,7 +195,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_RUNNERD_RELAY_SERVICE_PORT` | port | (required) | **`serve --substrate k8s`**, chart-set: the relay Service's port, which run proxies dial at its ClusterIP |
 | `WARDYN_RUNNERD_SINK_PORT` | port | (required) | **`serve --substrate k8s`**, chart-set: the decision sink's port, on the pod IP and on the relay Service; each proxy's `decision_sink.url` names it |
 | `WARDYN_RUNNERD_CLUSTER_DOMAIN` | DNS name | (required) | **`serve --substrate k8s`**, chart-set: the cluster DNS suffix every proxy hard-denies |
-| `WARDYN_RUNNERD_APISERVER_PEERS` | JSON list | (unset) | **`serve --substrate k8s`**, chart-set from `apiServer.peers`: NetworkPolicy peers whose `ipBlock.cidr` every proxy hard-denies |
+| `WARDYN_RUNNERD_APISERVER_PEERS` | JSON list | (unset) | **`serve --substrate k8s`**, chart-set from `apiServer.peers`: NetworkPolicy peers whose `ipBlock.cidr` every proxy hard-denies. With this and `WARDYN_RUNNERD_HARD_DENY_CIDRS` both unset, startup logs a warning |
 | `WARDYN_RUNNERD_HARD_DENY_CIDRS` | CIDR list | (unset) | **`serve --substrate k8s`**, chart-set: further in-cluster CIDRs (pod and Service ranges) every proxy hard-denies |
 | `WARDYN_RUNNERD_POD_SELECTOR` | JSON object | (required) | **`serve --substrate k8s`**, chart-set: runnerd's own pod labels, which each run's proxy NetworkPolicy admits for the relay and sink ports |
 | `WARDYN_RUNNERD_ARCH` | `amd64` or `arm64` | (required for k8s) | **`register`, `serve --substrate k8s`**, `--arch`'s twin, chart `sandbox.arch`: run pods get this `kubernetes.io/arch` node selector and the runner reports it. Another selector arch refuses boot; Docker refuses it. Mixed clusters install one release per arch |
@@ -3088,13 +3088,15 @@ Other changes:
 |---|---|---|---|
 | `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
 | `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec, to copy the terminal output to the container's log; not operator configuration. [Details](#wardyn_rec_stdout) |
+| `WARDYN_REC_STDOUT_SEAL` | 1 or 0 | (unset) | set by the Kubernetes runner beside `WARDYN_REC_STDOUT`; not operator configuration. [Details](#wardyn_rec_stdout) |
 | `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec or krun agent, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
 
 ### `WARDYN_REC_STDOUT`
 
 - Set by the Kubernetes runner on a recorded task exec. It is not operator configuration.
 - `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows".
-- A [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`.
+- `WARDYN_REC_STDOUT_SEAL=1` ends that line and the closing line with one random word, so the task cannot print the closing line. A `wardyn-rec` that predates it writes the plain lines.
+- A [`recording-only`](POLICIES.md#recording_output) run gets `0` for both, and `-recording-only`.
 - The recorder's own diagnostics on stderr are best effort. With asciinema, the recorder drains its diagnostics.
 
 ### `WARDYN_REC_FRAME`

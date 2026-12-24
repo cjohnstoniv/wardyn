@@ -6,6 +6,7 @@ package offline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -109,17 +110,22 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 	id, r, ok := m.findRef(ref)
 	if !ok {
 		if isContainmentMethod(method) {
-			m.beginMutation(method, ref, generation)
+			m.beginMutation(mutationKey{method, ref, generation, runner.CallID(ctx)})
 			return nil
 		}
 		return errors.New("runner reference has no durable binding")
 	}
+	before := r
 	if r.ContainmentOnly && method != runnerwire.MethodKill && method != runnerwire.MethodStopProxy {
 		return errors.New("containment-only identity refuses this operation")
 	}
 	switch method {
 	case runnerwire.MethodExec, runnerwire.MethodStart, runnerwire.MethodReplaceProxy:
 		if m.refusesExecution(id, r) {
+			if method == runnerwire.MethodReplaceProxy && r.ProxyStoppedAt != nil {
+				// The runner has stopped the run's proxy, so this refusal does not leave it one.
+				return fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, runner.ErrRunnerOffline)
+			}
 			return runner.ErrRunnerOffline
 		}
 	}
@@ -143,7 +149,11 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 			return err
 		}
 	}
-	m.beginMutation(method, ref, generation)
+	key := mutationKey{method, ref, generation, runner.CallID(ctx)}
+	m.beginMutation(key)
+	if method == runnerwire.MethodStart {
+		m.noteBeforeStart(key, before)
+	}
 	return nil
 }
 
@@ -255,7 +265,7 @@ func (m *Manager) AfterRefCall(ctx context.Context, method, ref, execID string, 
 			m.overtakeStops(ref)
 		case runnerwire.MethodStopProxy, runnerwire.MethodStop, runnerwire.MethodKill, runnerwire.MethodEnd:
 			// A stop a revive overtook may have stopped only the proxy the revive replaced (#4656).
-			if !m.overtaken[mutationKey{method, ref, generation}] {
+			if !m.overtaken[mutationKey{method, ref, generation, runner.CallID(ctx)}] {
 				at := m.now().UTC()
 				r.ProxyStoppedAt = &at
 			}

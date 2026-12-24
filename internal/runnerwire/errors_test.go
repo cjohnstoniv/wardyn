@@ -39,6 +39,7 @@ func TestErrorCodeToSentinelMap(t *testing.T) {
 		"gate_not_released":      runner.ErrGateNotReleased,
 		"gate_gone":              runner.ErrGateGone,
 		"teardown_confirming":    runner.ErrTeardownConfirming,
+		"agent_not_started":      runner.ErrAgentNotStarted,
 	}
 	if len(codeSentinels) != len(want) {
 		t.Fatalf("%d sentinel-mapped codes, design lists %d", len(codeSentinels), len(want))
