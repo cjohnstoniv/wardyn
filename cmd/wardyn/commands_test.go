@@ -1756,9 +1756,16 @@ func TestKillCmd(t *testing.T) {
 // wait other calls get. One that still gets no answer is an error that never reads as a finished kill.
 func TestKillCmd_WaitsForASlowTeardown(t *testing.T) {
 	runID := uuid.New()
+	var headersFirst atomic.Bool // the status goes out at once and only the body waits for the teardown
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if headersFirst.Load() {
+			w.WriteHeader(http.StatusAccepted)
+			w.(http.Flusher).Flush()
+		}
 		time.Sleep(300 * time.Millisecond)
-		w.WriteHeader(http.StatusAccepted)
+		if !headersFirst.Load() {
+			w.WriteHeader(http.StatusAccepted)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": runID, "state": types.RunKilled})
 	}))
 	t.Cleanup(srv.Close)
@@ -1783,12 +1790,15 @@ func TestKillCmd_WaitsForASlowTeardown(t *testing.T) {
 	old := killWait
 	killWait = 50 * time.Millisecond
 	t.Cleanup(func() { killWait = old })
-	out, err := kill()
-	if err == nil || !strings.Contains(err.Error(), "wardyn run get "+runID.String()) || exitCodeFor(err) != 5 {
-		t.Fatalf("unanswered kill: err %v; want a transport error naming run get", err)
-	}
-	if strings.Contains(out, "kill requested") {
-		t.Errorf("unanswered kill printed %q", out)
+	for _, first := range []bool{false, true} {
+		headersFirst.Store(first)
+		out, err := kill()
+		if err == nil || !strings.Contains(err.Error(), "wardyn run get "+runID.String()) || exitCodeFor(err) != 5 {
+			t.Fatalf("unanswered kill (headers first: %v): err %v; want a transport error naming run get", first, err)
+		}
+		if strings.Contains(out, "kill requested") {
+			t.Errorf("unanswered kill (headers first: %v) printed %q", first, out)
+		}
 	}
 }
 

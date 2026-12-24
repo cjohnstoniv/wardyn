@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -268,9 +268,10 @@ func runKillCmd(client clientFn) *cobra.Command {
 			c := client()
 			c.HTTPClient = waitingClient(c.HTTPClient, killWait)
 			resp, err := c.KillRun(cmd.Context(), id)
-			var ue *url.Error
-			if errors.As(err, &ue) && ue.Timeout() {
-				return fmt.Errorf("no answer yet, and the server may still be finishing the kill; see the run's state with `wardyn run get %s`: %w", args[0], err)
+			// A wait that ends inside the answer's body is no *url.Error, so the transport exit code is set here.
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				return &exitError{code: 5, err: fmt.Errorf("no answer yet, and the server may still be finishing the kill; see the run's state with `wardyn run get %s`: %w", args[0], err)}
 			}
 			if err != nil {
 				return err
