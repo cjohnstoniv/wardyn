@@ -230,6 +230,20 @@ describe("runs.takeoverAttach — the refusal keeps its reason", () => {
   });
 });
 
+describe("runs.killRun — its wait", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("outlasts the server's two 30-second halves, the run and its child runs", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 202 })));
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await runs.killRun("run-1");
+    expect(timeout.mock.calls[0][0]).toBeGreaterThan(60_000);
+  });
+});
+
 describe("runs.reviveRun — denied_added", () => {
   afterEach(() => vi.unstubAllGlobals());
 

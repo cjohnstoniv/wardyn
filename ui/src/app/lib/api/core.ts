@@ -344,6 +344,10 @@ export function launchDeadlineMs(
   return Math.max(LAUNCH_DEADLINE_MS, (sandboxStart.start_timeout_seconds + sandboxStart.capacity_wait_seconds) * 1000 + LAUNCH_SLACK_MS);
 }
 
+// KILL_DEADLINE_MS: a kill ends the run and then its child runs before it answers, and the server bounds each half at
+// 30 seconds (killCascadeTimeout, internal/api/runs_lifecycle.go), so the default above can expire on a kill that works.
+export const KILL_DEADLINE_MS = 120_000;
+
 // TIMEOUT_STATUS: no HTTP response ever happened, so there is no status to
 // report. Callers that branch on `e.status === 401` are unaffected, and the
 // message is the sentence sign-in already shows for an unreachable daemon —

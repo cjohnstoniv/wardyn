@@ -165,6 +165,8 @@ export function toastRunName(run: { title?: string; task?: string }): string {
 }
 export const ENDING = (name: string) => `Ending ${name}`;
 export const COULDNT_END = (name: string) => `Couldn't end ${name}`;
+// No answer came: the server finishes a kill it has begun, so the page neither says it worked nor that it failed.
+export const END_RESULT_UNKNOWN = "No answer from the control plane, so the run may still be ending. Check its state before you try again.";
 
 // ---- Lost and revive (design.md §4.1, mock "Paused, and lost then revived") ----
 

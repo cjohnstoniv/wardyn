@@ -45,6 +45,7 @@ import {
   errEnvelope,
   errText,
   HttpError,
+  KILL_DEADLINE_MS,
   LAUNCH_DEADLINE_MS,
   LIST_LIMIT,
   str,
@@ -427,7 +428,7 @@ export const runs = {
   // POST /api/v1/runs/{id}/kill  -> 202 Accepted. notStarted asks ?not_started=true: the server ends the run only
   // while it has not started, and refuses with 409 run_kill_started once it has. The refusal keeps its reason.
   async killRun(id: string, opts?: { notStarted?: boolean }): Promise<void> {
-    const res = await wfetch(`/runs/${encodeURIComponent(id)}/kill${opts?.notStarted ? "?not_started=true" : ""}`, { method: "POST" });
+    const res = await wfetch(`/runs/${encodeURIComponent(id)}/kill${opts?.notStarted ? "?not_started=true" : ""}`, { method: "POST" }, KILL_DEADLINE_MS);
     if (!res.ok) {
       const env = await errEnvelope(res);
       throw new HttpError(res.status, env.message, env.reason);

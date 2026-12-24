@@ -51,9 +51,11 @@ vi.mock("../../lib/api/health", () => ({
   health: { health: vi.fn().mockResolvedValue({}) },
 }));
 import { toast } from "sonner";
-vi.mock("sonner", () => ({ toast: { warning: vi.fn(), error: vi.fn(), success: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { warning: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
 import { RunDetailScreen } from "./run-detail";
+import { HttpError, TIMEOUT_STATUS } from "../../lib/api/core";
+import { END_RESULT_UNKNOWN } from "../wardyn/copy/run-lifetime";
 import { STATES } from "../wardyn/states";
 
 beforeEach(() => {
@@ -294,6 +296,18 @@ describe("RunDetailScreen — a route change drops everything run A was doing", 
       await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Ending Distinct task B"));
     });
   }
+
+  it("a kill with no answer is not called failed: the page says so and reads the run again", async () => {
+    const user = userEvent.setup();
+    killRunMock.mockRejectedValueOnce(new HttpError(TIMEOUT_STATUS, "Could not reach the control plane."));
+    renderRun(RUN);
+    await user.click(await screen.findByRole("button", { name: /^End run/ }));
+    const reads = getRunMock.mock.calls.length;
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "End run" }));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(END_RESULT_UNKNOWN));
+    expect(toast.error).not.toHaveBeenCalled();
+    await waitFor(() => expect(getRunMock.mock.calls.length).toBeGreaterThan(reads));
+  });
 
   it("a late REJECTION of A does not error B's page", async () => {
     const user = userEvent.setup();

@@ -38,7 +38,7 @@ import { runs as runsApi } from "../../lib/api/runs";
 import { approvals as approvalsApi } from "../../lib/api/approvals";
 import { mcpSandboxOf } from "../../lib/api/run-mcp";
 import { canonicalAuditAction, exitCodeFromAudit, gatewayCallId } from "../../lib/api/audit";
-import { HttpError, isAlreadyDecided, LIST_LIMIT } from "../../lib/api/core";
+import { HttpError, isAlreadyDecided, LIST_LIMIT, waitEnded } from "../../lib/api/core";
 import { LAUNCH_INTENT_NOT_FOUND } from "../../lib/types/launch-intents";
 import { appURL } from "../../lib/base-path";
 import { useCopyToClipboard } from "../../lib/use-copy-to-clipboard";
@@ -99,7 +99,7 @@ import { useRunDetail, type Tab } from "./run-detail/use-run-detail";
 import { Cockpit } from "./run-detail/cockpit";
 import { RunSupportStrip, useRunSupport } from "./run-detail-support";
 import { SupportHelperContext, SupportHelperDoorsContext } from "../wardyn/support-helper-context";
-import { COULDNT_END, ENDING, toastRunName } from "../wardyn/copy/run-lifetime";
+import { COULDNT_END, END_RESULT_UNKNOWN, ENDING, toastRunName } from "../wardyn/copy/run-lifetime";
 
 // The route's component. KEYED by the route id on both run routes (/runs/:id
 // and /admin/runs/:id), so moving from run A to run B REMOUNTS the page: A's
@@ -182,9 +182,11 @@ function RunDetailPage({ id }: { id: string }) {
       await runsApi.killRun(killId);
       toast.success(ENDING(run?.id === killId ? toastRunName(run) : killId));
     } catch (err) {
-      toast.error(COULDNT_END(run?.id === killId ? toastRunName(run) : killId), {
-        description: getErrorMessage(err),
-      });
+      if (waitEnded(err)) toast.info(END_RESULT_UNKNOWN);
+      else
+        toast.error(COULDNT_END(run?.id === killId ? toastRunName(run) : killId), {
+          description: getErrorMessage(err),
+        });
     } finally {
       void load(false);
     }
