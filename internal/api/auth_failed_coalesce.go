@@ -7,10 +7,9 @@
 // minute from a single sidecar retrying a renew the control plane would never
 // grant, forever, under a limiter it never once tripped. The limiter answers
 // "how fast", the streak "how many of the same thing"; both were split out of
-// http.go along that seam because http.go was at its size ceiling. The streak
-// folds a drip from ONE key at a time: two sources whose refusals interleave
-// (different actor, reason or path) close each other's streak at a count of one,
-// so neither folds and each refusal stays its own row.
+// http.go along that seam because http.go was at its size ceiling. Each key
+// (actor, reason and path) has its own streak, so drips from several sources
+// that interleave all fold, up to maxAuthFailedStreaks at once.
 
 package api
 
@@ -120,8 +119,12 @@ const maxAuthFailedStreak = 1000
 // peers_truncated says a further peer was seen.
 const maxAuthFailedPeers = 100
 
-// authFailedStreak is the ONE open run of identical consecutive refusals.
-// Consecutive, so there is at most one: any row with a different key closes it.
+// maxAuthFailedStreaks caps how many keys have an open streak at once: the path
+// is the caller's to choose, so the table must not grow with it. A new key past
+// the cap closes the streak that has been quiet longest.
+const maxAuthFailedStreaks = 32
+
+// authFailedStreak is the open run of identical refusals of one key.
 type authFailedStreak struct {
 	key authFailedKey
 	// sourceAddr is the opening refusal's full RemoteAddr (host:port). The KEY
@@ -143,12 +146,13 @@ type authFailedStreak struct {
 	peersTruncated bool
 }
 
-// coalesceAuthFailed folds identical consecutive refusals together. It returns (absorbed, summary):
+// coalesceAuthFailed folds identical refusals together, whatever else is refused between them. It returns (absorbed, summary):
 //   - absorbed=true means the caller must NOT emit this row; it was folded into the open streak.
-//   - summary non-nil is a streak that just closed and whose count must be recorded as a NEW row,
+//   - summary non-nil is a streak that just closed (this key's at the count cap, or the quietest one's when a
+//     new key found the table full) and whose count must be recorded as a NEW row,
 //     never an update of the first: audit_events is append-only and hash-chained (0047).
 //
-// The window is the maximum GAP between two consecutive identical rows, not a cap on a streak's total
+// The window is the maximum GAP between two identical rows, not a cap on a streak's total
 // duration: the flood was one row a minute forever, and a 5m gap window folds exactly that while
 // leaving spaced-out failures visible. proxyPeer is the TCP peer behind a proxy-reported remoteAddr (""
 // for a direct connection); the streak keeps the opening one so the summary row, whose source_ip is the
@@ -164,8 +168,7 @@ func (s *Server) coalesceAuthFailed(actor, reason, target, remoteAddr, proxyPeer
 
 	s.authFailedStreakMu.Lock()
 	defer s.authFailedStreakMu.Unlock()
-	open := s.authFailedStreak
-	if open != nil && open.key == key {
+	if open := s.authFailedStreaks[key]; open != nil {
 		open.count++
 		open.lastSeen = now
 		if _, seen := open.peers[peer]; !seen {
@@ -176,16 +179,20 @@ func (s *Server) coalesceAuthFailed(actor, reason, target, remoteAddr, proxyPeer
 			}
 		}
 		if open.count >= maxAuthFailedStreak {
-			return true, s.closeAuthFailedStreakLocked()
+			return true, s.closeAuthFailedStreakLocked(open)
 		}
 		if open.timer != nil {
 			open.timer.Reset(window)
 		}
 		return true, nil
 	}
-	// A different key (or none open): close what was open, then start a streak
-	// whose FIRST row the caller goes on to emit normally.
-	summary := s.closeAuthFailedStreakLocked()
+	// No streak for this key: start one, whose FIRST row the caller goes on to
+	// emit normally.
+	var summary *types.AuditEvent
+	if len(s.authFailedStreaks) >= maxAuthFailedStreaks {
+		summary = s.closeAuthFailedStreakLocked(slices.MinFunc(slices.Collect(maps.Values(s.authFailedStreaks)),
+			func(a, b *authFailedStreak) int { return a.lastSeen.Compare(b.lastSeen) }))
+	}
 	fresh := &authFailedStreak{key: key, sourceAddr: remoteAddr, proxyPeer: proxyPeer, peers: map[string]struct{}{peer: {}},
 		count: 1, firstSeen: now, lastSeen: now}
 	// A streak closed by the timer has no request in flight, so its summary is
@@ -193,29 +200,39 @@ func (s *Server) coalesceAuthFailed(actor, reason, target, remoteAddr, proxyPeer
 	// would drop the row on the floor.
 	fresh.timer = time.AfterFunc(window, func() {
 		s.authFailedStreakMu.Lock()
-		ev := s.closeAuthFailedStreakLockedIf(key)
+		var ev *types.AuditEvent
+		if s.authFailedStreaks[key] == fresh { // not already closed, nor replaced by a newer streak of the key
+			ev = s.closeAuthFailedStreakLocked(fresh)
+		}
 		s.authFailedStreakMu.Unlock()
 		s.recordAuthFailedSummary(s.cfg.BaseCtx, ev)
 	})
-	s.authFailedStreak = fresh
+	if s.authFailedStreaks == nil {
+		s.authFailedStreaks = map[authFailedKey]*authFailedStreak{}
+	}
+	s.authFailedStreaks[key] = fresh
 	return false, summary
 }
 
-// FlushAuthFailedStreak closes whatever streak is still open and records its summary row. Called at
+// FlushAuthFailedStreak closes every streak still open and records its summary row, the largest first. Called at
 // daemon shutdown (cmd/wardynd's serveAndShutdown, after httpSrv.Shutdown and before the audit sinks
-// close), mirroring the proxy's flushPrivateIPMemo: a streak closes only on a different key, the
-// 1000-cap, or the 5m gap timer, so a restart during a steady drip lost up to 999 refusals' COUNT (the
+// close), mirroring the proxy's flushPrivateIPMemo: a streak closes only at the
+// 1000-cap, on a full table, or on the 5m gap timer, so a restart during a steady drip lost up to 999 refusals' COUNT (the
 // opening row is already recorded). The timer cannot save it: its AfterFunc records under BaseCtx,
 // already cancelled by shutdown, so this records under context.WithoutCancel(BaseCtx), keeping the
 // daemon's values (the audit recorder reads them) and none of its cancellation.
 //
 // Ceiling, stated rather than implied: this is the ORDERLY stop. A SIGKILL, an OOM kill or a deleted
-// pod drops the open streak's count, never the refusals themselves; so does a shutdown mid-flood with
-// the rate limiter empty, since this row pays the limiter like every other summary
-// (recordAuthFailedSummary).
+// pod drops the open streaks' counts, never the refusals themselves; so does a shutdown mid-flood with
+// the rate limiter empty, or one with more open streaks than its burst, since these rows pay the limiter
+// like every other summary (recordAuthFailedSummary).
 func (s *Server) FlushAuthFailedStreak() {
 	s.authFailedStreakMu.Lock()
-	ev := s.closeAuthFailedStreakLocked()
+	var evs []*types.AuditEvent
+	for _, open := range slices.SortedFunc(maps.Values(s.authFailedStreaks),
+		func(a, b *authFailedStreak) int { return b.count - a.count }) {
+		evs = append(evs, s.closeAuthFailedStreakLocked(open))
+	}
 	s.authFailedStreakMu.Unlock()
 	base := s.cfg.BaseCtx
 	if base == nil {
@@ -226,15 +243,16 @@ func (s *Server) FlushAuthFailedStreak() {
 	// (device_audit_bounds.go).
 	s.enrolFailures.flush(s, ctx)
 	s.ingestFailures.flush(s, ctx)
-	s.recordAuthFailedSummary(ctx, ev)
+	for _, ev := range evs {
+		s.recordAuthFailedSummary(ctx, ev)
+	}
 }
 
 // recordAuthFailedSummary is the ONE way a closing streak's summary row reaches the trail, and it is
 // charged to the same rate limiter a first row pays. Going straight to recordAudit would make the
-// coalescer's own closing behavior (a streak closes on every KEY CHANGE and summarises any streak of 2
-// or more) an unbounded emit path: a client alternating two paths on one connection would produce one
-// unmetered row per two requests, so 400 refusals at a single frozen instant would record 204 rows
-// against the limiter's ceiling of 5.
+// coalescer's own closing behavior (a new key on a full table closes a streak, and any streak of 2 or more
+// is summarised) an unbounded emit path: a client rotating through more paths than the table holds, two
+// requests each, would produce one unmetered row per two requests.
 //
 // A refused summary is DROPPED and counted in the same suppressed series as every other dropped
 // auth.fail row: the count it carried is lost, the refusals themselves are not (each opened its own
@@ -254,16 +272,11 @@ func (s *Server) recordAuthFailedSummary(ctx context.Context, ev *types.AuditEve
 	s.recordAudit(ctx, *ev)
 }
 
-// closeAuthFailedStreakLocked closes the open streak and returns the summary row
-// to record, or nil when there is nothing to summarize (no streak, or a streak of
-// exactly one row — which the trail already carries verbatim). Caller holds the
-// lock.
-func (s *Server) closeAuthFailedStreakLocked() *types.AuditEvent {
-	open := s.authFailedStreak
-	s.authFailedStreak = nil
-	if open == nil {
-		return nil
-	}
+// closeAuthFailedStreakLocked closes open and returns the summary row to record,
+// or nil when there is nothing to summarize (a streak of exactly one row, which
+// the trail already carries verbatim). Caller holds the lock.
+func (s *Server) closeAuthFailedStreakLocked(open *authFailedStreak) *types.AuditEvent {
+	delete(s.authFailedStreaks, open.key)
 	if open.timer != nil {
 		open.timer.Stop()
 	}
@@ -288,14 +301,4 @@ func (s *Server) closeAuthFailedStreakLocked() *types.AuditEvent {
 		ev.Data = audit.StampProxyPeer(audit.WithProxyPeer(context.Background(), open.proxyPeer), ev.SourceIP, ev.Data)
 	}
 	return &ev
-}
-
-// closeAuthFailedStreakLockedIf closes the open streak only if it is still the
-// one the caller means — the timer fires against a key that a newer refusal may
-// already have replaced. Caller holds the lock.
-func (s *Server) closeAuthFailedStreakLockedIf(key authFailedKey) *types.AuditEvent {
-	if s.authFailedStreak == nil || s.authFailedStreak.key != key {
-		return nil
-	}
-	return s.closeAuthFailedStreakLocked()
 }

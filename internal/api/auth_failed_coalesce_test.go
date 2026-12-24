@@ -24,7 +24,7 @@ import (
 // event had aged out of the console's window mid-investigation into who held
 // admin. The rate limiter did not help and could not: it caps ~1 row/sec, and a
 // 1/min drip never trips it. These tests pin the structural half — identical
-// consecutive rows fold into their first row plus ONE summary row carrying the
+// rows fold into their first row plus ONE summary row carrying the
 // count — and, just as importantly, the two bounds that stop the fold from
 // hiding a real burst.
 
@@ -47,17 +47,22 @@ func newCoalesceHarness(t *testing.T, window time.Duration) *coalesceHarness {
 
 func (c *coalesceHarness) advance(d time.Duration) { *c.now = c.now.Add(d) }
 
-// flush closes the open streak the way the window timer does — same function,
+// flush closes the open streaks the way the window timer does — same function,
 // same BaseCtx rule (a streak closed on the timer has no request in flight, so a
 // request context would be cancelled by then and the summary row lost).
 func (c *coalesceHarness) flush() {
 	c.srv.authFailedStreakMu.Lock()
-	ev := c.srv.closeAuthFailedStreakLocked()
+	var evs []*types.AuditEvent
+	for _, open := range c.srv.authFailedStreaks {
+		evs = append(evs, c.srv.closeAuthFailedStreakLocked(open))
+	}
 	c.srv.authFailedStreakMu.Unlock()
 	// recordAuthFailedSummary, not recordAudit: the timer's own close charges the
 	// rate limiter (V1-r2-lensS #1), so a harness that bypassed it would be
 	// testing an emit path the daemon no longer has.
-	c.srv.recordAuthFailedSummary(c.srv.cfg.BaseCtx, ev)
+	for _, ev := range evs {
+		c.srv.recordAuthFailedSummary(c.srv.cfg.BaseCtx, ev)
+	}
 }
 
 // authFailedEvents returns the raw auth.fail events, so a test can read the
@@ -344,10 +349,10 @@ func TestAuthFailedCoalesce_ExactlyTwoRowsAtTheStreakCap(t *testing.T) {
 	}
 	// The streak is closed, not left open holding the capping row.
 	c.srv.authFailedStreakMu.Lock()
-	open := c.srv.authFailedStreak
+	open := len(c.srv.authFailedStreaks)
 	c.srv.authFailedStreakMu.Unlock()
-	if open != nil {
-		t.Errorf("a streak is still open at the cap (count=%d); the cap must close it", open.count)
+	if open != 0 {
+		t.Errorf("%d streaks are still open at the cap; the cap must close it", open)
 	}
 	// And the absorbed refusals are countable, the capping one included.
 	body := do(t, c.srv, http.MethodGet, "/metrics", adminToken, "").Body.String()
@@ -395,7 +400,7 @@ func itoa3(n int) string {
 }
 
 // TestAuthFailedCoalesce_ShutdownFlushesTheOpenStreak is V1-D4. A streak closes
-// on a DIFFERENT key, on the 1000-cap, or on the 5m gap timer — and on none of
+// on a full table, on the 1000-cap, or on the 5m gap timer — and on none of
 // those at shutdown: httpSrv.Shutdown ran, the sinks were closed, and up to 999
 // refusals' count went with the process. The timer could not have saved it
 // either, because it records under BaseCtx and BaseCtx is already cancelled by
@@ -443,25 +448,85 @@ func TestAuthFailedCoalesce_ShutdownFlushesTheOpenStreak(t *testing.T) {
 	}
 }
 
+// Two sidecars, each stuck on its own path and refused once a minute in turn, fold
+// into one streak each: neither closes the other's, so an hour of both is two
+// opening rows and two summaries.
+func TestAuthFailedCoalesce_InterleavedDripsEachFold(t *testing.T) {
+	c := newCoalesceHarness(t, 5*time.Minute)
+	const minutes = 60
+	paths := []string{"/api/v1/internal/approvals", "/api/v1/internal/token"}
+	for range minutes {
+		for _, path := range paths {
+			c.advance(30 * time.Second)
+			c.srv.auditAuthFailedAs(httptest.NewRequest(http.MethodPost, path, nil), internalAuthActor, "invalid_run_token")
+		}
+	}
+	if rows := authFailedEvents(c.harness); len(rows) != len(paths) {
+		t.Fatalf("auth.fail rows = %d while both drips run, want %d (one opening row each)", len(rows), len(paths))
+	}
+	c.srv.FlushAuthFailedStreak()
+	rows := authFailedEvents(c.harness)
+	if len(rows) != 2*len(paths) {
+		t.Fatalf("auth.fail rows = %d after the flush, want %d (an opening row and a summary each)", len(rows), 2*len(paths))
+	}
+	summarised := map[string]int{}
+	for _, ev := range rows[len(paths):] {
+		_, summarised[ev.Target], _, _ = coalesceData(t, ev)
+	}
+	for _, path := range paths {
+		if summarised[path] != minutes {
+			t.Errorf("summary count for %s = %d, want %d", path, summarised[path], minutes)
+		}
+	}
+}
+
+// The path is the caller's, so the number of open streaks is capped: past the cap a
+// new key closes the quietest streak, and its count is still recorded.
+func TestAuthFailedCoalesce_AFullTableClosesTheQuietestStreak(t *testing.T) {
+	c := newCoalesceHarness(t, 5*time.Minute)
+	refuse := func(path string) {
+		c.advance(time.Second)
+		c.srv.auditAuthFailedAs(httptest.NewRequest(http.MethodPost, path, nil), internalAuthActor, "invalid_run_token")
+	}
+	refuse("/quietest")
+	refuse("/quietest")
+	for i := range maxAuthFailedStreaks {
+		refuse("/other/" + itoa3(i))
+	}
+	c.srv.authFailedStreakMu.Lock()
+	open := len(c.srv.authFailedStreaks)
+	c.srv.authFailedStreakMu.Unlock()
+	if open != maxAuthFailedStreaks {
+		t.Errorf("open streaks = %d, want the cap %d", open, maxAuthFailedStreaks)
+	}
+	var counts []int
+	for _, ev := range authFailedEvents(c.harness) {
+		if _, count, _, _ := coalesceData(t, ev); count > 0 {
+			counts = append(counts, count)
+			if ev.Target != "/quietest" {
+				t.Errorf("a summary was written for %s, want /quietest alone", ev.Target)
+			}
+		}
+	}
+	if !slices.Equal(counts, []int{2}) {
+		t.Errorf("summary counts = %v, want [2]", counts)
+	}
+}
+
 // V1-r2-lensS: the summary row is rate-bound, and the key is the peer IP
 
 // TestAuthFailedCoalesce_SummaryRowsPayTheRateLimiter is the HIGH of lens S round
-// 2, and it is the audit-flood vector the coalescer itself introduced: a streak
-// closes on every KEY CHANGE, a closed streak of two or more emits a summary, and
-// that summary went straight to recordAudit. So an unauthenticated client on ONE
-// keep-alive connection alternating two paths (A,A,B,B,…) minted one UNMETERED
-// row per two requests — measured on HEAD, 400 refusals at a single frozen
-// instant recorded 204 rows against the limiter's ceiling of 5. A structural
-// bound that adds an unbounded emit path is not a bound.
+// 2, and it is the audit-flood vector the coalescer itself introduced: a new key
+// closes a streak when the table is full, a closed streak of two or more emits a
+// summary, and an unmetered summary would let an unauthenticated client rotating
+// through one path more than the table holds (A,A,B,B,…) mint a row per two
+// requests. A structural bound that adds an unbounded emit path is not a bound.
 func TestAuthFailedCoalesce_SummaryRowsPayTheRateLimiter(t *testing.T) {
 	c := newCoalesceHarness(t, 5*time.Minute) // frozen clock: the bucket never refills
 	const refusals = 400
 	for i := range refusals {
-		path := "/api/v1/runs/a"
-		if (i/2)%2 == 1 {
-			path = "/api/v1/runs/b" // flip the key every two requests
-		}
-		r := httptest.NewRequest(http.MethodGet, path, nil)
+		// A new key every two requests, one more key than the table holds.
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+itoa3((i/2)%(maxAuthFailedStreaks+1)), nil)
 		r.RemoteAddr = "10.0.0.9:5555"
 		c.srv.auditAuthFailedAs(r, adminAuthActor, "invalid_admin_token")
 	}
