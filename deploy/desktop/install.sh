@@ -272,7 +272,7 @@ bundle_is_roots() { # DIR
 }
 if ! bundle_is_roots "${REPO_ROOT}"; then
   # Each run makes a new copy. The one the job runs now stays until the job is registered with the new one.
-  mkdir -p -m 0755 "${BUNDLE_COPIES}"
+  (umask 022; mkdir -p "${BUNDLE_COPIES}")
   BUNDLE_COPY="$(mktemp -d "${BUNDLE_COPIES}/XXXXXXXX")"
   echo "==> Another account can write to ${REPO_ROOT}, so the converge job runs a root-owned copy, ${BUNDLE_COPY}. Re-run install.sh after you update this one."
   chmod 0755 "${BUNDLE_COPY}"
