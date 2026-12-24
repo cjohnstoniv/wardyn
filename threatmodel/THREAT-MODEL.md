@@ -1317,6 +1317,7 @@ ADMIN pre-authorized** —
     - Every minute wardynd signs the newest rows' hashes with a key no database role can reach (`wardyn-audit-receipt-key`), and each checkpoint goes to the audit sinks.
     - `wardyn audit receipt` and `wardyn audit verify` give and check, offline, a receipt that an event is in the log unaltered.
     - A database owner who rewrites a checkpointed row fails the signed digest. One who rewrites a row before its checkpoint is signed is signed as rewritten, so the off-box copy is still the control.
+    - One who deletes the newest checkpoints and re-chains the rows they covered has those rows signed again. On-box checks and later receipts pass. Only the statements a sink kept show it.
     - A thief of the key forges checkpoints. `-rotate-audit-receipt-key -retire-previous` makes receipts under the stolen key fail `key_retired`. Rows between a late forged checkpoint from a retired key and the new genesis are not covered by a receipt.
 - **A break is evidence to investigate, not proof on its own — and a false one is
   reachable with no tampering at all.**
