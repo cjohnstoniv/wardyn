@@ -35,10 +35,15 @@ func heldPushCharge(p *Proxy) int64 {
 // heldPushOf is a recorded push of a workflow file, which the review rule holds, beside size incompressible bytes.
 func heldPushOf(t *testing.T, p *Proxy, size int) []byte {
 	t.Helper()
+	return pushOfSize(t, p, ".github/workflows/ci.yml", size)
+}
+
+// pushOfSize is a recorded push of file and size bytes no pack compresses.
+func pushOfSize(t *testing.T, p *Proxy, file string, size int) []byte {
+	t.Helper()
 	blob := make([]byte, size)
 	_, _ = rand.NewChaCha8([32]byte{4, 0, 7}).Read(blob)
-	return recordedPush(t, BranchNSPrefix(p.runID)+"work",
-		map[string]string{".github/workflows/ci.yml": "on: push\n", "data.bin": string(blob)})
+	return recordedPush(t, BranchNSPrefix(p.runID)+"work", map[string]string{file: "on: push\n", "data.bin": string(blob)})
 }
 
 // TestHeldPushGivesBackItsBufferWhileHeld: a push held for review that is larger than a hold keeps in memory is

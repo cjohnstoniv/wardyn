@@ -522,7 +522,7 @@ func TestProviderDeployments_MeterFallsBackToMappedModel(t *testing.T) {
 func TestProviderDeployments_MeterPrefersMappedOverBody(t *testing.T) {
 	p, buf := meterDeploymentProxy()
 	r := withRouteShape(httptest.NewRequest(http.MethodPost, llmAnthropicPrefix+"v1/x", nil), shapeAnthropic)
-	holdChargedBody(r, []byte(`{"model":"small-1"}`))
+	holdChargedBody(r, []byte(`{"model":"small-1"}`), noopRelease)
 	holdDeploymentModel(r, "big-1")
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(noModelChat))}
 	p.meterUsage(r, "gw.test", 443, meterCall, true, resp, "")

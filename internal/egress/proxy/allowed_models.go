@@ -310,7 +310,7 @@ func (p *Proxy) heldBody(r *http.Request) (body []byte, release func(), ok bool,
 			release()
 			return nil, noopRelease, false, nil
 		}
-		holdChargedBody(r, body)
+		release = holdChargedBody(r, body, release).end
 	}
 	return body, release, true, nil
 }

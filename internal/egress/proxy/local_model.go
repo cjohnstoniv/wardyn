@@ -230,8 +230,7 @@ func (p *Proxy) localModelRefused(w http.ResponseWriter, r *http.Request, host s
 		p.scanFault(w, p.shapeOf(r, host), "read llm body", err, http.StatusBadGateway)
 		return none, true
 	}
-	holdChargedBody(r, out)
-	return func() { grown(); release() }, false
+	return holdChargedBody(r, out, func() { grown(); release() }).end, false
 }
 
 // jsonField is one member of a JSON object: its key and its value's byte span.
