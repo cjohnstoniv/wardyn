@@ -795,22 +795,6 @@ func (c *mcpCalls) look(key string) (id uuid.UUID, state approvalState) {
 	return uuid.Nil, apNone
 }
 
-// file records an approval a gate call raised and returns the one to answer: the new one when key
-// has no current approval, else the current one. uuid.Nil when id was already spent. The caller
-// is between gateEnter and gateLeave, so key and its spent set are there.
-func (c *mcpCalls) file(key string, id uuid.UUID) uuid.UUID {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	k := c.byKey[key]
-	if k == nil || k.spent[id] {
-		return uuid.Nil
-	}
-	if k.id == uuid.Nil {
-		k.id, k.state = id, apPending
-	}
-	return k.id
-}
-
 // splitMCPTool reads a display name mcp__<server>__<tool>. A server key never holds two
 // underscores in a row, so the first pair ends it.
 func splitMCPTool(name string) (server, shown string, ok bool) {
@@ -832,7 +816,8 @@ func splitMCPTool(name string) (server, shown string, ok bool) {
 //   - A call whose operation key was already sent: APPROVED with no row, and the broker answers
 //     it with that send.
 //   - A declined call: DENIED for the rest of the run.
-//   - Else the call's approval is raised (or the open one answered) and its id handed back.
+//   - Else the open approval's id is handed back, or one is raised and its own id is (install), whatever
+//     approval another call filed meanwhile.
 func (p *Proxy) gateApproveEach(w http.ResponseWriter, r *http.Request, tool, matched string, input json.RawMessage) {
 	server, shown, ok := splitMCPTool(tool)
 	var srv *mcpServer
@@ -854,9 +839,12 @@ func (p *Proxy) gateApproveEach(w http.ResponseWriter, r *http.Request, tool, ma
 		return
 	}
 	calls, key := &p.mcp.calls, mcpTableKey(scope) // the broker's key for the same call, so it spends this approval
-	if id, declined := calls.declinedAs(scope.CallSHA256); declined {
+	refuseDeclined := func(id uuid.UUID) {
 		p.emitGateDecision(r, egress.Deny, ruleSourceToolApproveEachDeclined, tool, matched, &id)
 		writeToolDecision(w, "DENIED")
+	}
+	if id, declined := calls.declinedAs(scope.CallSHA256); declined {
+		refuseDeclined(id)
 		return
 	}
 	if !calls.gateEnter(key) {
@@ -883,13 +871,21 @@ func (p *Proxy) gateApproveEach(w http.ResponseWriter, r *http.Request, tool, ma
 	}
 	switch {
 	case id != uuid.Nil && state == apDenied:
-		p.emitGateDecision(r, egress.Deny, ruleSourceToolApproveEachDeclined, tool, matched, &id)
-		writeToolDecision(w, "DENIED")
+		refuseDeclined(id)
 		return
 	case id != uuid.Nil:
 		writeGateRow(w, http.StatusOK, id)
 		return
 	}
+	if no, ok := p.reserveRow(r.Context(), calls, key, calls.settler(key, scope.CallSHA256, false)); !ok {
+		if no != uuid.Nil { // a no for the run was read meanwhile
+			refuseDeclined(no)
+			return
+		}
+		passOn() // no room for another approval of this call: the broker refuses or asks
+		return
+	}
+	defer calls.release(key)
 	id, err := p.raiseMCPCall(r.Context(), scope, uuid.Nil)
 	var refused *raiseRefusedError
 	var sent *operationSentError
@@ -905,7 +901,12 @@ func (p *Proxy) gateApproveEach(w http.ResponseWriter, r *http.Request, tool, ma
 		p.httpError(w, "raise tool approval", err, http.StatusBadGateway)
 		return
 	}
-	if id = calls.file(key, id); id == uuid.Nil {
+	id = calls.install(key, id)
+	if no, st := calls.look(key); st == apDenied { // declined while this one was raised
+		refuseDeclined(no)
+		return
+	}
+	if id == uuid.Nil { // already spent: the broker asks
 		passOn()
 		return
 	}

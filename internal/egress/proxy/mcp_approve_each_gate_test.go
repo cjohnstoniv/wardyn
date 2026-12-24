@@ -289,3 +289,45 @@ func TestGateApproveEachDelayedRaiseCannotRespend(t *testing.T) {
 		t.Fatalf("answer %d %q, upstream hits %d; want the second send on the second approval", rec.Code, rec.Body.String(), f.up.hitCount())
 	}
 }
+
+// TestGateApproveEachAnswersItsOwnRow: when another call's approval is filed while the gate raises, the gate hands
+// back the row it raised, so its caller follows that row's answer, and a no on that row holds back the other's yes.
+func TestGateApproveEachAnswersItsOwnRow(t *testing.T) {
+	const tool, input = "mcp__linear__delete_issue", `{"id":"ENG-1"}`
+	other, own := uuid.New(), uuid.New()
+	e := newOwnMCP(t)
+	e.cp.raise = func() uuid.UUID {
+		e.t1.install(e.key, other) // another call's approval, filed and approved while this raise is answered
+		e.t1.update(e.key, other, apApproved)
+		return own
+	}
+	e.cp.poll = func(id uuid.UUID) types.ApprovalRequest {
+		if id == own {
+			return ownAns(id, types.ApprovalDenied, "")
+		}
+		return ownAns(id, types.ApprovalApproved, "")
+	}
+	rec := gatePost(t, e.f, tool, input)
+	if id, state := gateAnswer(t, rec); rec.Code != http.StatusCreated || id != own || state != "PENDING" {
+		t.Fatalf("answer %d %q, want 201 and the raised row %s, not the other call's %s", rec.Code, rec.Body.String(), own, other)
+	}
+	if d := findDecision(t, e.f.buf, ruleSourceApprovals); d.ApprovalID == nil || *d.ApprovalID != own {
+		t.Errorf("decision %+v, want it to name %s", d, own)
+	}
+	wantText(t, e.send(t), "A person declined this call")
+	if n := e.f.up.hitCount(); n != 0 {
+		t.Errorf("the MCP server got %d call(s), want none on the other row's yes", n)
+	}
+}
+
+// TestGateApproveEachDeclinedWhileRaising: a no for the run read while the gate raises refuses the tool.
+func TestGateApproveEachDeclinedWhileRaising(t *testing.T) {
+	e := newOwnMCP(t)
+	e.cp.raise = func() uuid.UUID {
+		no := uuid.New()
+		e.t1.install(e.key, no)
+		e.t1.update(e.key, no, apDenied)
+		return uuid.New()
+	}
+	wantGateDecision(t, gatePost(t, e.f, "mcp__linear__delete_issue", `{"id":"ENG-1"}`), "DENIED")
+}
