@@ -6025,7 +6025,7 @@ curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
   -H 'Content-Type: application/json' --data @drive.json
 ```
 
-- A confirmed move is refused 409 `user_drive_allocated_conflict` when the drive's allocations changed after they were counted. Send the change without the confirmation to see what moves now.
+- A confirmed move is refused 409 `user_drive_allocated_conflict` when the drive's number of allocations, or of portal allocations, changed after they were counted. The check compares counts, not names: one person's allocation swapped for another's passes. Send the change without the confirmation to see what moves now.
 - The
   resulting `drive.write` audit row carries **`rehomed: true`**, so an auditor can
   tell a storage re-point from a cosmetic edit after the fact
