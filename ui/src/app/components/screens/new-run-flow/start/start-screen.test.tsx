@@ -51,8 +51,9 @@ describe("Start screen", { timeout: 20_000 }, () => {
     expect(screen.getByText(NR_START.TRUST_LINE)).toBeInTheDocument();
   });
 
-  // #3045: an unbuilt path is not a card. The entry screen has the two run paths, the AI composer card and one muted roadmap line.
-  it("offers the two run paths and the AI composer card, and names what is unbuilt in one muted line with no version", async () => {
+  // #3045: an unbuilt path is not a card. The entry screen has the two run paths and the AI composer card.
+  // #4823: scheduled and multi-agent runs are built, so no line calls them roadmap.
+  it("offers the two run paths and the AI composer card, and calls nothing roadmap", async () => {
     show();
     await screen.findByText(NR_START.GUIDED_TITLE);
     expect(screen.queryByText(NR_SHARED.COMING_SOON)).toBeNull();
@@ -60,9 +61,7 @@ describe("Start screen", { timeout: 20_000 }, () => {
     expect(document.querySelectorAll("article")).toHaveLength(0);
     expect(screen.getByRole("button", { name: new RegExp(`^${NR_START.GUIDED_TITLE}`) })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: NR_START.DOC_TITLE })).toBeInTheDocument();
-    const roadmap = screen.getByText("On the roadmap: scheduled runs and multi-agent runs.");
-    expect(roadmap).toHaveClass("text-muted-foreground");
-    expect(roadmap.textContent).not.toMatch(/\d/);
+    expect(screen.queryByText(/roadmap/i)).toBeNull();
   });
 
   // The AI composer card is a door: a link to the composer for a new run when the assistant is ready, and otherwise
