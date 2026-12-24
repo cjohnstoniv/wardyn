@@ -93,7 +93,7 @@ func TestRelayConn_PumpsBothWaysAndClosesOnEitherSide(t *testing.T) {
 	clientSide, relaySide := net.Pipe()
 	defer clientSide.Close()
 	done := make(chan struct{})
-	go func() { relayConn(relaySide, upstream.Addr().String()); close(done) }()
+	go func() { relayConn(relaySide, upstream.Addr().String(), time.Minute); close(done) }()
 
 	_ = clientSide.SetDeadline(time.Now().Add(5 * time.Second))
 	const banner = "HTTP/1.1 200 Connection established\r\n\r\n"
@@ -133,7 +133,7 @@ func TestRelayConn_UnreachableUpstreamClosesTheClient(t *testing.T) {
 	clientSide, relaySide := net.Pipe()
 	defer clientSide.Close()
 	done := make(chan struct{})
-	go func() { relayConn(relaySide, dead); close(done) }()
+	go func() { relayConn(relaySide, dead, time.Minute); close(done) }()
 
 	select {
 	case <-done:
@@ -143,6 +143,81 @@ func TestRelayConn_UnreachableUpstreamClosesTheClient(t *testing.T) {
 	_ = clientSide.SetDeadline(time.Now().Add(2 * time.Second))
 	if _, err := clientSide.Read(make([]byte, 1)); err == nil {
 		t.Error("the client side stayed open after the upstream dial failed")
+	}
+}
+
+// The relay asks no one who they are, so a target off this computer is refused before anything is dialled.
+func TestProxyRelay_RefusesATargetThatIsNotLoopback(t *testing.T) {
+	for _, host := range []string{"10.0.0.5", "0.0.0.0", "proxy.example", ""} {
+		cmd := setupProxyRelayCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"18080", "3128", "--target-host", host})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "is not a loopback address") {
+			t.Errorf("--target-host %q: err = %v, want the loopback refusal", host, err)
+		}
+	}
+}
+
+// Past the cap a connection is closed rather than held, and one that carries nothing is closed after idle,
+// which frees its slot.
+func TestServeProxyRelay_CapsAndIdlesOut(t *testing.T) {
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	go func() {
+		for {
+			c, err := upstream.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(c, c); _ = c.Close() }()
+		}
+	}()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	const idle = 500 * time.Millisecond
+	go func() { _ = serveProxyRelay(ln, upstream.Addr().String(), 1, idle) }()
+	dial := func() net.Conn {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		return c
+	}
+	echo := func(c net.Conn) error {
+		if _, err := c.Write([]byte("x")); err != nil {
+			return err
+		}
+		_, err := io.ReadFull(c, make([]byte, 1))
+		return err
+	}
+	held := dial()
+	if err := echo(held); err != nil {
+		t.Fatalf("the first connection: %v", err)
+	}
+	if err := echo(dial()); err == nil {
+		t.Error("a connection past the cap was relayed")
+	}
+	start := time.Now()
+	if _, err := held.Read(make([]byte, 1)); err == nil {
+		t.Fatal("want the quiet connection closed")
+	}
+	if waited := time.Since(start); waited > 4*time.Second {
+		t.Fatalf("the quiet connection was still open after %v, want it closed after %v", waited, idle)
+	}
+	// Its slot is free once relayConn has returned.
+	for deadline := time.Now().Add(5 * time.Second); echo(dial()) != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the idle connection's slot was never freed")
+		}
 	}
 }
 

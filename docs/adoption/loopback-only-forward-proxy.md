@@ -78,6 +78,8 @@ docker run --rm alpine:3.20 sh -c 'nc -z -w3 <host-gateway> 18080 && echo reacha
 - It is a **dumb TCP forwarder**: no TLS, no parsing, no policy. Egress policy is enforced by
   `wardyn-proxy` *before* traffic reaches it, and your corporate proxy's own authentication still
   applies to every request.
+- It reaches **this computer only**: `--target-host` takes a loopback address and refuses any other.
+- It holds at most 1024 connections at once, and closes one that carries nothing either way for 30 minutes.
 - It is **foreground only**. Wardyn supervises no host processes. If you need it across reboots,
   wrap it in your own user-level service (`launchd`, `systemd --user`); keeping that lifecycle
   yours is deliberate.
