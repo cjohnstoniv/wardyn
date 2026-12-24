@@ -203,6 +203,53 @@ func TestBuild_IdenticalBasesShareTheLocalReference(t *testing.T) {
 	}
 }
 
+// A slow removal of one base holds up only a build of the same base, and that one no longer than its own context.
+func TestHoldPushedBase_SlowRemovalDelaysNoOtherBase(t *testing.T) {
+	const slow, other = "reg/cache@sha256:slow", "reg/cache@sha256:other"
+	f := newFakeEnvbuilderDocker()
+	b := newPushBuilder(t, f)
+	hold := func(ref string) func() {
+		t.Helper()
+		release, err := b.holdPushedBase(t.Context(), ref)
+		if err != nil {
+			t.Fatalf("hold %s: %v", ref, err)
+		}
+		return release
+	}
+	started, finish := make(chan struct{}), make(chan struct{})
+	slowRemovals := 0
+	f.beforeRemove = func(ref string) {
+		if ref == slow {
+			if slowRemovals++; slowRemovals == 1 {
+				close(started)
+				<-finish
+			}
+		}
+	}
+	go hold(slow)()
+	<-started
+
+	hold(other)()
+	if !f.removedImage(other) {
+		t.Error("the other base was not removed while the slow removal ran")
+	}
+	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := b.holdPushedBase(short, slow); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a wait for the same base past its context = %v, want the deadline", err)
+	}
+
+	close(finish)
+	release := hold(slow) // waits for the removal, then uses the base afresh
+	if !f.removedImage(slow) {
+		t.Error("the base was handed out before its removal ended")
+	}
+	release()
+	if slowRemovals != 2 || len(b.baseUses) != 0 {
+		t.Errorf("%d removals, references left %v; want 2 and none", slowRemovals, b.baseUses)
+	}
+}
+
 func TestNewPushRef_EmptyCacheRepoReturnsEmpty(t *testing.T) {
 	b := newWithClient(newFakeEnvbuilderDocker(), "envbuilder:test", "")
 	pushRepo, tag := b.newPushRef()

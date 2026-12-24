@@ -105,6 +105,8 @@ type fakeEnvbuilderDocker struct {
 	pullCalled bool
 	pullErr    error  // when set, ImagePull fails with it
 	afterPull  func() // when set, runs after a pull, with the fake unlocked
+	// beforeRemove, when set, runs as ImageRemove starts, with the fake unlocked.
+	beforeRemove func(ref string)
 	// pulledRefs records every ref passed to ImagePull, so a test can assert which
 	// image was pulled rather than only that some pull happened.
 	pulledRefs   []string
@@ -495,6 +497,9 @@ func (f *fakeEnvbuilderDocker) ContainerRemove(_ context.Context, containerID st
 // resolving, every OTHER tag on the same image keeps resolving. Recorded so a
 // test can assert WHICH ref was reclaimed, not merely that something was.
 func (f *fakeEnvbuilderDocker) ImageRemove(_ context.Context, ref string, options client.ImageRemoveOptions) (client.ImageRemoveResult, error) {
+	if f.beforeRemove != nil {
+		f.beforeRemove(ref)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removeForced = f.removeForced || options.Force

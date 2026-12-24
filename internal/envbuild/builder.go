@@ -95,9 +95,9 @@ type Builder struct {
 	liveBuilds liveBuildTracker // in-flight build container IDs; see reaper.go
 	// reuseIDs maps a reuse key to the ID of the image this process built for it (reuse.go).
 	reuseIDs sync.Map
-	// baseUsers counts the builds using each pushed base's local reference (holdPushedBase).
-	baseMu    sync.Mutex
-	baseUsers map[string]int
+	// baseUses is the pushed bases' local references in use or being removed (holdPushedBase).
+	baseMu   sync.Mutex
+	baseUses map[string]*baseUse
 
 	// EnvbuilderImage is the envbuilder OCI image reference to use. Defaults to defaultEnvbuilderImage.
 	EnvbuilderImage string
@@ -323,29 +323,63 @@ func (b *Builder) runBuildAndFinalize(ctx context.Context, env []string, extraBi
 		return Built{}, err
 	}
 	baseRef := b.pushedBaseRef(digest)
-	defer b.holdPushedBase(ctx, baseRef)()
+	release, err := b.holdPushedBase(ctx, baseRef)
+	if err != nil {
+		return Built{}, err
+	}
+	defer release()
 	return b.finalizeImage(ctx, baseRef, outputTag, toolsDir, logSink, true)
+}
+
+// baseUse is one pushed base's local reference: the builds that use it, 0 while the last one's removal of it runs,
+// and gone, closed once that removal is over.
+type baseUse struct {
+	users int
+	gone  chan struct{}
 }
 
 // holdPushedBase counts a build that uses baseRef locally until the returned func ends it. Builds that pushed an
 // identical image pull the same digest, so only the last one drops the reference; a build that starts meanwhile
-// waits for that and then pulls again.
-func (b *Builder) holdPushedBase(ctx context.Context, baseRef string) func() {
-	b.baseMu.Lock()
-	defer b.baseMu.Unlock()
-	if b.baseUsers == nil {
-		b.baseUsers = map[string]int{}
-	}
-	b.baseUsers[baseRef]++
-	return func() {
+// waits for that, as long as its ctx lasts, and then pulls again. baseMu is never held through the daemon call, so a
+// slow removal delays no build of another image.
+func (b *Builder) holdPushedBase(ctx context.Context, baseRef string) (func(), error) {
+	for {
 		b.baseMu.Lock()
-		defer b.baseMu.Unlock()
-		if b.baseUsers[baseRef]--; b.baseUsers[baseRef] > 0 {
-			return
+		use := b.baseUses[baseRef]
+		if use == nil {
+			use = &baseUse{gone: make(chan struct{})}
+			if b.baseUses == nil {
+				b.baseUses = map[string]*baseUse{}
+			}
+			b.baseUses[baseRef] = use
+		} else if use.users == 0 {
+			b.baseMu.Unlock()
+			select {
+			case <-use.gone:
+				continue
+			case <-ctx.Done():
+				return nil, fmt.Errorf("envbuild: build cancelled or timed out while an earlier build's copy of the same image was removed: %w", ctx.Err())
+			}
 		}
-		delete(b.baseUsers, baseRef)
-		b.untagPerBuildBase(ctx, baseRef)
+		use.users++
+		b.baseMu.Unlock()
+		return func() { b.releasePushedBase(ctx, baseRef, use) }, nil
 	}
+}
+
+func (b *Builder) releasePushedBase(ctx context.Context, baseRef string, use *baseUse) {
+	b.baseMu.Lock()
+	use.users--
+	last := use.users == 0
+	b.baseMu.Unlock()
+	if !last {
+		return
+	}
+	b.untagPerBuildBase(ctx, baseRef)
+	b.baseMu.Lock()
+	delete(b.baseUses, baseRef)
+	b.baseMu.Unlock()
+	close(use.gone)
 }
 
 // untagPerBuildBase drops the local reference finalize pulled its FROM base under (docker rmi only untags;
