@@ -510,7 +510,7 @@ func (d *Driver) createMacVM(ctx context.Context, spec runner.SandboxSpec) (runn
 	rollback = append(rollback, undoNet)
 	phase(runner.MacOSCloning, runner.MacOSCloneFailed)
 	entry, err := c.admitMacVM(admission.Request{Kind: admission.KindRun, RunID: spec.RunID.String(), GuestCPUs: cpus,
-		GuestMemory: memMiB << 20, DiskReserve: admission.RunDiskReservation(cmp.Or(man.DiskBytes, macvm.BaseDiskBytes)), OwnerPID: self, OwnerStart: start})
+		GuestMemory: memMiB << 20, DiskReserve: admission.RunDiskReservation(cmp.Or(man.DiskBytes, macvm.BaseDiskBytes)) + macvm.DiskGrowth(disks), OwnerPID: self, OwnerStart: start})
 	if err != nil {
 		if macVMDiskShortSaid(spec, err) {
 			failed = ""

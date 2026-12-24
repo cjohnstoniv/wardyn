@@ -116,7 +116,8 @@ var ErrBusy = &Refusal{Reason: "This Mac's macOS VM ledger is busy"}
 // RunDiskReservation is what a run or a tools update reserves: the disk's
 // logical size plus DiskExtraBytes. Writes to a clone are private
 // copy-on-write blocks, so on the live volume a clone's growth cannot pass
-// its logical size; nothing already written is credited back.
+// its logical size; nothing already written is credited back. A run adds what
+// its writable disk drives can still grow by (macvm.DiskGrowth).
 //
 // The promise is narrowed to that: the reservation bounds each VM's growth on
 // the live volume, not the space host APFS snapshots hold. While a snapshot

@@ -26,6 +26,25 @@ const diskHeadBytes = 4096
 // vouches for that one file: an image put at the path later is not new by it.
 func newDiskMark(path string) string { return path + ".new" }
 
+// DiskGrowth is the most the images of disks can still grow by on their volume while a VM has them attached:
+// each writable one's length (SizeBytes until its first run makes it) less what it takes up already. A
+// read-only disk does not grow.
+func DiskGrowth(disks []Disk) int64 {
+	var n int64
+	for _, d := range disks {
+		if d.ReadOnly {
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Stat(d.Path, &st); err != nil {
+			n += d.SizeBytes
+			continue
+		}
+		n += max(st.Size-st.Blocks*512, 0)
+	}
+	return n
+}
+
 // diskFileID is fi's device and inode as a mark holds them, "" when the system gives neither.
 func diskFileID(fi os.FileInfo) string {
 	st, ok := fi.Sys().(*syscall.Stat_t)
