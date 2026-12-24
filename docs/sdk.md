@@ -2272,7 +2272,7 @@ On `GET /runs/{id}/walls`, the security tier's paths carry `reason_required` and
 | Reason | Meaning |
 |---|---|
 | `walls_rate_limited` | (429): too many Walls view reads from one caller. Retry after the `Retry-After` seconds. |
-| `walls_snapshot_gone` | (409): the topology snapshot a continuation page named has expired, belongs to another caller or is held by another replica; fetch the first page again. |
+| `walls_snapshot_gone` | (409): the topology snapshot a continuation page named expired or is another caller's or replica's; fetch the first page again. |
 | `walls_query_invalid` | (400): `window`, `edges`, `limit` or `cursor` is not a value the Walls view route takes. |
 | `walls_view_unavailable` | (501): this server does not serve that Walls view route yet, or its store cannot read decision rows. |
 
