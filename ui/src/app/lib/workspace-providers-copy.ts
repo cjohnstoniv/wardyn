@@ -383,7 +383,7 @@ export const MEMBER_DRIVES = {
 export const ADO_ENTRA_EDITOR = {
   SECTION_TITLE: "Azure DevOps sign-in (Entra)",
   SECTION_LEAD:
-    "Each person signs in as themselves; Wardyn never holds a standing Azure DevOps credential. One organisation per deployment — a second Entra row is refused.",
+    "Each person signs in as themselves; Wardyn keeps each person's sign-in in its secret store. One organisation per deployment — a second Entra row is refused.",
   FIELD_TENANT: "Tenant ID",
   FIELD_TENANT_HINT: "The Entra directory this organisation signs in against.",
   FIELD_CLIENT: "Client ID",

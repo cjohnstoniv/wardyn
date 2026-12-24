@@ -38,6 +38,7 @@ export function limitChips(limits: GovernanceLimits) {
   if (limits.allowed_macos_bases?.length) chips.push(`${MAC_BASES.B14}: ${limits.allowed_macos_bases.join(", ")}`);
   // Names up to three, a count beyond; a blank list is no limit and has no chip.
   if (limits.allowed_models?.length) chips.push(ALLOWED_MODELS.CHIP(limits.allowed_models));
+  if (limits.required_image_signers?.length) chips.push(`required_image_signers: ${limits.required_image_signers.join(", ")}`);
   if ((limits.max_concurrent_runs ?? 0) > 0) chips.push(GOV.LIMIT_QUOTA_LABEL(limits.max_concurrent_runs!));
   // Ruling 2 (#96 review): names the STRICTEST cap, not merely that a rubric
   // exists — on the chip face, not behind a tooltip.
@@ -51,6 +52,8 @@ export function limitChips(limits: GovernanceLimits) {
     [LIMITS_CHIP.MEMORY, limits.max_memory_mib],
     [GOV.LIMIT_EPHEMERAL_LABEL, limits.max_ephemeral_disk_mib],
     [GOV.LIMIT_DRIVE_SIZE_LABEL, limits.max_drive_size_mib],
+    [GOV.LIMIT_MODEL_TOKENS_LABEL, limits.max_run_model_tokens],
+    [GOV.LIMIT_MODEL_RPM_LABEL, limits.max_run_model_requests_per_minute],
   ];
   for (const [label, n] of caps) if ((n ?? 0) > 0) chips.push(`${label}: ${n}`);
   return chips.map((label) => (
@@ -66,9 +69,7 @@ export function limitChips(limits: GovernanceLimits) {
 export const limitsBoundNothing = (limits: GovernanceLimits) =>
   limitChips(limits).length === 0 &&
   !setsRunLimits(limits) &&
-  !Object.values(limits.confinement_floors ?? {}).some(Boolean) &&
-  (limits.max_run_model_tokens ?? 0) <= 0 &&
-  (limits.max_run_model_requests_per_minute ?? 0) <= 0;
+  !Object.values(limits.confinement_floors ?? {}).some(Boolean);
 
 // What a profile's Limits cell shows: its effective limits (a profile with a base stores `{}` and states
 // what binds in `effective`), or the reason they could not be worked out, never a "None" it did not earn.

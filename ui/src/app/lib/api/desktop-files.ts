@@ -21,6 +21,9 @@ export interface DesktopTransfer {
   sha256: string;
 }
 
+// The server takes a file of up to 256 MiB and sets no deadline on it: far past the default 60s bound on a slow link.
+const TRANSFER_DEADLINE_MS = 1_800_000;
+
 const base = (runId: string) => `/runs/${encodeURIComponent(runId)}/desktop/files`;
 
 export const desktopFiles = {
@@ -35,7 +38,7 @@ export const desktopFiles = {
       asPerson: person ?? true,
       body: file,
       headers: { "Content-Type": "application/octet-stream" },
-    });
+    }, TRANSFER_DEADLINE_MS);
     return asJson<DesktopTransfer>(res);
   },
   // Under desktop.download: review, a person asks for one file; the answer is the PENDING approval.
@@ -45,7 +48,7 @@ export const desktopFiles = {
   // `approvalId` names the approved review that releases the file, once.
   async download(runId: string, name: string, approvalId?: string): Promise<{ blob: Blob; sha256: string }> {
     const query = approvalId ? `?approval=${encodeURIComponent(approvalId)}` : "";
-    const res = await wfetch(`${base(runId)}/${encodeURIComponent(name)}${query}`, { method: "GET", headers: { Accept: "application/octet-stream" } });
+    const res = await wfetch(`${base(runId)}/${encodeURIComponent(name)}${query}`, { method: "GET", headers: { Accept: "application/octet-stream" } }, TRANSFER_DEADLINE_MS);
     if (!res.ok) await asJson(res);
     const blob = await res.blob();
     const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());

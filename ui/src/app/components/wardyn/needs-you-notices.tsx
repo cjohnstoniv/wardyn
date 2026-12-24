@@ -41,7 +41,7 @@ function remember(ids: Set<string>) {
 export function NeedsYouNotices() {
   const navigate = useNavigate();
   const view = useConsoleMode();
-  const { principal, authGeneration } = useRequestIdentity();
+  const { principal, operatorResolved, authGeneration } = useRequestIdentity();
   // Every notice this mount raised. One mount serves one person: another person signing in reloads the
   // page, and signing out unmounts the shell, so unmounting closes exactly this person's notices.
   const raised = React.useRef(new Map<string, Notification | undefined>());
@@ -76,6 +76,8 @@ export function NeedsYouNotices() {
         const takeover = ap.kind === "human_takeover";
         const host = typeof ap.requested_scope.host === "string" ? ap.requested_scope.host : "";
         if (!takeover && !(isHeld(ap) && host)) continue;
+        // Whose run it is can't be told until /me has answered; the poll starts again when it has.
+        if (!takeover && !operatorResolved) continue;
         const run = await runsApi.getRun(ap.run_id).catch(() => undefined);
         if (!current()) return;
         if (!takeover && run?.created_by !== principal) {
@@ -123,6 +125,6 @@ export function NeedsYouNotices() {
       alive = false;
       window.clearInterval(t);
     };
-  }, [navigate, view, principal, authGeneration]);
+  }, [navigate, view, principal, operatorResolved, authGeneration]);
   return null;
 }

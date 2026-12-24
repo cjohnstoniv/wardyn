@@ -163,9 +163,16 @@ describe("RunLifetimeBanner — lost (reboot)", () => {
   });
 });
 
-// F18 (PR #1317 round-2 review): no k8s revive in 0.8 (L6) — Revive/Extend
-// stay Docker-only, but End run must still work regardless of substrate.
+// A node restart on Kubernetes leaves nothing to revive; a run lost to an outage there is kept and can be.
 describe("RunLifetimeBanner — lost on k8s (F18)", () => {
+  it("lost to an outage offers Revive and Extend, and never says the node restarted", () => {
+    renderBanner(detail({ lost_reason: "outage", runner_target: "k8s" }));
+    expect(screen.getByText(/unreachable for over an hour/)).toBeInTheDocument();
+    expect(screen.queryByText(/The node it ran on restarted/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revive" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Extend" })).toBeInTheDocument();
+  });
+
   it("shows the k8s line and End run, but never Revive or Extend", () => {
     const run = detail({ lost_reason: "reboot", runner_target: "k8s" });
     renderBanner(run);

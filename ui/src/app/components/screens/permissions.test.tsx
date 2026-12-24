@@ -269,6 +269,18 @@ describe("PermissionsScreen — enforcement confirms", () => {
     );
   });
 
+  it("keeps a kind the server enforces and this page does not know", async () => {
+    getPermissionsMock.mockResolvedValue({ grants: [grant()], enforcement: { newer_kind: true }, etag: '"e1"' });
+    putEnforcementMock.mockResolvedValue({ enforcement: { newer_kind: true, feature: true }, etag: '"e2"' });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderScreen();
+
+    await screen.findByText(KIND.feature.unenforced);
+    await user.click(screen.getByRole("switch", { name: `${PERM.ENFORCEMENT_TITLE} ${KIND.feature.label}` }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: PERM.ENFORCE_CONFIRM }));
+    await waitFor(() => expect(putEnforcementMock).toHaveBeenCalledWith(expect.objectContaining({ newer_kind: true, feature: true }), '"e1"'));
+  });
+
   // Two admins load the same map. A turns egress_host on; this page, still holding the old map, turns
   // feature on. Its PUT carries the old ETag, the server answers 412, and the page reloads, so confirming
   // again writes feature on beside A's egress_host instead of switching it back off.

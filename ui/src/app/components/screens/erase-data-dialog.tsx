@@ -203,7 +203,7 @@ export function EraseDataDialog({
       }
     } catch (e) {
       if (e instanceof ErasureIncomplete) {
-        setResult({ kind: "scopes", person: label, erased: new Set(e.done), chosen, complete: false, notErased: [] });
+        setResult({ kind: "scopes", person: label, erased: new Set(e.done), chosen, complete: false, notErased: [], tokensNotRevoked: e.tokensNotRevoked ? e.message : undefined });
       } else {
         // A >=500 never finished, so it may have partly landed: its own sentence. A 4xx refusal (self-erasure, an
         // unknown scope, the operator namespace, an unknown address) shows the server's sentence as sent.

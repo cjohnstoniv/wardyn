@@ -234,6 +234,17 @@ describe("AttachTerminal — attach mode, displacement, take-over", () => {
     expect(screen.getByRole("button", { name: RUN_COCKPIT.takeOver })).toBeInTheDocument();
   });
 
+  it("a 1008 because the terminal's lease lapsed reconnects, and never says someone took over", async () => {
+    render(<AttachTerminal runId="run_1" />);
+    act(() => FakeWebSocket.instances[0].open());
+
+    act(() => FakeWebSocket.instances[0].drop(1008, "attach lease lost"));
+    expect(screen.queryByText(RUN_COCKPIT.displacedUnknownHint)).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
   // #216 — was `term.writeln([reason — not reconnecting])`; the holder footer
   // above already says it, outside the scrollback.
   it("a close with code 1008 does not write into the scrollback", async () => {

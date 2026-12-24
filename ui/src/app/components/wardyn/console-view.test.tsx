@@ -13,6 +13,7 @@ import {
   ViewAccessProvider,
   ViewGate,
   screenPath,
+  switchView,
   viewAccess,
   viewLanding,
   viewVerdict,
@@ -203,6 +204,18 @@ describe("ViewGate", () => {
     // #912: switchView's third arg (userType) is forwarded through as an
     // explicit undefined when none is given.
     expect(setMode).toHaveBeenCalledWith(false, false, undefined, undefined);
+  });
+
+  it("reloads a page whose address carries a fragment, which assign alone would only scroll", async () => {
+    vi.spyOn(health, "setMemberMode").mockResolvedValue(undefined);
+    const assign = vi.fn();
+    const reload = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, pathname: "/account", search: "", assign, reload });
+    await switchView("user", "/account#azure-devops");
+    expect(assign).toHaveBeenLastCalledWith("/account#azure-devops");
+    expect(reload).toHaveBeenCalledTimes(1);
+    await switchView("user", "/runs/abc#log");
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("a failed switch says so and stays put", async () => {

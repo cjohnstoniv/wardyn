@@ -129,7 +129,7 @@ byte; the mock renders the same bytes; D3's vitest asserts them. `{app}`,
 | `lane.cta` | S3/S5, per app | `Open {app}` |
 | `lane.cta.busy` | S4 | `Opening…` |
 | `lane.newtab` | S3, under the app rows | `Opens in a new tab, on a different address than this console. That separation is deliberate: the app is the sandbox's own code, and it must never be able to read your console session.` |
-| `lane.norecording` | S3, last line of the lane | `Session recording does not capture this: no keystrokes, no screen, no page content. Wardyn records that you opened and closed the app, never what you did in it.` |
+| `lane.norecording` | S3, last line of the lane | `Session recording does not capture this: no keystrokes, no screen, no page content. The exception is a desktop app at the Screen and actions recording level: its screen is recorded, unmasked. Wardyn also records that you opened and closed the app.` |
 | `lane.off` | S1 | `Off on this deployment. It relays a declared loopback port inside the sandbox — a code editor, a dev server — to your browser through Wardyn. An operator turns it on by setting WARDYN_UI_SANDBOX_LISTEN where wardynd starts.` |
 | `lane.noapps` | S2 | `On for this deployment, but this run's policy declares no UI apps. The relay serves only ports named in the policy's ui_apps list — an app is a name, a loopback port and a path.` |
 | `lane.error.title` | S5 | `Couldn't start {app}` |

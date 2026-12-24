@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RunPolicySpec } from "../../lib/types";
-import { ToolRulesSection } from "./policy-tool-rules";
+import { splitToolRules, ToolRulesSection } from "./policy-tool-rules";
 
 const spec = (rules: RunPolicySpec["tool_rules"]): RunPolicySpec => ({ tool_rules: rules } as RunPolicySpec);
 
@@ -23,6 +23,13 @@ describe("ToolRulesSection and approve_each", () => {
     expect([...def.options].find((o) => o.value === "approve_each")?.disabled).toBe(true);
     const note = document.getElementById(def.getAttribute("aria-describedby")!);
     expect(note).toHaveTextContent("Approve each call names one MCP tool. Add it as a rule for that tool.");
+  });
+
+  it("an empty list entry is no rule, and the section still draws", () => {
+    const rules = [null, { tool: "Bash", effect: "deny" }] as unknown as RunPolicySpec["tool_rules"];
+    expect(splitToolRules(rules).named).toEqual([{ tool: "Bash", effect: "deny" }]);
+    render(<ToolRulesSection spec={spec(rules)} onSpecChange={() => {}} />);
+    expect(screen.getByText(/Every rule needs a tool name/)).toBeInTheDocument();
   });
 
   it("writes approve_each to the document, and says it applies on any run", async () => {

@@ -13,7 +13,7 @@ import { notifyAuthChange } from "../../lib/api/core";
 import { useRoleResolved, useUnitAdminOf } from "./operator-context";
 import { Refusal } from "./refusal";
 import { REFUSAL } from "./copy/refusal";
-import { releaseUnloadGuard } from "../../lib/use-unsaved-guard";
+import { releaseUnloadGuard, useRequestLeave } from "../../lib/use-unsaved-guard";
 import { appURL } from "../../lib/base-path";
 import {
   CONSOLE_VIEW,
@@ -171,6 +171,15 @@ export function isSwitching(): boolean {
   return switching;
 }
 
+/** Loads `target` anew. assign() to this page's own path and query with a #fragment only scrolls, so that one reloads. */
+export function loadPage(target: string): void {
+  const { pathname, search } = window.location;
+  const url = appURL(target);
+  const to = new URL(url, window.location.origin);
+  window.location.assign(url);
+  if (to.hash && to.pathname === pathname && to.search === search) window.location.reload();
+}
+
 export async function switchView(to: ConsoleView, target: string, noCredential = false, userType?: string, person?: string): Promise<void> {
   releaseUnloadGuard(true);
   switching = true;
@@ -184,7 +193,7 @@ export async function switchView(to: ConsoleView, target: string, noCredential =
     throw e;
   }
   viewChannel()?.postMessage(to);
-  window.location.assign(appURL(target));
+  loadPage(target);
 }
 
 /** M-7 (§4.6, QM-7): what the Admin view gives in place of a personal door on
@@ -202,17 +211,20 @@ function useOpenInUserView(runId?: string) {
   const [busy, setBusy] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const target = runId ? `/runs/${encodeURIComponent(runId)}` : viewTarget("user", pathname, `${search}${hash}`);
+  const requestLeave = useRequestLeave();
   const go = (e: { stopPropagation: () => void }) => {
     e.stopPropagation();
-    if (access === "url") {
-      void navigate(target);
-      return;
-    }
-    setBusy(true);
-    setFailed(false);
-    switchView("user", target).catch(() => {
-      setBusy(false);
-      setFailed(true);
+    requestLeave(() => {
+      if (access === "url") {
+        void navigate(target);
+        return;
+      }
+      setBusy(true);
+      setFailed(false);
+      switchView("user", target).catch(() => {
+        setBusy(false);
+        setFailed(true);
+      });
     });
   };
   return { available: access !== "admin-only", go, busy, failed };

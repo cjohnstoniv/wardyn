@@ -60,6 +60,7 @@ function Harness({
     <OperatorProvider operator={operator} principal="wardyn-admin">
       <AdoRowsContext.Provider value={{ refusal, saveBlocked: false }}>
         <EntraEditor row={r} operator={operator} onUpdate={setR} />
+        <button onClick={() => setR(initial)}>Reload</button>
       </AdoRowsContext.Provider>
     </OperatorProvider>
   );
@@ -104,6 +105,18 @@ describe("state 1: how people connect", () => {
     await userEvent.clear(field);
     await userEvent.type(field, "12");
     expect(latest?.entra?.pat_max_hours).toBe(12);
+  });
+
+  it("the longest life follows the row when it is reloaded, from a number or from an entry that is none", async () => {
+    render(<Harness initial={row({ token_mode: "minted_pat", pat_max_hours: 24 })} />);
+    const field = screen.getByLabelText(ADO_PAT.TOKEN_LIFE_LABEL);
+    for (const typed of ["12", "1x"]) {
+      await userEvent.clear(field);
+      await userEvent.type(field, typed);
+      expect(field).toHaveValue(typed);
+      await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+      expect(field).toHaveValue("24");
+    }
   });
 
   it("picking a choice writes token_mode, and the unset default reads as the Entra sign-in", async () => {

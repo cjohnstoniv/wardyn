@@ -39,6 +39,7 @@ import {
   CONNECT_TIMEOUT_MS,
   MAX_RECONNECT_ATTEMPTS,
   mintMayRecover,
+  LEASE_LOST_REASON,
   OWNER_JOINED_REASON,
   realFit,
   RECONNECT_BASE_DELAY_MS,
@@ -238,6 +239,7 @@ export function useAttachSession(args: UseAttachSessionArgs) {
     // event (Ctrl+Shift+V / right-click / Cmd+V) and a Ctrl+V keydown can BOTH
     // fire for one paste, so coalesce within a short window to avoid double-paste.
     let lastPasteAt = 0;
+    let nativePastes = 0;
     const sendPaste = (text: string | null | undefined) => {
       if (!text) return;
       const now = performance.now();
@@ -475,7 +477,7 @@ export function useAttachSession(args: UseAttachSessionArgs) {
         // this panel mounted so the operator can see what happened and take it
         // back, which is the only remaining action.
         const reason = ev.reason ?? "";
-        if (ev.code === TAKEN_OVER_CLOSE_CODE || reason.startsWith(TAKEN_OVER_REASON_PREFIX)) {
+        if (reason !== LEASE_LOST_REASON && (ev.code === TAKEN_OVER_CLOSE_CODE || reason.startsWith(TAKEN_OVER_REASON_PREFIX))) {
           setTakenOverBy(reason.startsWith(TAKEN_OVER_REASON_PREFIX) ? reason.slice(TAKEN_OVER_REASON_PREFIX.length) : reason === OWNER_JOINED_REASON ? OWNER_JOINED_REASON : "");
           setMode(null); // we hold nothing now; the header must not still say "driving"
           setConnState("closed");
@@ -668,9 +670,12 @@ export function useAttachSession(args: UseAttachSessionArgs) {
         case "newline":
           send(new TextEncoder().encode("\x1b\r"));
           return false;
-        case "paste":
-          navigator.clipboard?.readText?.().then(sendPaste).catch(() => {});
+        case "paste": {
+          // The browser's own paste event can land while this read waits (on a permission prompt): that one is the paste.
+          const before = nativePastes;
+          navigator.clipboard?.readText?.().then((text) => nativePastes === before && sendPaste(text)).catch(() => {});
           return false;
+        }
         default:
           // A pending copy offer owns Cmd/Ctrl+C (xterm keeps focus, so typing
           // is never swallowed); with none pending, Ctrl+C is the interrupt.
@@ -696,6 +701,7 @@ export function useAttachSession(args: UseAttachSessionArgs) {
     const onPaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData("text");
       if (text == null) return;
+      nativePastes += 1;
       e.preventDefault();
       e.stopPropagation();
       sendPaste(text);

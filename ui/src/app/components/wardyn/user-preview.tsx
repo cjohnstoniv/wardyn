@@ -16,6 +16,7 @@
 import * as React from "react";
 import { EyeOff } from "lucide-react";
 import { Button } from "../ui/button";
+import { useRequestLeave } from "../../lib/use-unsaved-guard";
 import { switchView, viewHome } from "./console-view";
 import { CONSOLE_VIEW, USER_PREVIEW } from "./copy/console-view";
 
@@ -28,6 +29,7 @@ export const PreviewAvailableProvider = PreviewAvailableContext.Provider;
  *  Admin view on a deployment where the preview hides something. */
 export function PreviewAsNewUser() {
   const available = React.useContext(PreviewAvailableContext);
+  const requestLeave = useRequestLeave();
   const [busy, setBusy] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   if (!available) return null;
@@ -42,14 +44,16 @@ export function PreviewAsNewUser() {
         variant="outline"
         size="sm"
         disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          setFailed(false);
-          switchView("user", viewHome("user"), true).catch(() => {
-            setBusy(false);
-            setFailed(true);
-          });
-        }}
+        onClick={() =>
+          requestLeave(() => {
+            setBusy(true);
+            setFailed(false);
+            switchView("user", viewHome("user"), true).catch(() => {
+              setBusy(false);
+              setFailed(true);
+            });
+          })
+        }
       >
         {USER_PREVIEW.MENU_NEW}
       </Button>
@@ -59,6 +63,7 @@ export function PreviewAsNewUser() {
 
 /** The preview's band, and the way out. Renders nothing outside the preview. */
 export function UserPreviewBanner({ active }: { active: boolean }) {
+  const requestLeave = useRequestLeave();
   const [failed, setFailed] = React.useState(false);
   if (!active) return null;
   return (
@@ -70,10 +75,12 @@ export function UserPreviewBanner({ active }: { active: boolean }) {
       <span>{USER_PREVIEW.BANNER}</span>
       <button
         type="button"
-        onClick={() => {
-          setFailed(false);
-          switchView("admin", viewHome("admin")).catch(() => setFailed(true));
-        }}
+        onClick={() =>
+          requestLeave(() => {
+            setFailed(false);
+            switchView("admin", viewHome("admin")).catch(() => setFailed(true));
+          })
+        }
         className="font-medium underline underline-offset-2"
       >
         {USER_PREVIEW.EXIT}

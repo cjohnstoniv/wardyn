@@ -51,6 +51,10 @@ describe("GitHub CLI grant (capabilities, no permissions)", () => {
     expect(grantSentence("github_token", scope)).toBe("GitHub token · code read, pull requests · acme/api");
   });
 
+  it("reads as a write when its only write is reviewing pull requests", () => {
+    expect(grantsWrite({ api: true, capabilities: ["code_read", "pr_review"] })).toBe(true);
+  });
+
   it("names each pull request capability in words, not its wire name", () => {
     const scope = { repos: ["acme/api"], api: true, capabilities: ["pr_write", "pr_review"] };
     expect(grantSentence("github_token", scope)).toBe("GitHub token · open pull requests, review pull requests · acme/api");

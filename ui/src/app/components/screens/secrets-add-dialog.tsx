@@ -32,23 +32,18 @@ import { SECRETS_PAGE } from "../wardyn/copy/components";
 import { useOperator } from "../wardyn/operator-context";
 import { useConsoleMode } from "../wardyn/console-view";
 import { useShellSetupStatus } from "../wardyn/model-access-context";
-import { PROVIDER_NAME_CHIPS, SECRET_NAME_RE } from "./secrets";
+import { PROVIDER_NAME_CHIPS, SECRET_NAME_RE, WORKSPACE_SSH_KEY_RE } from "./secrets";
 import { Notice } from "../wardyn/notice";
 
-// What a locked name actually means. Not "the clone lane matches this name":
-// no Go code maps a host to a secret name. The only reader of the
-// git-pat-/ssh-key- prefixes is scmProviderCheck (internal/api/setup.go:865),
-// which grades setup posture and gates nothing. A run reaches a credential
-// through a grant that names it explicitly — git_pat {host, secret_name},
-// ssh_key {host, key_secret_ref}, both required
-// (internal/api/runs_scm.go:223-260) — chosen by hand in the New Run wizard's
-// git-credential card. The GitHub App is the one place a name is the binding:
-// the broker reads the fixed github-app-id / github-app-key
-// (cmd/wardynd/main.go:698-699).
-export function lockedNameHint(lane: Lane, hasHost: boolean): string {
+// What a locked name means. A run reaches a git_pat or ssh_key secret through a grant that names it, chosen by
+// hand on New Run (validated in internal/api/runs_scm.go). Two kinds of name bind by themselves: the GitHub App's,
+// which the broker reads, and WORKSPACE_SSH_KEY_RE's, which a workspace run's SSH clone is granted by name.
+export function lockedNameHint(lane: Lane, hasHost: boolean, name: string): string {
   if (lane === "app") return "Locked — the GitHub App broker reads this exact secret name.";
   const grant = lane === "ssh" ? "ssh_key" : "git_pat";
-  const bound = `A run reaches it through a ${grant} grant that names it (New Run → Access), not through the name itself.`;
+  const bound = WORKSPACE_SSH_KEY_RE.test(name)
+    ? `A workspace run that clones from this host over SSH uses it by this name; any other run needs an ${grant} grant that names it (New Run → Access).`
+    : `A run reaches it through a ${grant} grant that names it (New Run → Access), not through the name itself.`;
   return hasHost ? `Locked — the conventional name for this host. ${bound}` : `Locked. ${bound}`;
 }
 
@@ -182,7 +177,7 @@ export function AddSecretDialog({
   const adminView = useAdminView();
   const hasModelConnections = useShellSetupStatus().status?.model_providers != null;
   const modelKeysHint = adminView ? SECRETS_PAGE.MODEL_KEYS_HINT.ADMIN : hasModelConnections ? SECRETS_PAGE.MODEL_KEYS_HINT.USER : undefined;
-  const nameHint = lockName ? lockedNameHint(resolvedLane, !!host) : suggest ? modelKeysHint : undefined;
+  const nameHint = lockName ? lockedNameHint(resolvedLane, !!host, trimmed) : suggest ? modelKeysHint : undefined;
   // #381 F3: pat's meta depends on the real switch; app/ssh keep LANE_META.
   // An unknown switch gets a plain "PAT" chip: brokered or in-sandbox would be a claim.
   const resolvedLaneMeta =

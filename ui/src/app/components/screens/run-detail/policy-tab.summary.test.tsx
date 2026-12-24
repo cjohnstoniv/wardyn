@@ -197,7 +197,7 @@ describe("PolicyTab — the Summary", () => {
     expect(rowValue(SUMMARY.tools, "Pushes")).toHaveTextContent("Any branch");
     expect(rowValue("Apps", "UI apps")).toHaveTextContent("vscode → localhost:8080/");
     expect(rowValue(SUMMARY.files, "Repositories")).toHaveTextContent("acme/api at main → work/api");
-    expect(rowValue("Network", SUMMARY.traffic)).toHaveTextContent("On");
+    expect(rowValue("Network", SUMMARY.traffic)).toHaveTextContent(SUMMARY.alertOnly);
   });
 
   it("shows a git access token's narrowing: host, chips, and the repositories or every repository", async () => {

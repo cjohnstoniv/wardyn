@@ -2005,12 +2005,12 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
 
     </details>
 
-19. **A UI-app session is not recorded — only that it happened.**
+19. **A UI-app session is not recorded, except a desktop's screen — only that it happened.**
     <details><summary>Details</summary>
 
     - Session recording (tmux, the PTY recorder, `internal/secretmask` masking, the asciicast upload) covers the terminal lanes: browser attach and SSH shells.
     - **None of it is on the relay path**, by design — the relay carries an interactive app's HTTP traffic, neither maskable by a verbatim-match masker nor replayable as a cast.
-    - So Wardyn captures no keystrokes, no screen, no page content and no request or response bodies.
+    - So Wardyn captures no keystrokes, no page content and no request or response bodies, and no screen but a desktop's at recording level `screen_actions` ([4.1](#41-output-masking-and-the-paths-it-does-not-cover)).
     - What lands in the append-only log is `ui.authorize` / `ui.start` / `ui.open` / `ui.close` with the app, the port and the duration.
     - Those actions are deliberately NOT `session.attach`, so a relay session can never surface in the recording picker as though a replay existed.
     - The console lane states its own no-recording line in the product ([`docs/design/ui-sandboxes-prompt.md`](../docs/design/ui-sandboxes-prompt.md)), not only here.

@@ -37,6 +37,16 @@ describe("desktopFiles.review", () => {
   });
 });
 
+describe("a file transfer's deadline", () => {
+  it("is half an hour each way, not the default minute", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await desktopFiles.upload("r1", new File(["x"], "a.bin"));
+    await desktopFiles.download("r1", "a.bin");
+    expect(timeout.mock.calls).toEqual([[1_800_000], [1_800_000]]);
+    timeout.mockRestore();
+  });
+});
+
 describe("desktopFiles.download", () => {
   it("adds ?approval= when an approval id is given", async () => {
     answer(200, "x");
