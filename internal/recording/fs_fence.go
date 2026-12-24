@@ -100,40 +100,19 @@ func controlFile(dir *os.File, name string) (*os.File, error) {
 	return f, nil
 }
 
-// lockFSRun takes the lock of key's run; closing the file releases it. The sweep and a whole-run erasure unlink lock
-// files, so a lock won on a file that no longer has the name is let go and the name is opened again: two callers never
-// hold one run's lock on two files.
 func lockFSRun(ctx context.Context, root *os.Root, key string) (*os.File, error) {
-	name := castRun(key) + ".lock"
-	for {
-		f, err := flockFSRun(ctx, root, name)
-		if err != nil {
-			return nil, err
-		}
-		held, err := f.Stat()
-		if err == nil {
-			var named os.FileInfo
-			if named, err = root.Lstat(name); err == nil && os.SameFile(held, named) {
-				return f, nil
-			}
-		}
-		_ = f.Close()
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	}
-}
-
-func flockFSRun(ctx context.Context, root *os.Root, name string) (*os.File, error) {
 	dir, err := root.Open(".")
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
-	f, err := controlFile(dir, name)
+	f, err := controlFile(dir, castRun(key)+".lock")
 	if err != nil {
 		return nil, err
 	}
+	// Only a whole-run erasure unlinks a lock file (removeRunLock): otherwise a
+	// waiter must lock the same inode as a new caller. Closing the descriptor
+	// releases the lock on every exit path.
 	for {
 		if err = ctx.Err(); err != nil {
 			break

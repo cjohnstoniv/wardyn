@@ -380,7 +380,7 @@ var syncFile = func(f *os.File) error { return f.Sync() }
 
 // Sweep unlinks every cast (and wardyn-rec's .log fallback, and orphaned atomic-write temp file) directly
 // under root whose mtime is older than olderThan, returning the count
-// removed, then the lock files of runs with nothing left (sweepLocks), which are not counted. Deliberately not on the Store interface: retention is an
+// removed. Deliberately not on the Store interface: retention is an
 // fs-storage concern, so callers type-assert for it.
 //
 // Age is measured on ModTime, not birth time: the recordings directory is
@@ -428,46 +428,7 @@ func (s *FSStore) Sweep(olderThan time.Duration) (int, error) {
 			removed++
 		}
 	}
-	return removed, errors.Join(append(errs, sweepLocks(ctx, root, cutoff))...)
-}
-
-// sweepLocks unlinks the lock files older than cutoff of runs that have no file left here. It holds the lock it
-// unlinks, and lockFSRun looks at the name again after it wins one, so a save that was waiting makes a new lock file.
-func sweepLocks(ctx context.Context, root *os.Root, cutoff time.Time) error {
-	dir, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	ents, err := dir.ReadDir(-1)
-	if err != nil {
-		return err
-	}
-	kept := map[string]bool{}
-	for _, e := range ents {
-		if ext := filepath.Ext(e.Name()); ext == ".cast" || ext == ".log" {
-			kept[castRun(strings.TrimSuffix(e.Name(), ext))] = true
-		}
-	}
-	var errs []error
-	for _, e := range ents {
-		run, isLock := strings.CutSuffix(e.Name(), ".lock")
-		if !isLock || kept[run] || validKey(run) != nil {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() != 0 || !info.ModTime().Before(cutoff) {
-			continue
-		}
-		lock, err := lockFSRun(ctx, root, run)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		removeRunLock(root, run)
-		_ = lock.Close()
-	}
-	return errors.Join(errs...)
+	return removed, errors.Join(errs...)
 }
 
 // sweepAfterStat runs between Sweep's first stat of name and its removal; a variable so a test can
@@ -599,11 +560,11 @@ func (s *FSStore) DeleteRuns(ctx context.Context, runIDs []string) (int, error) 
 	return n, err
 }
 
-// removeRunLock unlinks the lock file of run. An erasure calls it without the lock once its fence is durable, so another
-// caller can then hold the run's lock on a new file; a save or read checks the fence under the lock and stops, and a
-// start's fence, the sweep or a repeated erasure finds none of the run's files to order. A wardyn-rec from an older image
-// does not look at the name again after it wins the lock, so the sweep unlinks only a lock past the retention age. The
-// file holds no bytes, so an error leaves it where it was.
+// removeRunLock unlinks the lock file of run once a whole-run erasure has made its fence durable. Two holders can then
+// hold the run's lock at once, one on the unlinked file and one on a new one (a wardyn-rec of any version locks the file
+// it opened without looking again). That is safe only after the erasure: a save or read checks the fence under the lock
+// and stops, and a start's fence, the sweep or a repeated erasure finds none of the run's files to order. The file holds
+// no bytes, so an error leaves it where it was.
 func removeRunLock(root *os.Root, run string) {
 	_ = root.Remove(run + ".lock")
 }
