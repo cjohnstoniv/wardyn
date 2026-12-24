@@ -33,8 +33,8 @@
 // re-entering the step.
 import * as React from "react";
 import { toast } from "../../../lib/account-toasts";
-import type { SetupStatus, SiteConfig } from "../../../lib/types";
-import { health as healthApi } from "../../../lib/api/health";
+import type { EgressRedirect, SetupStatus, SiteConfig } from "../../../lib/types";
+import { health as healthApi, type ProxyTestResult } from "../../../lib/api/health";
 import { HttpError } from "../../../lib/api/core";
 import { getErrorMessage } from "../../../lib/format";
 import { T } from "../../../lib/integrations";
@@ -42,12 +42,12 @@ import { SITE } from "../../wardyn/copy";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../ui/tabs";
 import { useOperator } from "../../wardyn/operator-context";
 import { useSiteConfigStep } from "./step-bodies";
-import { EgressTab, isSavedRedirect, useElapsedTimer, type ProbeUiState } from "./corp-network-egress";
+import { EgressTab, isSavedRedirect, supersedeTest, useElapsedTimer, type ProbeUiState } from "./corp-network-egress";
 
 // compactEndpoint moved with the egress family; re-exported so its tests and
 // any caller keep one import path for this step's helpers.
 export { compactEndpoint } from "./corp-network-egress";
-import { keepCurrentRedirects, upstreamKey, type CorpNetworkState } from "./steps";
+import { keepCurrentRedirects, redirectTestKeys, upstreamKey, type CorpNetworkState } from "./steps";
 // HostProxyTab (+ EvidenceBlock/ProxyTestBlock and the evidence-reading pure
 // helpers) moved to corp-network-proxy.tsx — the same size-gate split
 // corp-network-egress.tsx already got for the Egress tab. Re-exported so every
@@ -55,6 +55,11 @@ import { keepCurrentRedirects, upstreamKey, type CorpNetworkState } from "./step
 // unchanged.
 import { HostProxyTab } from "./corp-network-proxy";
 export { hasUserinfo, isProxyConfigured, proxyDetected } from "./corp-network-proxy";
+
+// The redirects' last results and the redirects as last saved, which onProbeResult reads. A test can outlive the tab
+// and the step that started it, and only one step is on screen, so these outlive both; each mount sets them anew.
+const redirectProbesRef: { current: Record<string, ProxyTestResult> } = { current: {} };
+const savedRedirectsRef: { current: readonly EgressRedirect[] } = { current: [] };
 
 // Top-level step
 
@@ -191,7 +196,7 @@ export function CorpNetworkStep({
   // tab mounts EgressTab, and the bumped signal fires its testAll once up.
   const [testAllSignal, setTestAllSignal] = React.useState(0);
 
-  // Latest known redirectProbes, updated SYNCHRONOUSLY inside onProbeResult
+  // The latest known results, updated SYNCHRONOUSLY inside onProbeResult
   // below as each result lands — never re-read from the `gate` prop after
   // this initial seed (re-entering the step). "Test all" fires every
   // redirect's probe concurrently; materializing the patch from
@@ -201,10 +206,10 @@ export function CorpNetworkStep({
   // spread — a patch's redirectProbes key REPLACES the map wholesale, it
   // doesn't deep-merge). This ref sidesteps that: each call composes onto
   // whatever the ref most recently held, independent of render timing.
-  const redirectProbesRef = React.useRef(gate.redirectProbes);
-  // The redirects as last saved, for onProbeResult: set by a landed save at once, and by each reload. A test that
-  // outlives the egress tab (a tab switch unmounts it) is still judged against what is saved now.
-  const savedRedirectsRef = React.useRef(siteConfig?.egress_redirects ?? []);
+  React.useState(() => {
+    redirectProbesRef.current = gate.redirectProbes;
+  });
+  // The redirects as last saved: set by a landed save at once, and by each reload.
   React.useEffect(() => {
     savedRedirectsRef.current = siteConfig?.egress_redirects ?? [];
   }, [siteConfig]);
@@ -215,6 +220,8 @@ export function CorpNetworkStep({
   const saveAndInvalidate = async (next: SiteConfig) => {
     await saveSiteConfig(next);
     savedRedirectsRef.current = next.egress_redirects ?? [];
+    const now = redirectTestKeys(next);
+    for (const [from, key] of redirectTestKeys(siteConfig)) if (now.get(from) !== key) supersedeTest(from);
     if (upstreamKey(next) !== upstreamKey(siteConfig)) {
       onGateChange({ proxyProbe: undefined });
       setTest({ kind: "idle" });
@@ -318,7 +325,9 @@ export function CorpNetworkStep({
           initialProbes={gate.redirectProbes}
           onProbeResult={(r, result) => {
             if (!isSavedRedirect(savedRedirectsRef.current, r)) return;
-            const next = { ...redirectProbesRef.current, [r.from]: result };
+            const next = { ...redirectProbesRef.current };
+            if (result) next[r.from] = result;
+            else delete next[r.from];
             redirectProbesRef.current = next;
             onGateChange({ redirectProbes: next });
           }}

@@ -12,11 +12,11 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { health, type ProxyTestResult } from "../../../lib/api/health";
-import type { HostProxyDetection } from "../../../lib/types";
+import type { HostProxyDetection, SiteConfig } from "../../../lib/types";
 import { T } from "../../../lib/integrations";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { CorpNetworkStep } from "./corp-network-step";
-import type { CorpNetworkState } from "./steps";
+import { keepCurrentRedirects, type CorpNetworkState } from "./steps";
 import { baseStatus } from "../../../lib/test-fixtures";
 import { setField } from "../../../../test/set-field";
 
@@ -138,6 +138,54 @@ describe("a redirect test still running when its redirect is saved (#3517)", () 
     await act(async () => resolve(reached));
     expect(await screen.findByText("Reached")).toBeInTheDocument();
     expect(spy).toHaveBeenCalledWith({ redirectProbes: { "a.example.com": reached } });
+  });
+});
+
+describe("a redirect tested again", () => {
+  const x = { from: "a.example.com", to: "https://mirror.corp.internal", token_secret_ref: "tok-a" };
+  const y = { from: "b.example.com", to: "https://mirror.corp.internal:8443", token_secret_ref: "tok-a" };
+  const gateWith = (redirectProbes: Record<string, ProxyTestResult>) => ({ probeRunning: false, customDraft: "", redirectProbes });
+  const lastProbes = (spy: ReturnType<typeof vi.fn>) => spy.mock.calls.map(([p]) => (p as Partial<GateSlice>).redirectProbes).filter(Boolean).at(-1);
+
+  it("a refused retest takes the row and the gate back to not passed, also after a tab switch", async () => {
+    vi.mocked(health.testRedirect).mockRejectedValueOnce(new Error("Refused: another redirect for this host on port 443 carries a token"));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { spy } = renderStep({ siteConfig: { egress_redirects: [x] }, gate: gateWith({ [x.from]: reached }) });
+    await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
+    expect(await screen.findByText("Reached")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^test( again)?$/i }));
+    await waitFor(() => expect(lastProbes(spy)).toEqual({}));
+    expect(screen.queryByText("Reached")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /host proxy/i }));
+    await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
+    expect(screen.queryByText("Reached")).not.toBeInTheDocument();
+  });
+
+  it("a late answer to an older test is ignored", async () => {
+    let older!: (r: ProxyTestResult) => void;
+    vi.mocked(health.testRedirect)
+      .mockReturnValueOnce(new Promise((r) => (older = r)))
+      .mockRejectedValueOnce(new Error("refused"));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { spy } = renderStep({ siteConfig: { egress_redirects: [x] }, gate: gateWith({ [x.from]: reached }) });
+    await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
+    await user.click(await screen.findByRole("button", { name: /^test all$/i }));
+    await user.click(screen.getByRole("button", { name: /^test all$/i }));
+    await waitFor(() => expect(lastProbes(spy)).toEqual({}));
+    await act(async () => older(reached));
+    expect(lastProbes(spy)).toEqual({});
+    expect(screen.queryByText("Reached")).not.toBeInTheDocument();
+  });
+
+  it("saving an earlier redirect's token drops the verdict of a later one for the same host, and no other", () => {
+    const other = { from: "c.example.com", to: "https://elsewhere.corp.internal", token_secret_ref: "tok-a" };
+    const held = { [x.from]: 1, [y.from]: 1, [other.from]: 1 };
+    const keep = (rows: SiteConfig["egress_redirects"]) => keepCurrentRedirects({ egress_redirects: [x, y, other] }, { egress_redirects: rows }, held);
+    expect(keep([x, y, other])).toBeNull();
+    expect(keep([{ ...x, token_secret_ref: "tok-b" }, y, other])).toEqual({ [other.from]: 1 });
+    expect(keep([y, x, other])).toEqual({ [other.from]: 1 });
+    expect(keep([y, other])).toEqual({ [other.from]: 1 });
+    expect(keep([x, y])).toEqual({ [x.from]: 1, [y.from]: 1 });
   });
 });
 

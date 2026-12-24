@@ -493,6 +493,10 @@ func TestMacWindowRefusalRows(t *testing.T) {
 		{"row 4: deny_ui_apps", func(r *macWindowRig, _ *macWindowAuthority) {
 			walledRun(r.h)(types.GovernanceLimits{DenyUIApps: true})
 		}, http.StatusForbidden, string(authz.ReasonGovernanceUnit), macWindowProfileMsg},
+		{"row 1: the site requires the desktop watermark", func(r *macWindowRig, _ *macWindowAuthority) {
+			on := true
+			r.st.sc = types.SiteConfig{MacOSVM: &types.SiteMacOSVM{AllowAttendedWindow: &on}, DesktopWatermark: &types.SiteDesktopWatermark{Required: true}}
+		}, http.StatusForbidden, reasonMacWindowWatermark, macWindowWatermarkMsg},
 		{"row 5: the recording level is Screen and actions", func(r *macWindowRig, _ *macWindowAuthority) {
 			r.set(func(run *types.AgentRun) { run.RecordingLevel = types.RecordingScreenActions })
 		}, http.StatusForbidden, reasonMacWindowUnrecorded, macWindowUnrecordedMsg},
@@ -813,6 +817,10 @@ func TestMacWindowRecheckEndsTheWindow(t *testing.T) {
 			r.set(func(run *types.AgentRun) { run.LostAt = &now })
 		}, macWindowRunEnded, ""},
 		{"the site switch is turned off", func(r *macWindowRig) { r.st.setSite(types.SiteConfig{}, nil) }, macWindowRefusedRecheck, reasonMacWindowSiteOff},
+		{"the site comes to require the desktop watermark", func(r *macWindowRig) {
+			on := true
+			r.st.setSite(types.SiteConfig{MacOSVM: &types.SiteMacOSVM{AllowAttendedWindow: &on}, DesktopWatermark: &types.SiteDesktopWatermark{Required: true}}, nil)
+		}, macWindowRefusedRecheck, reasonMacWindowWatermark},
 		{"the profile comes to deny interactive desktops", func(r *macWindowRig) {
 			walledRun(r.h)(types.GovernanceLimits{DenyInteractive: true})
 		}, macWindowRefusedRecheck, string(authz.ReasonGovernanceUnit)},
@@ -1606,7 +1614,7 @@ func TestMacWindowSentences(t *testing.T) {
 			t.Errorf("sentence = %q, want %q", got, want)
 		}
 	}
-	for _, msg := range []string{macWindowSiteOffMsg, macWindowNotYourMacMsg("Studio"), macWindowProfileMsg, macWindowUnrecordedMsg,
+	for _, msg := range []string{macWindowSiteOffMsg, macWindowNotYourMacMsg("Studio"), macWindowProfileMsg, macWindowUnrecordedMsg, macWindowWatermarkMsg,
 		macWindowOfflineMsg, macWindowRunnerTooOldMsg, macWindowDesktopControlMsg, macWindowNotHereMsg, macWindowPausedMsg,
 		macWindowPreparingMsg, macWindowRevokedMsg, macWindowFailedMsg, types.MacWindowOpenMsg("Studio"), types.MacWindowNotAtMacMsg("Studio"),
 		macWindowLockUnknownMsg} {

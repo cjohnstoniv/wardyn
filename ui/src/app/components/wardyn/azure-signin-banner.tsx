@@ -5,32 +5,20 @@
 
 // The Azure Foundry sign-in's landing banner, modelled on ado-signin-banner.tsx. The callback of a provider row's
 // Microsoft sign-in redirects to "/" with `azure_signin=connected`, or `azure_signin_error=<reason>`, and the
-// row's uid as `azure_provider`. This is the one reader: it reads the three once on mount, clears them from the
-// address bar so a refresh never replays them, and says which provider connected or failed.
+// row's uid as `azure_provider`. This is the one reader: it takes the three once on mount (takeSignInReturn)
+// and says which provider connected or failed.
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { apiURL } from "../../lib/base-path";
 import { useShellSetupStatus } from "./model-access-context";
+import { providerSignedIn } from "../../lib/model-connections";
+import { takeSignInReturn } from "../../lib/signin-return";
 import { ADO_SIGNIN } from "./copy/ado-signin-error-copy";
 import { AZURE_DOOR } from "./copy/door";
 
-const DONE_PARAM = "azure_signin";
-const DONE_VALUE = "connected";
-const ERROR_PARAM = "azure_signin_error";
-const PROVIDER_PARAM = "azure_provider";
+const PARAMS = { done: "azure_signin", error: "azure_signin_error", uid: "azure_provider" };
 
 type AzureSignInResult = { kind: "connected"; uid: string } | { kind: "error"; reason: string; uid: string };
-
-function readAndClearAzureSignInResult(): AzureSignInResult | null {
-  const url = new URL(window.location.href);
-  const reason = url.searchParams.get(ERROR_PARAM);
-  const done = url.searchParams.get(DONE_PARAM);
-  const uid = url.searchParams.get(PROVIDER_PARAM) ?? "";
-  if (!reason && done !== DONE_VALUE) return null;
-  for (const param of [DONE_PARAM, ERROR_PARAM, PROVIDER_PARAM]) url.searchParams.delete(param);
-  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  return reason ? { kind: "error", reason, uid } : { kind: "connected", uid };
-}
 
 // A reason this console does not know reads as the exchange_failed sentence, as the Azure DevOps banner reads it.
 // Own keys only: a crafted reason such as __proto__ must not reach an inherited member.
@@ -41,14 +29,16 @@ export function AzureSignInBanner() {
   const [result, setResult] = React.useState<AzureSignInResult | null>(null);
   const { status } = useShellSetupStatus();
   React.useEffect(() => {
-    setResult(readAndClearAzureSignInResult());
+    const r = takeSignInReturn(PARAMS);
+    if (r) setResult(r.reason ? { kind: "error", reason: r.reason, uid: r.uid } : { kind: "connected", uid: r.uid });
   }, []);
   if (!result) return null;
 
   // The row, looked up by uid among the providers this person can read: without one, nothing to name or retry.
   const provider = result.uid ? status?.model_providers?.find((p) => p.uid === result.uid) : undefined;
   if (result.kind === "connected") {
-    if (!provider) return null;
+    // Said only once setup status agrees: the URL alone proves nothing.
+    if (!provider || !providerSignedIn(status, provider.id)) return null;
     return (
       <div className="relative z-50 flex shrink-0 items-start gap-2 border-b border-border bg-success-subtle px-4 py-2 text-sm text-success">
         <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden />

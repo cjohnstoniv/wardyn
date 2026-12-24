@@ -363,6 +363,16 @@ const duplicateKey = (raw: string): string => raw.trim().toLowerCase();
 export const isSavedRedirect = (saved: readonly EgressRedirect[], r: EgressRedirect): boolean =>
   saved.some((s) => s.from === r.from && s.to === r.to);
 
+// The number of each redirect's newest test, by `from`. A test can outlive the tab and the step that started it, so the
+// count does too: an answer counts only while its test is still the newest.
+const newestTest = new Map<string, number>();
+/** Starts a new count for `from` and returns it: any answer still out for it is ignored from here on. */
+export function supersedeTest(from: string): number {
+  const n = (newestTest.get(from) ?? 0) + 1;
+  newestTest.set(from, n);
+  return n;
+}
+
 const ADD_REDIRECT_COLLISION = "A redirect already exists for this From — edit that row instead of adding a duplicate.";
 
 function AddRedirectForm({
@@ -455,8 +465,8 @@ export function EgressTab({
   operator: boolean;
   /** Each redirect's last result from a PRIOR visit to this step, keyed by `from` (see setup-screen.tsx's corpGate) — seeds each row back to what it last observed. */
   initialProbes: Record<string, ProxyTestResult>;
-  /** Reports a redirect's terminal probe result upward, with the redirect it tested (stored by `from`), so it survives leaving/re-entering the step and can gate Next (see steps.ts's corpNetworkGate). */
-  onProbeResult: (r: EgressRedirect, result: ProxyTestResult) => void;
+  /** Reports a redirect's terminal probe result upward, with the redirect it tested (stored by `from`), so it survives leaving/re-entering the step and can gate Next (see steps.ts's corpNetworkGate). undefined: the test was refused or failed, so no earlier result stands. */
+  onProbeResult: (r: EgressRedirect, result: ProxyTestResult | undefined) => void;
   /** Bumped by the footer's "Test all redirects" gate action (corp-network-step.tsx) — each increment fires testAll once this tab is mounted. */
   testAllSignal?: number;
   /** Fired the moment a bumped testAllSignal is consumed, so the OWNER (which
@@ -508,16 +518,22 @@ export function EgressTab({
   };
 
   const runTest = async (r: EgressRedirect) => {
+    const test = supersedeTest(r.from);
+    const superseded = () => newestTest.get(r.from) !== test;
     setTestStates((s) => ({ ...s, [r.from]: { kind: "running", elapsedSec: 0 } }));
     try {
       const result = await healthApi.testRedirect(r.from, r.to);
-      if (!isSavedRedirect(savedRef.current, r)) return;
+      if (superseded() || !isSavedRedirect(savedRef.current, r)) return;
       setTestStates((s) => ({ ...s, [r.from]: { kind: "done", result } }));
       onProbeResult(r, result);
     } catch (e) {
-      // See the proxy tab's runTest: a failed request is not a "blocked" verdict.
+      if (superseded()) return;
+      // See the proxy tab's runTest: a failed request is not a "blocked" verdict. It is no "reached" either: a refused
+      // redirect answers here, so the row and the gate both go back to not tested.
       toast.error(`Could not test the ${r.from} redirect`, { description: getErrorMessage(e) });
-      if (isSavedRedirect(savedRef.current, r)) setTestStates((s) => ({ ...s, [r.from]: { kind: "idle" } }));
+      if (!isSavedRedirect(savedRef.current, r)) return;
+      setTestStates((s) => ({ ...s, [r.from]: { kind: "idle" } }));
+      onProbeResult(r, undefined);
     }
   };
   const testAll = () => redirects.forEach((r) => runTest(r));

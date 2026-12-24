@@ -604,6 +604,8 @@ describe("org model", () => {
     expect(inspectNode(u, `run:${f.ids.a1}`).actions).toEqual([{ kind: "fly", runId: f.ids.a1 }]);
 
     const site = inspectNode(m, "gate:upstream-site");
+    // #4455: each road carries its allowed traffic, worded as traffic.
+    expect(site.facts.find((f) => f.label === C.F_USED_BY)!.value).toMatch(/^[^×]+ \(\d+ allowed\)( · [^×]+ \(\d+ allowed\))*$/);
     expect(site.facts).toEqual([
       { label: C.F_ROUTE, value: C.F_ROUTE_OUT(V.CORPORATE_PROXY(1)) },
       { label: C.F_ADDR, value: PLANT.addrSite },

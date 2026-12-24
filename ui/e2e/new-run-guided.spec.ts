@@ -133,7 +133,7 @@ function expectCreateEqualsLastCheck(bodies: Bodies) {
 }
 
 test.describe("New Run, Start and Run: the shared pieces", () => {
-  test("Start has two real paths and one muted roadmap line, no hatched Coming soon card (#3045)", async ({ page }) => {
+  test("Start has two real paths, no hatched Coming soon card and no roadmap line (#3045, #4823)", async ({ page }) => {
     await stubFlow(page);
     await gotoConsole(page);
     await navToRoute(page, "/runs/new");
@@ -144,8 +144,7 @@ test.describe("New Run, Start and Run: the shared pieces", () => {
     await expect(page.getByText(NR_START.AI_TITLE, { exact: true })).toHaveCount(1);
     await expect(page.getByRole("button", { name: NR_START.AI_FOOT })).toBeDisabled();
     await expect(page.getByText(NR_SHARED.COMING_SOON)).toHaveCount(0);
-    await expect(page.getByText(NR_START.ROADMAP, { exact: true })).toBeVisible();
-    await expect(page.getByText(NR_START.ROADMAP)).not.toContainText(/\d/);
+    await expect(page.getByText(/roadmap/i)).toHaveCount(0);
   });
 
   test("a barrier's info tip opens on click and closes on Esc; a caveat is text, not only a hover title (FR-0119, FR-0123)", async ({ page }) => {

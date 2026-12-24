@@ -215,7 +215,7 @@ describe("RunFailureBlock", () => {
     expect(screen.getByTestId("run-failure-block")).toHaveAttribute("data-evidence", "confirmed");
   });
 
-  // A kill whose sandbox stop was queued for an offline runner revoked the credentials, but the sandbox
+  // A kill whose sandbox stop was queued for an offline runner: no more credentials are issued, but the sandbox
   // waits on the runner: neither "removed" nor a failed teardown.
   it("killed with the stop queued for an offline runner: says the sandbox stays until the runner reconnects", () => {
     const queued = ev("run.kill", "success", { data: { reason: "lifetime_cap", sandbox_stop: "queued" } });
@@ -223,6 +223,7 @@ describe("RunFailureBlock", () => {
     renderBlock("KILLED", [queued]);
     const name = runnerLabel(run("KILLED"));
     expect(screen.getByText(LOCAL_RUN.KILL_QUEUED("26m 0s", name))).toBeInTheDocument();
+    expect(screen.queryByText(/credentials (are|were) revoked/)).not.toBeInTheDocument();
     expect(screen.getByText(LOCAL_RUN.KILL_QUEUED_FILES(name))).toBeInTheDocument();
     expect(screen.queryByText(/stopped and removed the sandbox|teardown step failed/)).not.toBeInTheDocument();
     expect(screen.getByTestId("run-failure-block")).toHaveAttribute("data-evidence", "queued");
@@ -656,7 +657,7 @@ describe("RunFailureBlock: a run on a person's computer", () => {
   it("revoked while online: the runner was told to stop its network, the files stay there, and no operator is blamed", () => {
     renderLocal([revoked(true)]);
     expect(screen.getByText("laptop-7 was revoked")).toBeInTheDocument();
-    expect(screen.getByText("This run's credentials were revoked, and laptop-7 was told to stop its network. Anything it wrote stays on laptop-7.")).toBeInTheDocument();
+    expect(screen.getByText("Wardyn issues this run no more credentials, and laptop-7 was told to stop its network. Anything it wrote stays on laptop-7.")).toBeInTheDocument();
     expect(screen.getByText("The audit row for revoking laptop-7 names who did it.")).toBeInTheDocument();
     expect(screen.getByText("The sandbox and its files stay on laptop-7. Wardyn can't remove them; the computer's owner can.")).toBeInTheDocument();
     expect(screen.getByText("Start a new run if the work still needs doing — a killed run cannot resume.")).toBeInTheDocument();
@@ -668,7 +669,7 @@ describe("RunFailureBlock: a run on a person's computer", () => {
   it("revoked while offline: the replacement arm says it stops when it next connects", () => {
     renderLocal([revoked(false)]);
     expect(screen.getByText("laptop-7 was revoked while offline")).toBeInTheDocument();
-    expect(screen.getByText("This run's credentials were revoked at once; laptop-7 stops its network when it next connects. Anything it wrote stays on laptop-7.")).toBeInTheDocument();
+    expect(screen.getByText("Wardyn issues this run no more credentials; laptop-7 stops its network when it next connects. Anything it wrote stays on laptop-7.")).toBeInTheDocument();
     expect(screen.queryByText("laptop-7 was revoked")).toBeNull();
     expect(screen.queryByText(/was told to stop its network/)).toBeNull();
   });

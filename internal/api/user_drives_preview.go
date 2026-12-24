@@ -253,7 +253,7 @@ func (s *Server) drivePreviewDoorIsOpen(w http.ResponseWriter, r *http.Request, 
 // group-tier grants has nothing to hide, and anything else is the 403 rather than a guess.
 // It is NOT "this person is in no groups": a caller who really is in none sends `groups: []` and gets the
 // refusal, the honest answer to a request that cannot tell the two apart; the console never sends it
-// (previewClaims splits one box into both lists).
+// (drivePreviewClaims puts every line in groups).
 func (s *Server) previewResolveUserDrive(ctx context.Context, users, groups []string, userType string, ceiling driveSizeCeiling) (*types.ResolvedDrive, error) {
 	// The nil-store guard resolveUserDriveFor already keeps, repeated for the
 	// arm below it: driveWithUnusableGroups is written for the enforcement path,

@@ -8,9 +8,8 @@
 // screen, reading the redirect exactly as it lands"). Both capture-callback
 // redirects already land on "/" with a fixed query string
 // (adoSignInDonePath/adoSignInErrorPath, internal/api/ado_entra.go) — this
-// component is the ONE reader: it checks the URL once on mount, renders the
-// matching sentence, and clears the query string so a refresh never replays
-// it. No backend change for Q1: both redirects were already shipped strings.
+// component is the ONE reader: it takes the result once on mount
+// (takeSignInReturn) and renders the matching sentence. No backend change for Q1: both redirects were already shipped strings.
 //
 // Q2: identity_binding means the Microsoft account that answered isn't the
 // one signed in to Wardyn — a plain retry hits whatever account the browser's
@@ -21,11 +20,14 @@
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { apiURL } from "../../lib/base-path";
+import { scmAccess } from "../../lib/api/scm-access";
+import { signInCompleted } from "../../lib/hooks/use-ado-connect";
+import { takeSignInReturn } from "../../lib/signin-return";
 import { ADO_SIGNIN } from "./copy/ado-signin-error-copy";
 
-const ERROR_PARAM = "ado_signin_error";
-const DONE_PARAM = "ado_signin";
-const DONE_VALUE = "connected";
+const PARAMS = { done: "ado_signin", error: "ado_signin_error" };
+// A read of the stored connection that failed is repeated after each of these waits, about 30 seconds in all.
+const CONFIRM_RETRY_MS = [2_000, 4_000, 8_000, 16_000];
 // Mirrors use-ado-connect.ts's own SIGNIN_PATH — this banner's retry is a
 // plain top-level navigation (the popup flow's parent window is not
 // necessarily the one this banner renders in — the popup itself lands on
@@ -33,21 +35,6 @@ const DONE_VALUE = "connected";
 const SIGNIN_PATH = "/scm/azure-devops/signin";
 
 type AdoSignInResult = { kind: "connected" } | { kind: "error"; reason: string };
-
-/** Reads the redirect's own query params once, then strips them from the
- *  address bar (history.replaceState — no navigation, no reload) so back/
- *  forward and a refresh never replay a stale result. null when neither
- *  redirect's param is present. */
-function readAndClearAdoSignInResult(): AdoSignInResult | null {
-  const url = new URL(window.location.href);
-  const reason = url.searchParams.get(ERROR_PARAM);
-  const done = url.searchParams.get(DONE_PARAM);
-  if (!reason && done !== DONE_VALUE) return null;
-  url.searchParams.delete(ERROR_PARAM);
-  url.searchParams.delete(DONE_PARAM);
-  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  return reason ? { kind: "error", reason } : { kind: "connected" };
-}
 
 /** A reason the redirect sent that this console does not (yet) know —
  *  e.g. an older daemon's code, or a value nothing above ever emits — reads
@@ -65,7 +52,22 @@ export function AdoSignInBanner() {
   // Runs once: the redirect's query string is only ever there for the page
   // load it arrived on.
   React.useEffect(() => {
-    setResult(readAndClearAdoSignInResult());
+    const r = takeSignInReturn(PARAMS);
+    if (!r) return;
+    if (r.reason) {
+      setResult({ kind: "error", reason: r.reason });
+      return;
+    }
+    // Success is said only once the stored connection agrees: the URL alone proves nothing. A read that failed says
+    // neither, so it is made again.
+    const confirm = (attempt: number) =>
+      scmAccess.getMine().then(
+        (rows) => signInCompleted(rows) && setResult({ kind: "connected" }),
+        () => {
+          if (attempt < CONFIRM_RETRY_MS.length) setTimeout(() => void confirm(attempt + 1), CONFIRM_RETRY_MS[attempt]);
+        },
+      );
+    void confirm(0);
   }, []);
   if (!result) return null;
 

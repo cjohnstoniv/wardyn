@@ -243,6 +243,14 @@ describe("DesktopCard: the window on the Mac", () => {
     expect(within(d).getByText(`${MAC_WINDOW.notOpened} ${off}`)).toBeInTheDocument();
   });
 
+  it.each(["failed", "host_locked"] as const)("a refused window (last close %s) shows the refusal alone, not the advice to open it again", async (reason) => {
+    const off = "Opening a window onto a macOS VM run is turned off for this install.";
+    render(card({ state: "site_off", message: off, last_close: { reason, at: aheadByHours(-0.1) } }));
+    const d = await desk();
+    expect(within(d).getByText(off)).toBeInTheDocument();
+    expect(within(d).queryByText(/open (it|the window) again/i)).toBeNull();
+  });
+
   it("a background run: the window is a takeover, and W-12 says what typing does", async () => {
     render(card({ state: "open" }, { experience: "background", interactive: false, background_watch: { state: "open" } }));
     const d = await desk();

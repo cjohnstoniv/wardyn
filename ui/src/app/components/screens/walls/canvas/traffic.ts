@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Allowed traffic as comets running out along the egress paths, from the room through the door to the gate or inner
-// node and on to the beacon. New comets follow the last beat's `live.allowedPerSec`, spent from a budget of
+// Allowed traffic as comets running out along the egress paths a sample showed it on (`live.sampled`), from the room
+// through the door to the gate or inner node and on to the beacon. New comets follow the last beat's `live.allowedPerSec`, spent from a budget of
 // COMET_BUDGET that refills at COMET_REFILL_PER_S; while `live` is unknown none start. A comet is a head and three
 // trailing particles, each COMET_TRAIL_MS behind the one before. A comet is a transient effect with no end state, so
 // when the scene is not animated (reduced motion, or no live stream) none is drawn, and a static arrow at each path's
@@ -186,12 +186,13 @@ export function createTraffic(mats: typeof materialFor = materialFor): TrafficLa
       // Start the comets this frame's traffic asks for, each one spending one from the budget; a request the budget
       // cannot take is dropped.
       const rate = scene.live && Number.isFinite(scene.live.allowedPerSec) && scene.live.allowedPerSec > 0 ? scene.live.allowedPerSec : 0;
-      due = cometLines.length ? Math.min(COMET_BUDGET, due + dtS * rate) : 0;
+      const ways = cometLines.filter((l) => scene.live?.sampled.includes(l.nodeId));
+      due = ways.length ? Math.min(COMET_BUDGET, due + dtS * rate) : 0;
       while (due >= 1) {
         due -= 1;
         if (budget < 1) continue;
         budget -= 1;
-        comets.push({ nodeId: cometLines[next++ % cometLines.length].nodeId, born: nowMs });
+        comets.push({ nodeId: ways[next++ % ways.length].nodeId, born: nowMs });
       }
 
       for (const mesh of meshes.values()) {

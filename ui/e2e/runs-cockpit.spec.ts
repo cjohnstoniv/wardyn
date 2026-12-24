@@ -206,7 +206,7 @@ test.describe("Run cockpit — a long kill outcome scrolls instead of clipping",
 // "queued", from a lifetime or sweep kill) says the sandbox waits on the runner, never that it was removed.
 // The kill row is spliced: the hermetic backend has no offline runner to queue a stop for.
 test.describe("Run cockpit — a kill queued for an offline runner", () => {
-  test("says the credentials are revoked and the sandbox stays until the runner reconnects", async ({ page }) => {
+  test("says no more credentials are issued and the sandbox stays until the runner reconnects", async ({ page }) => {
     const auth = { Authorization: `Bearer ${ADMIN_TOKEN}` };
     const list = (await (await page.request.get("api/v1/runs?limit=1000", { headers: auth })).json()) as { id: string; task: string }[];
     const id = list.find((r) => r.task === "e2e fixture 7")!.id;
@@ -220,7 +220,7 @@ test.describe("Run cockpit — a kill queued for an offline runner", () => {
     await page.goto(`runs/${id}`);
     const block = page.getByTestId("run-failure-block");
     await expect(block).toHaveAttribute("data-evidence", "queued");
-    await expect(block).toContainText("Its credentials were revoked at once");
+    await expect(block).toContainText("Wardyn issues it no more credentials");
     await expect(block).toContainText("was told to remove the sandbox when it next connects");
     await expect(block).not.toContainText(/stopped and removed the sandbox|reported it removed the sandbox/);
   });

@@ -566,8 +566,9 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 			Fix:    "Set egress_redirects via PUT /api/v1/site-config (or the Corporate Network setup step).",
 		}
 	}
-	ecos, network, tokened := map[string]bool{}, 0, 0
-	for _, r := range sc.EgressRedirects {
+	ecos, network, tokened, inert, conflicted, secondPort, maySecondPort := map[string]bool{}, 0, 0, 0, 0, 0, 0
+	decisions, portLosses := decideRedirects(sc, nil), secondPortLosses(sc)
+	for i, r := range sc.EgressRedirects {
 		if r.Ecosystem == "" {
 			network++
 		} else {
@@ -576,8 +577,24 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 		// Either token source counts — a redirect taking its token from an
 		// integration injects one exactly like a bare-secret row does, so
 		// counting only the latter would under-report what is wired.
-		if r.TokenSecretRef != "" || r.TokenIntegrationRef != "" {
-			tokened++
+		// A refused row gets no token, so it is not counted as having one.
+		switch decisions[i].verdict {
+		case redirectInert:
+			inert++
+		case redirectConflict:
+			conflicted++
+		default:
+			always, some := portLosses[i]
+			if always {
+				secondPort++
+				continue
+			}
+			if some {
+				maySecondPort++
+			}
+			if r.TokenSecretRef != "" || r.TokenIntegrationRef != "" {
+				tokened++
+			}
 		}
 	}
 	// The "ecosystems: " clause is OMITTED, not rendered empty, when
@@ -591,20 +608,26 @@ func artifactRepoCheck(sc types.SiteConfig) SetupCheck {
 	detail := fmt.Sprintf("%d redirect(s) configured (%s); egress substitutes the corp destination in.",
 		len(sc.EgressRedirects), strings.Join(parts, "; "))
 	if tokened > 0 {
-		detail += fmt.Sprintf(" %d with a token injected proxy-side.", tokened)
+		detail += fmt.Sprintf(" %d with a token configured.", tokened)
 	}
-	inert := 0
-	for _, r := range sc.EgressRedirects {
-		if unsafeRedirectReason(r) != "" {
-			inert++
-		}
-	}
-	// Two independent findings, each of which makes the check a warning: an unusable redirect, and a checksum
-	// database that is, or may be, off. Both are stated when both apply.
+	// Independent findings, each of which makes the check a warning: an unusable redirect, a refused one, and a
+	// checksum database that is, or may be, off. Each that applies is stated. A redirect refused on some runs only is
+	// stated without a warning: it works on the others.
 	var fixes []string
 	if inert > 0 {
 		detail += fmt.Sprintf(" %d stored redirect(s) have userinfo, a query string or a fragment in a URL, so they are not used and their public registry hosts are denied on every run.", inert)
 		fixes = append(fixes, "Save each such redirect again with a URL that has no userinfo, query string or fragment; a registry token goes in token_secret_ref or token_integration_ref.")
+	}
+	if conflicted > 0 {
+		detail += fmt.Sprintf(" %d redirect(s) carry a different token from an earlier redirect for the same host and port, so they are refused: no mirror entry and no token.", conflicted)
+		fixes = append(fixes, "Give each such feed its own host, or the same token.")
+	}
+	if secondPort > 0 {
+		detail += fmt.Sprintf(" %d redirect(s) with a token name another port of an earlier redirect's host, so they are refused on every run that reaches their public hosts: no mirror entry and no token.", secondPort)
+		fixes = append(fixes, "Give each such mirror its own host, or the earlier redirect's port.")
+	}
+	if maySecondPort > 0 {
+		detail += fmt.Sprintf(" %d redirect(s) with a token name another port of an earlier redirect's host; a run that also uses the earlier redirect refuses them.", maySecondPort)
 	}
 	if off := effectiveGoSumDBOffSettings(sc); len(off) > 0 {
 		var what, unresolved, froms []string

@@ -322,6 +322,9 @@ describe("My runner card: a claimed runner", () => {
     const confirm = await screen.findByRole("alertdialog");
     expect(within(confirm).getByText("Revoke laptop-7?")).toBeInTheDocument();
     expect(within(confirm).getByText("2 runs are on it now.")).toBeInTheDocument();
+    // The confirm uses the killed-run page's words.
+    expect(confirm).toHaveTextContent("Wardyn issues them no more credentials");
+    expect(confirm).not.toHaveTextContent("credentials are revoked");
     expect(within(confirm).getByRole("button", { name: "Cancel" })).toHaveFocus();
     await user.click(within(confirm).getByRole("button", { name: "Revoke runner" }));
     await waitFor(() => expect(revokeMineMock).toHaveBeenCalledWith("r-laptop", false));

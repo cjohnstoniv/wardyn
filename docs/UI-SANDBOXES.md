@@ -113,6 +113,7 @@
 
 - It shows the viewer's email, or their principal, and the run id over the picture only: in the live desktop, a background watch and the recording replay.
 - An admin can require it with `desktop_watermark.required` in site config (Settings → Desktop watermark). Otherwise each viewer may turn it on for one view; the choice is not stored.
+- While it is required, `wardyn window` is refused: its window does not draw it. An open one closes.
 - It deters a casual screen capture. It does not stop one: anyone who can see the screen can still photograph it.
 
 ## The desktop of a Linux VM run

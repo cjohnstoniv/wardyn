@@ -10,6 +10,7 @@ const (
 	reasonLocalWindowKind            = "local_window_kind"              // the run is not a Linux VM run
 	reasonLocalWindowNotYourComputer = "local_window_not_your_computer" // the run is not on a runner the caller registered as their own
 	reasonLocalWindowRecording       = "local_window_recording"         // the run's recording level is Screen and actions, and a local window isn't recorded
+	reasonLocalWindowWatermark       = "local_window_watermark"         // the site requires the desktop watermark, which a local window doesn't draw
 	reasonLocalWindowOffline         = "local_window_offline"           // the run's runner is not connected to this server
 	reasonLocalWindowRunnerTooOld    = "local_window_runner_too_old"    // the runner's caps say it can't open a local window
 	reasonLocalWindowPaused          = "local_window_paused"            // the run is paused, or its presence could not be recorded

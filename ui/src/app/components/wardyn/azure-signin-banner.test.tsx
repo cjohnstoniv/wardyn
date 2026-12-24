@@ -25,10 +25,10 @@ const AZURE: SetupModelProvider = {
   host: "my-resource.openai.azure.com",
 };
 
-function land(search: string) {
+function land(search: string, state = "live") {
   window.history.pushState({}, "", `/${search}`);
   render(
-    <WithDoor status={providerStatus([{ provider: AZURE }])}>
+    <WithDoor status={providerStatus([{ provider: AZURE, state }])}>
       <AzureSignInBanner />
     </WithDoor>,
   );
@@ -40,6 +40,11 @@ describe("the Azure Foundry sign-in banner", () => {
     land("?azure_signin=connected&azure_provider=u-az-1&keep=1");
     expect(await screen.findByText(AZURE_DOOR.CONNECTED("Azure (responses)"))).toBeInTheDocument();
     expect(window.location.search).toBe("?keep=1");
+  });
+
+  it("connected with no stored sign-in says nothing", () => {
+    land("?azure_signin=connected&azure_provider=u-az-1", "not_configured");
+    expect(screen.queryByText(/is connected/)).toBeNull();
   });
 
   it("connected for a uid this person cannot read says nothing", () => {

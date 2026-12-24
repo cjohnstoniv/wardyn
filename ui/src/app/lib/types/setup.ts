@@ -366,7 +366,7 @@ export interface SetupStatus {
     local_mcp_servers?: boolean;
     /** WARDYN_MACOS_VMS: a run may ask for a macOS virtual machine. Absent when off. */
     macos_vms?: boolean;
-    /** The site config's macos_vm.allow_attended_window: a macOS VM run's owner may open a window on their Mac. Absent when off. */
+    /** The site config allows a macOS VM run's owner to open a window on their Mac: macos_vm.allow_attended_window is on and no desktop watermark is required. Absent when off. */
     mac_window?: boolean;
     /** WARDYN_SUPPORT_SESSIONS: a super admin may ask to help inside someone's running run. Absent when off. */
     support_sessions?: boolean;

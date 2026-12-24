@@ -35,7 +35,7 @@ import { Loader2, Users } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import { useUserTypeName } from "../../../lib/use-user-types";
 import { HttpError, LIST_LIMIT } from "../../../lib/api/core";
-import { previewClaims } from "../../../lib/api/governance";
+import { drivePreviewClaims } from "../../../lib/api/governance";
 import {
   drives as api,
   type UserDriveGrant,
@@ -601,7 +601,7 @@ function DrivePreview() {
     const asked = inputGen.current;
     setBusy(true);
     try {
-      const answer = await api.previewDrive(previewClaims(claims, userType));
+      const answer = await api.previewDrive(drivePreviewClaims(claims, userType));
       if (asked === inputGen.current) setResult({ answer });
     } catch (e) {
       // The SAME thing the drive editor does with a refused save. The preview

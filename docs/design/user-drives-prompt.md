@@ -161,8 +161,9 @@ given **more than one drive** (`ALLOC_LEAD`, section 7.3); a person's first driv
 `/home/agent/drive` and any others beside it (`LEAD`, section 7.2).
 
 Precedence is `governanceTierOrder` verbatim, rendered as `PRECEDENCE` (§7.3): a person beats a
-group beats everyone; within a person the sign-in subject beats the email; between groups the
-higher priority wins, then the drive **name**. `priority` is meaningful only inside the group
+group beats a user type beats everyone; within a person the sign-in subject beats the email;
+between groups the higher priority wins, then the drive **name**, then the group.
+`priority` is meaningful only inside the group
 tier — user and everyone rows show `GOV.PRIORITY_NA`.
 
 The drive name is not the LAST key, because it cannot separate two allocations naming the SAME
@@ -170,8 +171,7 @@ drive — two groups one person is in, each granted one drive, both at the defau
 resolver's floor is therefore the allocation's **subject**, ascending: the alphabetically first
 group's row wins. It matters because this resolver returns the ALLOCATION, and the allocation
 carries the size, mode and directory overrides and the paused flag, so the tie decides whether
-an admin's read-only narrowing applies. `PRECEDENCE` (§7.3) stops at the drive name and is
-FROZEN; naming the last key in the console is a copy change for a later round.
+an admin's read-only narrowing applies, and `PRECEDENCE` (§7.3) names it.
 
 Overrides are columns on the allocation row. A size override replaces the drive's size; a
 writable override replaces the drive's mode **for that subject** (it may widen or narrow — an
@@ -570,13 +570,9 @@ believed the count was zero and renders the wire text.
 
 The **re-home 409** is the second row that names a count, and it names its own: nothing on the
 client can pre-fill it, because which of the four identity columns a PUT changes is only known
-once the stored row and the submitted one are compared. It ends by naming an **API** action on
-purpose. The console has no confirm affordance — `updateDrive` PUTs `/drives/{id}` with no query
-and the editor renders any `HttpError` under `DRIVES.SAVE_REFUSED_TITLE` (§7.4) — so a remedy
-phrased as "re-send with `?confirm=rehome`" reads, on the one screen that raises it, as a button
-an admin cannot find. A confirm dialog is new UI and new copy: **FILED for a mock round**
-(CONSOLE-RULES §12), not invented here. Until it exists the sentence must keep saying that
-confirming happens through the API.
+once the stored row and the submitted one are compared. It ends by naming both ways to go
+ahead, because the console shows this text as the body of its confirm dialog, under
+`DRIVES.REHOME_TITLE`, and an API caller reads the same text.
 
 ### 7.2 `DRIVES` — the drives block
 
@@ -723,7 +719,7 @@ With the switch off nothing else on the screen changes.
 |---|---|
 | `ALLOC_TITLE` | Allocations |
 | `ALLOC_LEAD` | Who gets a drive. A person's own row beats their group's; a group's beats everyone's. A person can be given more than one drive. |
-| `PRECEDENCE` | The most specific allocation wins: a person beats a group, and a group beats everyone. Within a person, the sign-in subject beats the email. Between groups, the higher priority wins, then the drive name. |
+| `PRECEDENCE` | The most specific allocation wins: a person beats a group, a group beats a user type, and a user type beats everyone. Within a person, the sign-in subject beats the email. Between groups, the higher priority wins, then the drive name, then the group that sorts first. |
 | `EFFECT_NOTE` | Takes effect on their next run. A run already dispatched keeps what it mounted. |
 | `SIGNIN_NOTE` | Groups are read when someone signs in. A change in your identity provider reaches Wardyn at their next sign-in, or when their API token is re-minted. |
 | `ADD_TITLE` | Allocate a drive |
@@ -753,7 +749,7 @@ With the switch off nothing else on the screen changes.
 | `EMPTY_ALLOC_TITLE` | No allocations yet |
 | `EMPTY_ALLOC_BODY` | A drive with no allocation is mounted by nobody. Allocate one to a group to start. |
 | `PREVIEW_TITLE` | Who gets what |
-| `PREVIEW_LEAD` | Paste the roles, groups, or email a person's token would carry, choose their user type, and see which drive and directory they would mount. |
+| `PREVIEW_LEAD` | Paste what a person's token would carry: the sign-in subject on the first line, then the email, roles and groups. Choose their user type, and see which drive and directory they would mount. |
 | `PREVIEW_CTA` | Preview |
 | `PREVIEW_NONE` | No drive is allocated to these claims. |
 | `PREVIEW_RESULT(drive, tier)` | "{drive}" via the {tier} allocation |
@@ -762,7 +758,7 @@ With the switch off nothing else on the screen changes.
 | `PREVIEW_TIER_USER_TYPE` | user type |
 | `PREVIEW_TIER_ALL` | everyone |
 | `PREVIEW_OBJECT_LABEL` | Storage object |
-| `PREVIEW_OBJECT_HINT` | What the reclaim command names — copy it when someone leaves. |
+| `PREVIEW_OBJECT_HINT` | What the reclaim command names — copy it when someone leaves. Unless the drive names directories by email, paste the sign-in subject first. |
 | `PREVIEW_ENFORCEMENT_LABEL` | Enforcement |
 
 **0.7.4 ADDITION (Appendix A B5-F2 residual):** `SIZE_OVERRIDE_HINT` gained its second sentence —
@@ -814,11 +810,11 @@ drive previewed with an address pasted first). Both are typed in the TS mirror a
 (`ui/src/app/lib/api/drives.ts`), because a new row is a new surface and a surface arrives
 through a mock round — the placement is `CONSOLE-RULES §12`'s to give, not this section's.
 
-Until it does, **`PREVIEW_OBJECT_HINT` is qualified by that omission and not by its own words**:
-for the one request shape the `warning` names, the object name shown is well-formed and names an
+Until it does, **`PREVIEW_OBJECT_HINT` carries the order to paste in** and not the server's
+sentence: for the one request shape the `warning` names, the object name shown is well-formed and names an
 object no run will ever mount, so copying it into the reclaim command reclaims nothing. That is
 also the promise `docs/OPERATIONS.md`'s offboarding step sends an operator here to collect, so
-the caveat belongs on both ends of it. The remedy is the admin's and takes no new copy: paste
+the caveat belongs on both ends of it. The remedy is the admin's: paste
 the sign-in subject first and preview again. `PREVIEW_LEAD`'s *"which drive and directory they
 would mount"* is answered for the claims **as typed**, never for the person behind them — but
 "as typed" bounds MATCHING, not the printed names: `FIELD_HOME` and `PREVIEW_OBJECT_LABEL` are
