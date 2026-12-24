@@ -243,11 +243,17 @@ describe("DesktopCard: the window on the Mac", () => {
     expect(within(d).getByText(`${MAC_WINDOW.notOpened} ${off}`)).toBeInTheDocument();
   });
 
-  it.each(["failed", "host_locked"] as const)("a refused window (last close %s) shows the refusal alone, not the advice to open it again", async (reason) => {
-    const off = "Opening a window onto a macOS VM run is turned off for this install.";
-    render(card({ state: "site_off", message: off, last_close: { reason, at: aheadByHours(-0.1) } }));
+  it.each([
+    ["site_off", "failed", MAC_WINDOW.closedFailedCause],
+    ["site_off", "host_locked", MAC_WINDOW.closedLockedCause(MAC)],
+    ["paused", "failed", MAC_WINDOW.closedFailedCause],
+    ["unconfirmed", "host_locked", MAC_WINDOW.closedLockedCause(MAC)],
+  ] as const)("no window can open now (%s, last close %s): why it closed, not the advice to open it again", async (state, reason, why) => {
+    const message = state === "unconfirmed" ? undefined : "The server's sentence.";
+    render(card({ state, message, last_close: { reason, at: aheadByHours(-0.1) } }));
     const d = await desk();
-    expect(within(d).getByText(off)).toBeInTheDocument();
+    if (message) expect(within(d).getByText(message)).toBeInTheDocument();
+    expect(within(d).getByText(why)).toBeInTheDocument();
     expect(within(d).queryByText(/open (it|the window) again/i)).toBeNull();
   });
 

@@ -25,14 +25,15 @@ export const macWindowHasButton = (w: RunMacWindow | undefined): boolean => !!w 
 /** The states with something to say: every one but a person who isn't the run's owner. */
 export const macWindowShown = (w: RunMacWindow | undefined): w is RunMacWindow => !!w && w.state !== "not_run_owner";
 
-/** The last close in words (W-08 to W-11, W2-12); a launch refusal's sentence follows it as the server wrote it. */
-export function lastCloseText(c: RunMacWindowClose, runner: string): string {
+/** The last close in words (W-08 to W-11, W2-12); a launch refusal's sentence follows it as the server wrote it. Only
+ *  where the window can be opened now does it say to open it again. */
+export function lastCloseText(c: RunMacWindowClose, runner: string, canOpen: boolean): string {
   switch (c.reason) {
     case "person": return MAC_WINDOW.closedPerson;
-    case "host_locked": return MAC_WINDOW.closedLocked(runner);
+    case "host_locked": return canOpen ? MAC_WINDOW.closedLocked(runner) : MAC_WINDOW.closedLockedCause(runner);
     case "run_ended": return MAC_WINDOW.closedRunEnded;
     case "not_opened": return c.message ? `${MAC_WINDOW.notOpened} ${c.message}` : MAC_WINDOW.notOpened;
-    default: return MAC_WINDOW.closedFailed;
+    default: return canOpen ? MAC_WINDOW.closedFailed : MAC_WINDOW.closedFailedCause;
   }
 }
 
@@ -101,15 +102,12 @@ export function MacWindowButton({ run }: { run: RunDetail }) {
       )}
       {w.state === "open" && isBackgroundRun(run) && <p className={line}>{MAC_WINDOW.background}</p>}
       {error && <p role="alert" className={line}>{error}</p>}
-      {w.last_close && !busy && <p className={line}>{lastCloseText(w.last_close, runner)}</p>}
+      {w.last_close && !busy && <p className={line}>{lastCloseText(w.last_close, runner, w.state === "open")}</p>}
     </div>
   );
 }
 
-// The closes whose sentence says to open the window again.
-const INVITES_REOPEN = new Set<RunMacWindowClose["reason"]>(["failed", "host_locked"]);
-
-/** A state with no button: the refusal's sentence, then the last close, unless it says to open the window again. */
+/** A state with no button: the refusal's sentence, then why the last window closed. */
 export function MacWindowRefusal({ run }: { run: RunDetail }) {
   const w = run.mac_window;
   if (!macWindowShown(w) || macWindowHasButton(w) || w.state === "window_open") return null;
@@ -117,7 +115,7 @@ export function MacWindowRefusal({ run }: { run: RunDetail }) {
   return (
     <div data-testid="mac-window-refusal">
       {w.message && <p className={line}>{w.message}</p>}
-      {w.last_close && !INVITES_REOPEN.has(w.last_close.reason) && <p className={line}>{lastCloseText(w.last_close, runner)}</p>}
+      {w.last_close && <p className={line}>{lastCloseText(w.last_close, runner, false)}</p>}
     </div>
   );
 }

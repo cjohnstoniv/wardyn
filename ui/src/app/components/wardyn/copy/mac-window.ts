@@ -17,8 +17,10 @@ export const MAC_WINDOW = {
   viewOnlyWhileOpen: "While the window is open, the desktop on this page is view only.", // W-06
   closedPerson: "You closed the window. The run is still going.", // W-08
   closedLocked: (runner: string) => `The window closed because ${runner}'s screen locked. Unlock it and open the window again. The run is still going.`, // W-09
+  closedLockedCause: (runner: string) => `The window closed because ${runner}'s screen locked. The run is still going.`, // W-09 while no window can open
   closedRunEnded: "The window closed because the run ended.", // W-10
   closedFailed: "The window closed unexpectedly. The run is still going. You can open it again.", // W-11
+  closedFailedCause: "The window closed unexpectedly. The run is still going.", // W-11 while no window can open
   notOpened: "The window didn't open when the run started.", // W2-12
   background: "This is a background run. What you type in the window goes into it.", // W-12
   watchLine: "In the browser you can watch, not type or click. To work in it, open the window on the Mac.", // the macOS 26 line, under Watch desktop
