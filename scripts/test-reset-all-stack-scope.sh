@@ -33,6 +33,7 @@ run_case() {
       case "$1 ${2:-}" in
         "ps -a") printf 'c-old \nc-own %s\nc-other %s\n' "${own}" "${foreign}" ;;
         "network ls") printf 'n-old \nn-own %s\nn-other %s\n' "${own}" "${foreign}" ;;
+        "volume inspect") ! grep -q ' down -v' "${calllog}" ;;
       esac
     }
     make() { echo "make $*" >> "${calllog}"; }
@@ -61,5 +62,20 @@ run_case() {
 run_case ns-job-a job-a job-a-internal wardyn-internal
 run_case ns-job-a-dry job-a job-a-internal wardyn-internal --dry-run
 run_case default "" wardyn-internal job-a-internal
+
+# WARDYN_NS set only in deploy/compose/.env, where compose reads it, names this stack too; the environment wins over it.
+# A copy of the scripts runs with a docker that only answers.
+repo="${WORK}/repo"; mkdir -p "${repo}/deploy/compose" "${repo}/internal/version" "${WORK}/bin" "${WORK}/home-env"
+cp -R "${REPO_ROOT}/scripts" "${repo}/scripts"
+echo 'export WARDYN_NS="job-b" # the second stack' > "${repo}/deploy/compose/.env"
+echo 'const Version = "0.0.0"' > "${repo}/internal/version/version.go"
+printf '%s\n' '#!/bin/sh' 'exit 0' > "${WORK}/bin/docker"; chmod +x "${WORK}/bin/docker"
+manifest() { env -u WARDYN_NS "$@" HOME="${WORK}/home-env" PATH="${WORK}/bin:${PATH}" "${repo}/scripts/up.sh" reset-all --dry-run < /dev/null 2>&1; }
+out="$(manifest)" || fail "env-file: reset-all --dry-run failed: ${out}"
+grep -q 'docker network job-b-internal ' <<<"${out}" || fail "env-file: reset-all does not use the WARDYN_NS of .env: ${out}"
+grep -q 'job-b-recordings' <<<"${out}" || fail "env-file: reset-all does not name the .env stack's recordings volume: ${out}"
+if grep -q 'wardyn-internal' <<<"${out}"; then fail "env-file: reset-all names the default stack: ${out}"; fi
+out="$(manifest WARDYN_NS=job-c)" || fail "env-file: reset-all --dry-run failed: ${out}"
+grep -q 'docker network job-c-internal ' <<<"${out}" || fail "env-file: .env won over the environment: ${out}"
 
 echo "test-reset-all-stack-scope: PASS"

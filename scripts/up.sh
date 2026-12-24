@@ -38,6 +38,8 @@ ENV_FILE="${REPO_ROOT}/deploy/compose/.env"
 ENV_EXAMPLE="${REPO_ROOT}/deploy/compose/.env.example"
 
 . "${REPO_ROOT}/scripts/lib/common.sh"
+# compose takes WARDYN_NS from .env when the environment does not set it, so the names built from it here do too.
+[ -n "${WARDYN_NS+x}" ] || WARDYN_NS=$(env_get "${ENV_FILE}" WARDYN_NS)
 # shellcheck source=scripts/lib/runner-limits.sh
 . "${REPO_ROOT}/scripts/lib/runner-limits.sh"
 # shellcheck source=scripts/lib/host-daemon.sh
