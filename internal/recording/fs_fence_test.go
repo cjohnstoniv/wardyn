@@ -51,8 +51,8 @@ func TestFSStore_ErasureSurvivesSweepAndRecreatedCast(t *testing.T) {
 	}
 }
 
-// A run's lock file goes with a whole-run erasure (DeleteRun of a bare id, DeleteRuns), and only then: a composite
-// erasure leaves the run live, and the sweep keeps a live run's lock file however old.
+// A run's lock file goes with a whole-run erasure (DeleteRun of a bare id, DeleteRuns) or with the sweep that leaves the
+// run no file (TestFSStore_SweepRemovesTheLockOfARunWithNoFilesLeft); a composite erasure leaves the run live and keeps it.
 func TestFSStore_RunLockFileGoesWithTheRun(t *testing.T) {
 	root := t.TempDir()
 	s, _ := NewFSStore(root)
@@ -68,15 +68,6 @@ func TestFSStore_RunLockFileGoesWithTheRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Sweep(-time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	if !exists("a.lock") || !exists("b.lock") || !exists("c.lock") {
-		t.Fatal("the sweep removed a live run's lock file")
-	}
-	if err := s.SaveCast(t.Context(), "a~part-2", strings.NewReader("x")); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := s.DeleteRun(t.Context(), "a~part-2"); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +77,7 @@ func TestFSStore_RunLockFileGoesWithTheRun(t *testing.T) {
 	if _, err := s.DeleteRun(t.Context(), "a"); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.DeleteRuns(t.Context(), []string{"b", "missing"}); err != nil || n != 0 { // the sweep took b.cast
+	if n, err := s.DeleteRuns(t.Context(), []string{"b", "missing"}); err != nil || n != 1 {
 		t.Fatalf("DeleteRuns = %d, %v", n, err)
 	}
 	if exists("a.lock") || exists("b.lock") || exists("missing.lock") || !exists("c.lock") {

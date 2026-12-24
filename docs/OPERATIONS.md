@@ -1940,8 +1940,9 @@ erases one person's retained records by explicit scope, in one audited act
   Stop every older replica before the upgrade, as the chart's `Recreate` rollout does: an older replica's sweep
   blanks the creator, and an erasure it fails records no owed deletion, even after the upgrade.
 - The filesystem store syncs its `.erased/<key>.cast` marker before deleting casts and the shared-volume `.log`
-  fallback; `<run>.lock` keeps waiting writers on one lock; whole-run erasure tries removing it.
-- Keep these metadata files with the recording root: retention never deletes them.
+  fallback; `<run>.lock` keeps waiting writers on one lock. Whole-run erasure tries removing it, and so does the
+  retention sweep once the lock is past the retention age and the run has no file left.
+- Keep `.erased` with the recording root: retention never deletes it.
 - `wardyn-rec`'s `-out-dir` delivery uses the same fence for both original filenames.
 - Its source stream is staged privately; the prepared local copy then overwrites in place under the run lock,
   retaining the destination's write authorization, ownership and permissions.
