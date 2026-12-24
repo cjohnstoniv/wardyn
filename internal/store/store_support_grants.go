@@ -77,10 +77,11 @@ type SupportGrantStore interface {
 	SupportGrantStatus(ctx context.Context, run uuid.UUID) (open, ended *SupportGrant, err error)
 	// SweepSupportGrants ends the open grants of runs that are not RUNNING or are lost, then lapsed and
 	// expired ones, then (when off) every other open one as 'support_off'; and claims up to 100 ended grants
-	// no route audited, returning them with EndAudited now true. A role without UPDATE on the table gets none.
+	// no route audited, returning them with EndAudited now true. A role that cannot read the table, or that
+	// cannot update it while a grant is open or its end is unaudited, gets an error, never an empty answer.
 	SweepSupportGrants(ctx context.Context, off bool) ([]SupportGrant, error)
-	// LiveSupportGrants lists every open accepted grant that has not expired. A role without SELECT on the
-	// table gets none.
+	// LiveSupportGrants lists every open accepted grant that has not expired. A role that cannot read the
+	// table gets an error.
 	LiveSupportGrants(ctx context.Context) ([]SupportGrantRef, error)
 	// SupportHelperSince reports whether principal was ever accepted as helper on run, ended or not, by a
 	// grant requested at or before at. A zero at is any accepted grant. A role that cannot read the table gets
@@ -278,10 +279,14 @@ func (s PG) SupportGrantStatus(ctx context.Context, run uuid.UUID) (*SupportGran
 
 // SweepSupportGrants — see SupportGrantStore.
 func (s PG) SweepSupportGrants(ctx context.Context, off bool) ([]SupportGrant, error) {
-	// A split-role app role the table's grant missed can have written no row, so there is nothing to end or
-	// claim; answer empty instead of failing the run watcher's tick every pass.
-	if ok, err := s.hasSupportGrantPrivilege(ctx, "SELECT", "UPDATE"); err != nil || !ok {
-		return nil, err
+	// Read first: another role may have written grants this one cannot see or end, so a refused read fails the
+	// sweep, and a role without UPDATE fails it only while there is a grant to end or claim.
+	var due bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_support_grants WHERE ended_at IS NULL OR NOT end_audited)`).Scan(&due); err != nil {
+		return nil, fmt.Errorf("store: read the open support grants: %w", err)
+	}
+	if !due {
+		return nil, nil
 	}
 	steps := []struct{ what, sql string }{
 		{"end the support grants of ended runs", `UPDATE run_support_grants g SET ended_at = now(), end_reason = 'run_ended'
@@ -311,9 +316,6 @@ func (s PG) SweepSupportGrants(ctx context.Context, off bool) ([]SupportGrant, e
 
 // LiveSupportGrants — see SupportGrantStore.
 func (s PG) LiveSupportGrants(ctx context.Context) ([]SupportGrantRef, error) {
-	if ok, err := s.hasSupportGrantPrivilege(ctx, "SELECT"); err != nil || !ok {
-		return nil, err // as SweepSupportGrants: a role without the table's grant has no grant to list
-	}
 	rows, err := s.Pool.Query(ctx, `SELECT run_id, id FROM run_support_grants
 		WHERE ended_at IS NULL AND accepted_at IS NOT NULL AND expires_at > now()`)
 	if err != nil {
@@ -324,24 +326,6 @@ func (s PG) LiveSupportGrants(ctx context.Context) ([]SupportGrantRef, error) {
 		return nil, fmt.Errorf("store: list the live support grants: %w", err)
 	}
 	return refs, nil
-}
-
-// hasSupportGrantPrivilege reports whether the connected role holds every one of privileges (SELECT, INSERT or
-// UPDATE) on run_support_grants. Without the table's grant (a split-role install the migrator's grant loop
-// missed) the sweep and the live list skip their statements instead of failing: an empty answer grants nothing.
-// The helper read and the erasure blank have no such guard, since their empty answer would let a helper decide or
-// leave text an erasure promised to remove.
-func (s PG) hasSupportGrantPrivilege(ctx context.Context, privileges ...string) (bool, error) {
-	for _, privilege := range privileges {
-		var ok bool
-		if err := s.Pool.QueryRow(ctx, `SELECT has_table_privilege(current_user, 'run_support_grants', $1)`, privilege).Scan(&ok); err != nil {
-			return false, fmt.Errorf("store: read the support grant privilege: %w", err)
-		}
-		if !ok {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 // SupportHelperSince — see SupportGrantStore. A zero at goes in as SQL NULL: Go's zero time is year 1,

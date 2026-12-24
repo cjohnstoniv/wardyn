@@ -455,7 +455,7 @@ func TestPG_SupportGrants(t *testing.T) {
 		}
 	})
 
-	t.Run("a role without the table's grant gets an empty sweep and list, and a helper read that fails", func(t *testing.T) {
+	t.Run("a role without the table's grant fails the sweep, the list and the helper read", func(t *testing.T) {
 		f := supportFixture{t: t, ctx: f.ctx, pool: f.pool, pg: f.pg}
 		r := f.run("")
 		g := f.request(r, "helper-a")
@@ -472,14 +472,14 @@ func TestPG_SupportGrants(t *testing.T) {
 		t.Cleanup(restricted.Close)
 		pg := store.NewPG(restricted)
 
-		if got, err := pg.SweepSupportGrants(f.ctx, true); err != nil || len(got) != 0 {
-			t.Errorf("sweep without UPDATE = %v, %v; want no rows and no error", got, err)
+		if got, err := pg.SweepSupportGrants(f.ctx, true); err == nil || len(got) != 0 {
+			t.Errorf("sweep without SELECT = %v, %v; want an error, never an empty answer", got, err)
 		}
 		if f.read(g.ID).EndedAt != nil {
 			t.Error("the sweep of a role without UPDATE still ended a grant (off = true)")
 		}
-		if got, err := pg.LiveSupportGrants(f.ctx); err != nil || len(got) != 0 {
-			t.Errorf("live list without SELECT = %v, %v; want no rows and no error", got, err)
+		if got, err := pg.LiveSupportGrants(f.ctx); err == nil || len(got) != 0 {
+			t.Errorf("live list without SELECT = %v, %v; want an error, never an empty answer", got, err)
 		}
 		if got, err := pg.SupportHelperSince(f.ctx, r.ID, "helper-a", time.Time{}); err == nil || got {
 			t.Errorf("helper read without SELECT = %v, %v; want an error, never a plain false", got, err)
@@ -497,17 +497,23 @@ func TestPG_SupportGrants(t *testing.T) {
 		if got, err := pg.SupportHelperSince(f.ctx, r.ID, "helper-a", time.Time{}); err != nil || !got {
 			t.Errorf("helper read with SELECT = %v, %v; want true", got, err)
 		}
-		if got, err := pg.SweepSupportGrants(f.ctx, false); err != nil || len(got) != 0 {
-			t.Errorf("sweep with SELECT only = %v, %v; want still no rows and no error", got, err)
+		if got, err := pg.SweepSupportGrants(f.ctx, false); err == nil || len(got) != 0 {
+			t.Errorf("sweep with SELECT only and a grant open = %v, %v; want an error", got, err)
 		}
-		// UPDATE without SELECT: the sweep's statements read the rows they end, so its guard asks for both.
 		f.exec(`REVOKE SELECT ON run_support_grants FROM ` + role)
 		f.exec(`GRANT UPDATE ON run_support_grants TO ` + role)
-		if got, err := pg.SweepSupportGrants(f.ctx, true); err != nil || len(got) != 0 {
-			t.Errorf("sweep with UPDATE only = %v, %v; want no rows and no error", got, err)
+		if got, err := pg.SweepSupportGrants(f.ctx, true); err == nil || len(got) != 0 {
+			t.Errorf("sweep with UPDATE only = %v, %v; want an error", got, err)
 		}
 		if f.read(g.ID).EndedAt != nil {
 			t.Error("the sweep of a role with UPDATE and no SELECT still ended a grant (off = true)")
+		}
+		// With every grant ended and audited there is nothing to write, so SELECT alone is enough.
+		f.exec(`GRANT SELECT ON run_support_grants TO ` + role)
+		f.exec(`REVOKE UPDATE ON run_support_grants FROM ` + role)
+		f.exec(`UPDATE run_support_grants SET ended_at = COALESCE(ended_at, now()), end_reason = COALESCE(NULLIF(end_reason, ''), 'expired'), end_audited = true`)
+		if got, err := pg.SweepSupportGrants(f.ctx, false); err != nil || len(got) != 0 {
+			t.Errorf("sweep with SELECT only and nothing open = %v, %v; want no rows and no error", got, err)
 		}
 	})
 
