@@ -39,13 +39,17 @@ run_case() {
     HOME="${WORK}/home-${name}"
     mkdir -p "${HOME}/.wardyn"
 
-    # Every effectful command is a stub. `docker` logs its argv and reports
-    # "object exists" (exit 0) so both the inspect branch and the removal
-    # branch are TAKEN — a stub that reported "absent" would skip the very
-    # lines under test.
+    # Every effectful command is a stub. `docker` logs its argv and lists the
+    # network of this namespace and the default one, so both the inspect branch
+    # and the removal branch are TAKEN — a stub that listed neither would skip
+    # the very lines under test.
     docker() {
       echo "docker $*" >> "${calllog}"
-      case "$*" in "volume inspect "*) ! grep -q ' down -v' "${calllog}"; return ;; esac
+      case "$*" in
+        *" config") echo "name: compose" ;;
+        "network ls "*"--filter "*) ;;
+        "network ls "*) printf 'n1,%s\nn2,wardyn-internal\n' "${ns:-wardyn}-internal" ;;
+      esac
     }
     make() { echo "make $*" >> "${calllog}"; }
 
@@ -60,7 +64,7 @@ run_case() {
   ) > "${out}" 2>&1 || fail "${name}: cmd_reset_all exited non-zero — $(cat "${out}")"
 
   local want="${ns:-wardyn}-internal"
-  grep -q "docker network inspect ${want}\b" "${calllog}" \
+  grep -q "docker network inspect .*${want}\b" "${calllog}" \
     || fail "${name}: reset-all never inspected ${want} — docker calls were: $(grep '^docker network' "${calllog}" || true)"
   grep -q "\[present\] docker network ${want} " "${out}" \
     || fail "${name}: manifest did not name ${want} — output was: $(cat "${out}")"
@@ -76,7 +80,7 @@ run_case() {
   # never `grep && fail` — under set -e a bare grep that matches nothing is a
   # failing command, and the negative case is the one that must pass silently.
   if [ "${want}" != "wardyn-internal" ]; then
-    if grep -qE 'docker network (inspect|rm) wardyn-internal\b' "${calllog}"; then
+    if grep -qE 'docker network (inspect|rm) .*wardyn-internal\b' "${calllog}"; then
       fail "${name}: reset-all touched the FOREIGN default network wardyn-internal — $(grep '^docker network' "${calllog}")"
     fi
     if grep -q 'wardyn-internal' "${out}"; then
