@@ -11,6 +11,7 @@ import * as React from "react";
 import { AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { apiURL } from "../../lib/base-path";
 import { useShellSetupStatus } from "./model-access-context";
+import { providerSignedIn } from "../../lib/model-connections";
 import { ADO_SIGNIN } from "./copy/ado-signin-error-copy";
 import { AZURE_DOOR } from "./copy/door";
 
@@ -48,7 +49,8 @@ export function AzureSignInBanner() {
   // The row, looked up by uid among the providers this person can read: without one, nothing to name or retry.
   const provider = result.uid ? status?.model_providers?.find((p) => p.uid === result.uid) : undefined;
   if (result.kind === "connected") {
-    if (!provider) return null;
+    // Said only once setup status agrees: the URL alone proves nothing.
+    if (!provider || !providerSignedIn(status, provider.id)) return null;
     return (
       <div className="relative z-50 flex shrink-0 items-start gap-2 border-b border-border bg-success-subtle px-4 py-2 text-sm text-success">
         <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden />

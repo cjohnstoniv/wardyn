@@ -10,6 +10,7 @@
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { useShellSetupStatus } from "./model-access-context";
+import { providerSignedIn } from "../../lib/model-connections";
 import { OIDC_RETURN, OIDC_SIGN_IN as T, oidcFailureKind } from "./copy/oidc-signin";
 
 type Result = ({ ok: true } | { ok: false; reason: string }) & {
@@ -55,16 +56,15 @@ export function OidcSignInResult() {
   const { status } = useShellSetupStatus();
   if (!result) return null;
   const named = result.uid ? status?.model_providers?.find((p) => p.sign_in === "oidc" && p.uid === result.uid) : undefined;
+  // Success is said only once setup status agrees: the URL alone proves nothing.
+  if (result.ok && !(named && providerSignedIn(status, named.id))) return null;
   const name = named ? named.name || named.id : "";
-  const sentence = result.window
-    ? result.ok
-      ? T.WINDOW_OK(name || T.BANNER_FAIL_NAME)
-      : T.WINDOW_FAIL(name || T.BANNER_FAIL_NAME)
-    : result.ok
-    ? name
-      ? T.BANNER_OK_NAMED(name)
-      : T.BANNER_OK
-    : T.FAIL[oidcFailureKind(result.reason)](name || T.BANNER_FAIL_NAME);
+  const failName = name || T.BANNER_FAIL_NAME;
+  const sentence = result.ok
+    ? (result.window ? T.WINDOW_OK : T.BANNER_OK_NAMED)(name)
+    : result.window
+    ? T.WINDOW_FAIL(failName)
+    : T.FAIL[oidcFailureKind(result.reason)](failName);
   const Icon = result.ok ? CheckCircle2 : AlertTriangle;
   return (
     <div

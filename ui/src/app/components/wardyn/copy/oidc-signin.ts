@@ -52,8 +52,7 @@ export const OIDC_SIGN_IN = {
     unreachable: (name: string) => `Wardyn couldn't reach ${name}. Try again in a moment.`,
   },
   // Where the sign-in service sends the person back to a console that has no window to close. The redirect carries
-  // the provider row's uid, which setup status names; a uid it does not list reads as BANNER_FAIL_NAME / BANNER_OK.
-  BANNER_OK: "Signed in. Your runs can use it now.",
+  // the provider row's uid, which setup status names; a uid it does not list reads as BANNER_FAIL_NAME on a failure.
   BANNER_OK_NAMED: (name: string) => `Signed in to ${name}. Your runs can use it now.`,
   BANNER_FAIL_NAME: "this provider",
   // The window the sign-in service sends the person back to.

@@ -6,12 +6,16 @@
 // #659 Q2 — the Azure DevOps sign-in home banner: reads the redirect's own
 // query params once, renders the matching sentence, clears the query string,
 // and (identity_binding only) sends the retry through prompt=select_account.
-import { afterEach, describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { AdoSignInBanner } from "./ado-signin-banner";
 import { ADO_SIGNIN } from "./copy/ado-signin-error-copy";
+import { scmAccess } from "../../lib/api/scm-access";
+import type { SCMAccess } from "../../lib/types/setup";
+
+const stored = (state: string) => vi.spyOn(scmAccess, "getMine").mockResolvedValue([{ state } as SCMAccess]);
 
 function setURL(pathAndQuery: string) {
   window.history.pushState({}, "", pathAndQuery);
@@ -24,23 +28,33 @@ afterEach(() => {
 });
 
 describe("AdoSignInBanner", () => {
+  beforeEach(() => void stored("live"));
+
   it("renders nothing with neither query param present", () => {
     setURL("/runs");
     render(<AdoSignInBanner />);
     expect(screen.queryByText(ADO_SIGNIN.CONNECTED)).toBeNull();
   });
 
-  it("ado_signin=connected: the success sentence, and the param is cleared from the address bar", () => {
+  it("ado_signin=connected: the success sentence, and the param is cleared from the address bar", async () => {
     setURL("/?ado_signin=connected");
     render(<AdoSignInBanner />);
-    expect(screen.getByText(ADO_SIGNIN.CONNECTED)).toBeInTheDocument();
+    expect(await screen.findByText(ADO_SIGNIN.CONNECTED)).toBeInTheDocument();
     expect(window.location.search).toBe("");
+  });
+
+  it("ado_signin=connected with no stored sign-in says nothing", async () => {
+    const getMine = stored("not_configured");
+    setURL("/?ado_signin=connected");
+    render(<AdoSignInBanner />);
+    await act(async () => void (await getMine.mock.results.at(-1)?.value));
+    expect(screen.queryByText(ADO_SIGNIN.CONNECTED)).toBeNull();
   });
 
   it("dismissing the success banner removes it", async () => {
     setURL("/?ado_signin=connected");
     render(<AdoSignInBanner />);
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText(ADO_SIGNIN.CONNECTED)).toBeNull();
   });
 

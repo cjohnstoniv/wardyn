@@ -21,6 +21,8 @@
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { apiURL } from "../../lib/base-path";
+import { scmAccess } from "../../lib/api/scm-access";
+import { signInCompleted } from "../../lib/hooks/use-ado-connect";
 import { ADO_SIGNIN } from "./copy/ado-signin-error-copy";
 
 const ERROR_PARAM = "ado_signin_error";
@@ -65,7 +67,16 @@ export function AdoSignInBanner() {
   // Runs once: the redirect's query string is only ever there for the page
   // load it arrived on.
   React.useEffect(() => {
-    setResult(readAndClearAdoSignInResult());
+    const r = readAndClearAdoSignInResult();
+    if (r?.kind !== "connected") {
+      setResult(r);
+      return;
+    }
+    // Success is said only once the stored connection agrees: the URL alone proves nothing.
+    scmAccess.getMine().then(
+      (rows) => signInCompleted(rows) && setResult(r),
+      () => {},
+    );
   }, []);
   if (!result) return null;
 

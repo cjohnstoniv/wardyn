@@ -21,6 +21,16 @@ afterEach(() => {
 
 const at = (query: string) => window.history.replaceState(null, "", `/${query}`);
 
+const SSO = {
+  id: "corp-sso", name: "Corp SSO", kind: "custom_endpoint", harnesses: ["claude-code"], host: "llm.contoso.example",
+  sign_in: "oidc", uid: "u-1",
+};
+const withStatus = (state = "live") => (
+  <ModelAccessProvider status={providerStatus([{ provider: SSO, state }])} onRefresh={() => {}}>
+    <OidcSignInResult />
+  </ModelAccessProvider>
+);
+
 it("renders nothing, and touches nothing, on a page that is not a return", () => {
   at("?tab=x");
   const { container } = render(<OidcSignInResult />);
@@ -28,10 +38,16 @@ it("renders nothing, and touches nothing, on a page that is not a return", () =>
   expect(window.location.search).toBe("?tab=x");
 });
 
+it("says nothing of a success setup status does not show", () => {
+  at(`?${OIDC_RETURN.DONE_PARAM}=${OIDC_RETURN.DONE_VALUE}&provider=u-1`);
+  const { container } = render(withStatus("not_configured"));
+  expect(container).toBeEmptyDOMElement();
+});
+
 it("with no window to tell, shows the success and clears the query", () => {
   at(`?${OIDC_RETURN.DONE_PARAM}=${OIDC_RETURN.DONE_VALUE}&provider=u-1&keep=1`);
-  render(<OidcSignInResult />);
-  expect(screen.getByText(T.BANNER_OK)).toBeInTheDocument();
+  render(withStatus());
+  expect(screen.getByText(T.BANNER_OK_NAMED("Corp SSO"))).toBeInTheDocument();
   expect(window.location.search).toBe("?keep=1");
 });
 
@@ -72,14 +88,14 @@ it("in the door's own window a success says it can be closed", () => {
   Object.defineProperty(window, "opener", { value: { postMessage: vi.fn() }, configurable: true });
   vi.spyOn(window, "close").mockImplementation(() => {});
   at(`?${OIDC_RETURN.DONE_PARAM}=${OIDC_RETURN.DONE_VALUE}&provider=u-1`);
-  render(<OidcSignInResult />);
-  expect(screen.getByText(T.WINDOW_OK(T.BANNER_FAIL_NAME))).toBeInTheDocument();
+  render(withStatus());
+  expect(screen.getByText(T.WINDOW_OK("Corp SSO"))).toBeInTheDocument();
 });
 
 it("the return banner is announced: a status for success, an alert for a failure", () => {
   at(`?${OIDC_RETURN.DONE_PARAM}=${OIDC_RETURN.DONE_VALUE}&provider=u-1`);
-  const ok = render(<OidcSignInResult />);
-  expect(screen.getByRole("status")).toHaveTextContent(T.BANNER_OK);
+  const ok = render(withStatus());
+  expect(screen.getByRole("status")).toHaveTextContent(T.BANNER_OK_NAMED("Corp SSO"));
   expect(screen.queryByRole("alert")).toBeNull();
   ok.unmount();
   at(`?${OIDC_RETURN.ERROR_PARAM}=consent_required&provider=u-1`);
@@ -87,16 +103,6 @@ it("the return banner is announced: a status for success, an alert for a failure
   expect(screen.getByRole("alert")).toHaveTextContent(T.FAIL.refused(T.BANNER_FAIL_NAME));
   expect(screen.queryByRole("status")).toBeNull();
 });
-
-const SSO = {
-  id: "corp-sso", name: "Corp SSO", kind: "custom_endpoint", harnesses: ["claude-code"], host: "llm.contoso.example",
-  sign_in: "oidc", uid: "u-1",
-};
-const withStatus = () => (
-  <ModelAccessProvider status={providerStatus([{ provider: SSO }])} onRefresh={() => {}}>
-    <OidcSignInResult />
-  </ModelAccessProvider>
-);
 
 it("with no opener, the strip names the provider the return's uid is, when setup status lists it", () => {
   at(`?${OIDC_RETURN.DONE_PARAM}=${OIDC_RETURN.DONE_VALUE}&provider=u-1`);
