@@ -23,6 +23,8 @@ import (
 	"runtime"
 	"syscall"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/nodump"
 )
 
 // Denied reports whether an exec of sentinel is refused with EPERM. The verdict is the exec's own: an exec that
@@ -145,8 +147,8 @@ var forwarded = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, sys
 
 // Gate checks the policy is enforcing in this container, then runs argv as its child with this process's stdin,
 // stdout, stderr and environment, and default signal dispositions. It stays the parent: as PID 1 of the agent's
-// container, KILL and STOP from there never reach it (ptrace can, where the node allows it), and its exit ends
-// every process left in the container. It reaps
+// container, KILL and STOP from there never reach it, and its exit ends every process left in the container. It is
+// non-dumpable, so no process of its user without CAP_SYS_PTRACE can trace it, whatever the node's ptrace_scope. It reaps
 // every orphan, passes forwarded signals on, and every interval checks the policy. The agent ending ends it with the
 // agent's status (ExitLost reported as 1, a signal as 128 plus its number); a check that fails kills the agent and
 // exits ExitLost. The runner, seeing ExitLost, deletes the pod.
@@ -154,6 +156,10 @@ func Gate(sentinel string, wait, every time.Duration, argv []string, stderr io.W
 	if requirePID1 && os.Getpid() != 1 {
 		fmt.Fprintf(stderr, "wardyn: kernel.enforce: the gate is pid %d, not PID 1 of the agent's container, so the agent could stop it; the run is refused\n", os.Getpid())
 		return ExitNotAttached
+	}
+	if err := nodump.DenyTrace(); err != nil {
+		fmt.Fprintf(stderr, "wardyn: kernel.enforce: keep the agent from tracing the gate: %v; the run is refused\n", err)
+		return ExitFailed
 	}
 	if !awaitAttach(sentinel, wait) {
 		return notAttached(stderr, wait)
