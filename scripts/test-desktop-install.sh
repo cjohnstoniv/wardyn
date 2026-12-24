@@ -111,6 +111,16 @@ for cause in stopped no-image; do
   [ "$(stat -c %a "${managed}/age.key" 2>/dev/null || stat -f %Lp "${managed}/age.key")" = 600 ] || fail "the retry's age.key is not 0600"
   grep -q ' up -d ' "${d}/docker.log" || fail "the retry minted a key and did not bring the stack up"
 
+  # A killed mint's temporary is removed by the next run, of either script; a file that is not one stays.
+  : > "${managed}/age.key.backup"
+  : > "${managed}/age.key.tmp.Stale1"
+  launch "${d}" "${managed}" up || fail "the converge job failed beside a stale temporary: $(last "${d}/out.log" 3)"
+  [ ! -e "${managed}/age.key.tmp.Stale1" ] || fail "the converge job kept a killed mint's temporary"
+  : > "${managed}/age.key.tmp.Stale2"
+  enrol "${d}" || fail "install.sh failed beside a stale temporary: $(last "${d}/out.log" 3)"
+  [ ! -e "${managed}/age.key.tmp.Stale2" ] || fail "install.sh kept a killed mint's temporary"
+  [ -e "${managed}/age.key.backup" ] || fail "the cleanup removed a file that is not a temporary"
+
   # A key lost later is never replaced by the job: that would orphan every stored secret.
   mv "${managed}/age.key" "${d}/lost.key"
   if launch "${d}" "${managed}" up; then fail "the converge job replaced an age.key that was lost after enrolment"; fi
