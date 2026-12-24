@@ -160,7 +160,15 @@ func (p *Proxy) serveViaOrg(w http.ResponseWriter, r *http.Request, route ViaOrg
 		return
 	}
 	host, port := splitHostPort(authority, 443)
-	p.mitmConnect(w, r, host, port, nil, false)
+	// The relay's ask is answered with nothing opened, and the tunnel it then resumes takes no slot here:
+	// it holds the relay's (handleConnect does the same).
+	flow, stage := p.vmnetStage(r)
+	if stage == vmnetStageAsk {
+		p.parkVMFlow(w, flow, host, port, "", &egress.DecisionLog{Request: p.reqOf(r, host, port)})
+		return
+	}
+	_, _, _, resumed := p.resumeVMFlow(r.Context(), flow, stage, host, port)
+	p.mitmConnect(w, r, host, port, nil, resumed)
 }
 
 // forwardViaOrg sends one sandbox request to the organisation's via_org route,

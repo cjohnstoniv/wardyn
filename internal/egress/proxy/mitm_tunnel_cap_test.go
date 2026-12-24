@@ -516,3 +516,38 @@ func TestTunnelCap_ViaOrgConnectTakesASlot(t *testing.T) {
 		t.Fatalf("a via_org CONNECT refused at the cap wrote a decision: %s", f.sink.String())
 	}
 }
+
+// TestTunnelCap_ViaOrgRelayFlowTakesNoSlot: the relay's ask for a destination the organisation serves opens
+// nothing, and the tunnel it resumes is served without a slot here. A tunnel stage with no ask behind it is counted.
+func TestTunnelCap_ViaOrgRelayFlowTakesNoSlot(t *testing.T) {
+	f := newLaptopFixture(t)
+	f.p.vm, f.p.maxTunnels = true, 0 // any counted CONNECT is refused
+	srv := relayServer(f.p)
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
+
+	const target = "api.corp.example:443"
+	if st, _, _ := stagedConnect(t, addr, target, flowA, vmnetStageAsk); st != http.StatusNoContent {
+		t.Fatalf("ask = %d, want 204", st)
+	}
+	st, c, br := stagedConnect(t, addr, target, flowA, vmnetStageTunnel)
+	if st != http.StatusOK {
+		t.Fatalf("tunnel = %d, want 200 with no slot free here", st)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(f.caPEM)
+	tc := tls.Client(&readerConn{Conn: c, r: br}, &tls.Config{ServerName: "api.corp.example", RootCAs: pool})
+	if _, err := io.WriteString(tc, "GET /v1 HTTP/1.1\r\nHost: api.corp.example\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := readAll(t, resp); body != "from-org" {
+		t.Fatalf("inner request = %q, want the organisation's answer", body)
+	}
+	if st, _, _ := stagedConnect(t, addr, target, flowB, vmnetStageTunnel); st != http.StatusServiceUnavailable {
+		t.Fatalf("tunnel with no ask = %d, want 503", st)
+	}
+}
