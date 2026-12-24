@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -382,8 +383,12 @@ func TestAuditSpoolRecountsOnceItCanBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	daemon.f = readable
-	if err := daemon.Append(newTestEvent("credential.mint")); err != nil || daemon.Lines() != 4 {
-		t.Errorf("once the spool can be read: err %v, %d lines waiting, want 4", err, daemon.Lines())
+	// Five, not four: the append that could not read the last byte put an empty line before its own.
+	if err := daemon.Append(newTestEvent("credential.mint")); err != nil || daemon.Lines() != 5 {
+		t.Errorf("once the spool can be read: err %v, %d lines waiting, want 5", err, daemon.Lines())
+	}
+	if _, err := daemon.Drain(t.Context(), &appendingRecorder{}, 100); err != nil || daemon.Lines() != 0 {
+		t.Errorf("after a drain: err %v, %d lines waiting, want 0", err, daemon.Lines())
 	}
 }
 
@@ -406,29 +411,139 @@ func TestAuditSpoolRetireWaitEndsWithThePass(t *testing.T) {
 	}
 }
 
-// A spool file deleted while the daemon has it open is made again: the next event is on disk under the spool's name
-// and drains, and the loss of what waited is logged.
+// spoolDrained drains sp and fails the test unless exactly want landed, in that order.
+func spoolDrained(t *testing.T, sp *AuditSpool, want ...types.AuditEvent) {
+	t.Helper()
+	var ids []uuid.UUID
+	for _, ev := range want {
+		ids = append(ids, ev.ID)
+	}
+	rec := &appendingRecorder{}
+	if _, err := sp.Drain(t.Context(), rec, 100); err != nil || !slices.Equal(rec.ids, ids) {
+		t.Errorf("drained %v (err %v), want %v", rec.ids, err, ids)
+	}
+}
+
+// A spool file deleted while the daemon has it open is made again with what waited in it, another process's line
+// too, and without what was replayed already. The directory sync it owes is tried again.
 func TestAuditSpoolDeletedFileIsMadeAgain(t *testing.T) {
-	path, daemon, _ := spoolPair(t)
-	if err := daemon.Append(newTestEvent("credential.mint")); err != nil {
+	path, daemon, other := spoolPair(t)
+	if err := daemon.Append(newTestEvent("run.create")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := daemon.Drain(t.Context(), &appendingRecorder{}, 100); n != 1 || err != nil {
+		t.Fatalf("Drain = %d, %v", n, err)
+	}
+	mint, kill := newTestEvent("credential.mint"), newTestEvent("run.kill")
+	if err := other.Append(mint); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	logs := captureSlog(t)
-	ev := newTestEvent("run.kill")
-	if err := daemon.Append(ev); err != nil {
+	logs, syncs := captureSlog(t), 0
+	spoolDirSyncs(t, func(string) error {
+		if syncs++; syncs == 1 {
+			return syscall.EIO
+		}
+		return nil
+	})
+	if err := daemon.Append(kill); err != nil {
 		t.Fatalf("append after the file was deleted: %v", err)
 	}
-	if data, err := os.ReadFile(path); err != nil || strings.Count(string(data), ev.ID.String()) != 1 {
-		t.Errorf("the new file holds %q (err %v), want the event once", data, err)
+	if !strings.Contains(logs.String(), "the audit spool file was deleted") || daemon.Lines() != 2 {
+		t.Errorf("%d lines waiting, want 2; log: %s", daemon.Lines(), logs.String())
 	}
-	if !strings.Contains(logs.String(), "the audit spool file was deleted") || daemon.Lines() != 1 {
-		t.Errorf("%d lines waiting, want 1; log: %s", daemon.Lines(), logs.String())
+	if syncs != 2 || daemon.dirUnsynced {
+		t.Errorf("%d directory syncs, still owed %v; want the failed one tried again", syncs, daemon.dirUnsynced)
 	}
-	rec := &appendingRecorder{}
-	if _, err := daemon.Drain(t.Context(), rec, 100); err != nil || !slices.Equal(rec.ids, []uuid.UUID{ev.ID}) {
-		t.Errorf("drained %v (err %v), want the one event", rec.ids, err)
+	spoolDrained(t, daemon, mint, kill)
+	after := newTestEvent("run.create")
+	if err := other.Append(after); err != nil {
+		t.Fatal(err)
+	}
+	spoolDrained(t, daemon, after)
+}
+
+// A file deleted after the append looked for it is made again with the new line in it, and one replaced by another
+// file fails the append.
+func TestAuditSpoolFileDeletedDuringAnAppend(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		path, daemon, _ := spoolPair(t)
+		old, looks := statSpool, 0
+		t.Cleanup(func() { statSpool = old })
+		statSpool = func(p string) (os.FileInfo, error) {
+			if looks++; looks == 2 {
+				if err := os.Remove(p); err != nil {
+					t.Error(err)
+				}
+				if replaced {
+					if err := os.WriteFile(p, nil, 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			return old(p)
+		}
+		ev := newTestEvent("run.kill")
+		if err := daemon.Append(ev); (err != nil) != replaced {
+			t.Errorf("replaced %v: Append = %v", replaced, err)
+		}
+		statSpool = old
+		if replaced {
+			continue
+		}
+		if data, err := os.ReadFile(path); err != nil || strings.Count(string(data), ev.ID.String()) != 1 {
+			t.Errorf("the spool holds %q (err %v), want the event once", data, err)
+		}
+		spoolDrained(t, daemon, ev)
+	}
+}
+
+// An append that cannot read the spool's last byte puts a newline first, so a torn tail does not take the event
+// with it, and the count is right again once the file can be read.
+func TestAuditSpoolAppendWhenTheLastByteCannotBeRead(t *testing.T) {
+	path, daemon, _ := spoolPair(t)
+	if err := os.WriteFile(path, []byte(`{"id":"torn`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readable := daemon.f
+	unreadable, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unreadable.Close()
+	daemon.f = unreadable
+	ev := newTestEvent("run.kill")
+	if err := daemon.Append(ev); err != nil {
+		t.Fatal(err)
+	}
+	daemon.f = readable
+	spoolDrained(t, daemon, ev)
+	if daemon.Lines() != 0 {
+		t.Errorf("%d lines waiting after the drain, want 0", daemon.Lines())
+	}
+}
+
+// A pass that empties or rewrites the spool leaves another file that took its place alone.
+func TestAuditSpoolRewriteLeavesAnotherFileAlone(t *testing.T) {
+	path, daemon, _ := spoolPair(t)
+	if err := daemon.Append(newTestEvent("run.create")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("another process's line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := daemon.reclaimAll(daemon.counted); err != nil {
+		t.Errorf("reclaimAll: %v", err)
+	}
+	if err := daemon.compact(nil, 0, 0); !errors.Is(err, errSpoolReplaced) {
+		t.Errorf("compact = %v, want errSpoolReplaced", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "another process's line\n" {
+		t.Errorf("the other file holds %q (err %v), want its line", data, err)
 	}
 }

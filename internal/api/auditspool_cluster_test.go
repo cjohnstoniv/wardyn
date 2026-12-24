@@ -188,7 +188,7 @@ func TestAuditSpoolLinesDoesNotWaitOnADrainPass(t *testing.T) {
 // Drain replaces the spool inode by rename, and the new fd is opened on the temp
 // file before the rename, with O_RDWR, and swapped in after it. Reopening the
 // path afterwards with O_WRONLY has two consequences. The one an operator could
-// hit every day: endsUnterminated probes the spool's last byte with ReadAt,
+// hit every day: fileEndsUnterminated probes the spool's last byte with ReadAt,
 // which a write-only fd refuses, so from the first compaction onward the
 // torn-tail separator silently stops being applied — and a good event appended
 // after a torn fragment is then read by the next Drain as one unparseable line

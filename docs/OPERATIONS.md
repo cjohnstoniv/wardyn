@@ -991,6 +991,7 @@ commands are the ones in "Back them up" and "Restore them", and in
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
     - A maintenance command run beside `wardynd` appends to the same file under a file lock, so the drain keeps its rows. A filesystem with no file locks does not give that.
+    - If someone deletes the spool file while `wardynd` runs, `wardynd` makes it again at the next append or drain pass, with the events that still waited in it, and logs `the audit spool file was deleted` at ERROR. A restart before that loses them.
     - A process that stops while it holds that lock makes each append beside it try the lock for 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. Before that, an append waits for a drain pass of its own process, up to 15 seconds. Disk reads and writes add to both. A drain pass drops nothing and tries again at the next tick.
   - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
     run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
@@ -1156,7 +1157,7 @@ commands are the ones in "Back them up" and "Restore them", and in
 - **Scraping `/metrics` is not one of the things that lock stalls**.
   - The spool gauges are served from counters, not from a read of the spool file, so a scrape answers in constant time
     while a pass is stuck on a blocked store.
-  - Rows a maintenance command appended are in `wardyn_audit_spool_lines` from this replica's next append or drain pass, normally within 30 seconds. While the spool file cannot be read, the count can be wrong, but it is not 0 while events wait, and `wardynd` logs `audit spool lines could not be counted`.
+  - Rows a maintenance command appended are in `wardyn_audit_spool_lines` from this replica's next append or drain pass, normally within 30 seconds. While the spool file cannot be read, the count can be wrong, but it is not 0 while events wait, and `wardynd` logs `audit spool lines could not be counted`. `wardyn_audit_spool_bytes` is 0 while the file's size cannot be read.
   - It has to — those gauges are how you see the outage, and a scrape that waited on the drain lost the whole
     response, `wardyn_store_up` included, once per tick for as long as the condition lasted.
 
