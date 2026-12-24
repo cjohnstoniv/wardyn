@@ -197,7 +197,7 @@ run_failed() {
         "ps -a "*"--filter "*) echo c-own ;;
         "ps -a "*)
           if there 'rm -f c-own'; then echo c-own,run; fi
-          if there 'rm -f -v wardyn-test-pg'; then echo pg,wardyn-test-pg; fi ;;
+          if there 'rm -f -v pg'; then echo pg,wardyn-test-pg; fi ;;
         "image ls "*) if there 'rmi wardyn/wardynd:local'; then echo wardyn/wardynd:local; fi ;;
       esac
       ! grep -qE -- "${pattern}" <<<"$*"
@@ -216,7 +216,7 @@ run_failed() {
 run_failed "a-failed-compose-down-is-reported"   ' down -v'      1 "compose down failed"
 run_failed "a-volume-left-behind-is-reported"    'nothing-fails' 1 "could not remove these volumes, with the data in them: compose_postgres_data"
 run_failed "a-sandbox-left-behind-is-reported"   '^rm -f c-own'  0 "sandbox containers"
-run_failed "a-test-postgres-left-is-reported"    '^rm -f -v'     0 "wardyn-test-pg"
+run_failed "a-test-postgres-left-is-reported"    '^rm -f -v pg'  0 "wardyn-test-pg"
 run_failed "an-image-left-behind-is-reported"    '^rmi '         0 "wardyn/wardynd:local"
 
 echo "PASS scripts/test-reset-host-gate.sh"

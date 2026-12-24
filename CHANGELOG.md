@@ -183,8 +183,8 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 
 **Runners and local VMs**
 
-- Stopping a run that its runner already ended while it was offline succeeds. Before, the runner answered each repeated stop with an error, so the run kept its sandbox entry, the audit log gained a failed `sandbox.orphan.sweep` row every minute, and a kept run could be refused a new proxy. This needs the runner updated.
-- A Docker runner that restarts reconnects the runs already going on it. Before, each of them could no longer renew its access to the organisation and lost its network about an hour after the restart, unless another run started on that computer first. Every runner upgrade is such a restart. The fault dates from 0.10.0.
+- Repeating a stop that was queued while the runner was offline, and applied when it came back, succeeds. Before, the runner answered each repeat with an error, so the run kept its sandbox entry, the audit log gained a failed `sandbox.orphan.sweep` row as often as once a minute, and a kept run could be refused a new proxy. This needs the runner updated; a kept run already refused one stays refused.
+- A Docker runner that restarts reconnects the runs already going on it. Before, each of them could no longer renew its access to the organisation and lost its network about an hour after the restart, unless another run started on that computer first. Every runner upgrade is such a restart. A run whose proxy was started with another relay address than the runner now uses is not reconnected. The fault dates from 0.10.0.
 - Kubernetes: a terminal opened after the agent's container has ended is refused with a clear message (#4256).
 - Kubernetes: a recorded run's output reads as complete only when the recorder finished its copy, under `kernel.enforce` too. It needs an updated agent image (#4524).
 - Kubernetes: a folder is brought back after the agent exits only when both containers have the same volumes mounted there.
@@ -229,7 +229,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 **Recordings**
 
 - A recording download, a support bundle and an audit export no longer fail under a umask that removes the owner's write permission (#4815).
-- A plain log whose first line is ordinary JSON of up to 4 KiB is served as text, not as a terminal recording. A first line of `{"version":2}` still reads as a recording.
+- A plain log whose first line is ordinary JSON and ends within the first 4 KiB is served as text, not as a terminal recording. A first line of `{"version":2}` still reads as a recording.
 - The run page looks for the run's own recording again for two minutes after the run ends, so a late upload appears without a reload, within the preview's size limit. A failed read is never shown as "no recording".
 
 **Console**
@@ -266,7 +266,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 - A sign-in renewal that the CLI has sent is finished even when the command that started it ends first.
 - YAML files keep a date as written.
 - An input upload has ten minutes, so the largest input works on a slow line.
-- `wardyn audit` and `wardyn run logs --follow=false` show the events of a deleted run that the server still has.
+- `wardyn audit` and `wardyn run logs --follow=false` can show the events of a deleted run that the server still has, when the page asked for has any.
 - `wardyn ssh-key ensure --path` says which commands do not read that key (#4804).
 - Commands that replace a settings or state file write it to disk before the old one goes, so a power loss cannot leave a cut-off file (#4815).
 

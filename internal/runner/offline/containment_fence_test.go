@@ -226,7 +226,10 @@ func TestARepeatedStopOfAContainedRunSucceeds(t *testing.T) {
 		if err := m.BeforeRefCall(t.Context(), method, ref, uuid.Nil); err != nil {
 			t.Fatalf("%s: BeforeRefCall = %v", method, err)
 		}
-		return m.MutationFinished(t.Context(), method, ref, uuid.Nil, uuid.Nil, errors.Join(cause, m.AfterRefCall(t.Context(), method, ref, "", uuid.Nil)))
+		if cause == nil { // as dispatch does, only after a call that worked
+			cause = m.AfterRefCall(t.Context(), method, ref, "", uuid.Nil)
+		}
+		return m.MutationFinished(t.Context(), method, ref, uuid.Nil, uuid.Nil, cause)
 	}
 	contained := func(t *testing.T, kind types.RunnerActionKind) (*Manager, uuid.UUID, time.Time) {
 		m, _, _, org := managerFixture(t)
