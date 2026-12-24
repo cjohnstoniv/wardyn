@@ -65,6 +65,8 @@ type Manager struct {
 	overtaken map[mutationKey]bool
 	// beforeStart holds the run each in-flight start replaced the execution of (takeBackStart); guarded by mu.
 	beforeStart map[mutationKey]localRun
+	// stopping counts, by run, the proxy stops CheckLapses has under way with mu released (proxyStopped); guarded by mu.
+	stopping map[uuid.UUID]int
 	// selfLapse is Options.ProxySelfLapses (k8s runner): each proxy closes itself at its own
 	// deadline, so a restart keeps a running proxy on a provisional cleanup deadline instead of
 	// containing it, and the 30 s pod list records exits.
@@ -475,6 +477,17 @@ func (m *Manager) past(d deadline) bool {
 	return elapsed < 0 || elapsed >= d.tokenLeft || (!d.endsAt.IsZero() && elapsed >= d.endsLeft)
 }
 
+// stopDue reports whether CheckLapses stops the run's proxy at its next look. Callers hold m.mu.
+func (m *Manager) stopDue(id uuid.UUID, r localRun) bool {
+	return m.state.Revoked || r.FailedCreation || (r.Containment != nil && !r.Containment.Contained) || (r.Quarantine != nil && r.ProxyStoppedAt == nil) || (r.MutationFailure != nil && !r.MutationFailure.Contained) || (r.ProxyExited != nil && r.ProxyStoppedAt == nil) || r.LocalContain != nil || m.lapsed(id)
+}
+
+// proxyStopped reports whether the runner has stopped the run's proxy, is stopping it now or is about to, so that no
+// refused replace may be answered as leaving the run its proxy. Callers hold m.mu.
+func (m *Manager) proxyStopped(id uuid.UUID, r localRun) bool {
+	return r.ProxyStoppedAt != nil || m.stopping[id] > 0 || m.stopDue(id, r)
+}
+
 // CheckLapses stops only proxies, never the agent or its files. It is also a
 // deterministic fake-clock test seam; failed containment is retried on every tick.
 func (m *Manager) CheckLapses(ctx context.Context) error {
@@ -485,16 +498,27 @@ func (m *Manager) CheckLapses(ctx context.Context) error {
 	for _, id := range ids {
 		m.mu.Lock()
 		r := m.state.Runs[id]
-		expired := m.state.Revoked || r.FailedCreation || (r.Containment != nil && !r.Containment.Contained) || (r.Quarantine != nil && r.ProxyStoppedAt == nil) || (r.MutationFailure != nil && !r.MutationFailure.Contained) || (r.ProxyExited != nil && r.ProxyStoppedAt == nil) || r.LocalContain != nil || m.lapsed(id)
+		expired := m.stopDue(id, r)
 		selectedBy := ""
 		if expired {
 			selectedBy = m.selectedBy(id, r)
 		}
-		m.mu.Unlock()
 		if r.Retired || r.Ref == "" || !expired {
+			m.mu.Unlock()
 			continue
 		}
-		if err := m.stopper.StopProxy(ctx, r.Ref); err != nil {
+		if m.stopping == nil {
+			m.stopping = map[uuid.UUID]int{}
+		}
+		m.stopping[id]++
+		m.mu.Unlock()
+		err := m.stopper.StopProxy(ctx, r.Ref)
+		m.mu.Lock()
+		if m.stopping[id]--; m.stopping[id] == 0 {
+			delete(m.stopping, id)
+		}
+		if err != nil {
+			m.mu.Unlock()
 			var pending *runner.ContainmentPendingError
 			if errors.As(err, &pending) {
 				// Held as containment pending: contained for READY only. No ProxyStoppedAt, no
@@ -510,7 +534,6 @@ func (m *Manager) CheckLapses(ctx context.Context) error {
 			errs = append(errs, errContain{run: id, err: err})
 			continue
 		}
-		m.mu.Lock()
 		current := m.state.Runs[id]
 		if !sameContainmentTarget(r, current) {
 			m.mu.Unlock()

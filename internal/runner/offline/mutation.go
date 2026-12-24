@@ -49,7 +49,9 @@ func (m *Manager) MutationFinished(ctx context.Context, method, ref string, runI
 	}
 	// A refusal for a newer policy generation touched nothing, and the proxy it left is that generation's:
 	// it is no failed mutation, whose containment would stop that newer proxy. Nor is any other replace refused before
-	// the old proxy was touched: the run keeps it, as the organisation is told.
+	// the old proxy was touched: the run keeps it, as the organisation is told, unless the runner stopped it meanwhile.
+	// ErrReviveUnsupported keeps its own answer, on which the organisation replaces the proxy another way.
+	refused := method == runnerwire.MethodReplaceProxy && runner.ProxyUntouched(cause) && !errors.Is(cause, runner.ErrReviveUnsupported)
 	if runner.RefusedForNewerGeneration(cause) || (method == runnerwire.MethodReplaceProxy && runner.ProxyUntouched(cause)) {
 		cause = nil
 	}
@@ -70,6 +72,10 @@ func (m *Manager) MutationFinished(ctx context.Context, method, ref string, runI
 	if known && (r.Quarantine != nil || r.Containment != nil) {
 		late = errors.New("mutation completed after run containment disposition")
 		cause = errors.Join(cause, late)
+	}
+	if late == nil && refused && known && m.proxyStopped(id, r) {
+		m.mu.Unlock()
+		return errors.New("the runner has stopped the run's proxy, or is stopping it")
 	}
 	if late == nil && known && errors.Is(cause, runner.ErrAgentNotStarted) {
 		if m.takeBackStart(key, id, r) {

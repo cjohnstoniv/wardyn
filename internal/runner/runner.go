@@ -678,7 +678,7 @@ type SandboxStarter interface {
 }
 
 // ErrAgentNotStarted marks a start refused before the engine was asked for it, so the agent did not run and a later
-// start is its first. Only a substrate that knows it says so; an unclear start never carries it.
+// start is its first. Only a substrate or runner that knows it says so; an unclear start never carries it.
 var ErrAgentNotStarted = errors.New("runner: the agent was not started")
 
 // GateRelease names one held agent pod and the start whose enforced policy readback releases it.
