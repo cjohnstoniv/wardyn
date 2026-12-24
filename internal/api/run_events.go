@@ -247,9 +247,10 @@ func (h *runEventHub) onWaiting(runID uuid.UUID, next func(string)) func(string)
 // ring's last event implies. An empty ring (a previous daemon's run) has no
 // phase to infer, and gets ended alone. With a live bus, another replica may
 // have moved the run and its events may still be on their way: a ring that has
-// begun waits half a beat for them. If they do not come, only a last event of
+// begun, or that a reader followed while the run was going (followed), waits
+// half a beat for them. If they do not come, only a last event of
 // ready tells the phase; any other leaves the reason out.
-func (h *runEventHub) settle(runID uuid.UUID, state types.RunState) {
+func (h *runEventHub) settle(runID uuid.UUID, state types.RunState, followed bool) {
 	if !state.IsTerminal() {
 		return
 	}
@@ -257,7 +258,7 @@ func (h *runEventHub) settle(runID uuid.UUID, state types.RunState) {
 	defer h.mu.Unlock()
 	r := h.ringLocked(runID)
 	shared := h.publish != nil
-	if shared && len(r.events) > 0 && !r.ended() {
+	if shared && (followed || len(r.events) > 0) && !r.ended() {
 		if r.overAt.IsZero() {
 			r.overAt = time.Now()
 		}
@@ -362,7 +363,7 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 	beat := time.NewTicker(cmp.Or(s.runEvents.beat, runEventsBeat))
 	defer beat.Stop()
 
-	s.runEvents.settle(id, run.State)
+	s.runEvents.settle(id, run.State, false)
 	for {
 		evs, next, wake, ended := s.runEvents.since(id, after)
 		after = next
@@ -398,7 +399,7 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if cur, err := s.cfg.Store.GetRun(ctx, id); err == nil {
-				s.runEvents.settle(id, cur.State)
+				s.runEvents.settle(id, cur.State, true)
 			}
 		case <-hold.C:
 			return
