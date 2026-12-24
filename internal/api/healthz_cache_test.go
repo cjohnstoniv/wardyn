@@ -111,6 +111,26 @@ func TestHealthz_ProbeIsReadOncePerTTL(t *testing.T) {
 	}
 }
 
+// A runner that never answers does not hold the probe: its read ends at its own bound, inside the liveness
+// probe's 3s, and /healthz answers without the classes.
+func TestHealthz_ARunnerThatNeverAnswersIsCutOff(t *testing.T) {
+	if healthzRunnerReadTimeout+healthzReadBudget >= 3*time.Second {
+		t.Fatalf("healthzRunnerReadTimeout = %v, want room inside the liveness probe's 3s", healthzRunnerReadTimeout)
+	}
+	prev := healthzRunnerReadTimeout
+	healthzRunnerReadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { healthzRunnerReadTimeout = prev })
+	srv, rn, _ := healthzCacheServer(t, 2*time.Second)
+	block := make(chan struct{})
+	defer close(block)
+	rn.setBlock(block)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if w := getHealthz(t, ctx, srv); w.Code != http.StatusOK || ctx.Err() != nil {
+		t.Fatalf("GET /healthz = %d (request ended: %v), want 200 at the read's bound", w.Code, ctx.Err())
+	}
+}
+
 // Eight requests that arrive while the probe is being read share that one read.
 func TestHealthz_ProbeReadIsSingleFlight(t *testing.T) {
 	srv, rn, _ := healthzCacheServer(t, 2*time.Second)

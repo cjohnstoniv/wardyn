@@ -81,7 +81,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Identity != nil {
 		idp = s.cfg.Identity.Name()
 	}
-	// The store reads end at the budget's deadline; the runner reads stay on the request, and the time they and
+	// The store reads end at the budget's deadline; the runner read has its own bound, and the time it and
 	// the wait for the probe cache take comes off the budget.
 	deadline := time.Now().Add(healthzReadBudget)
 	probe := s.healthzProbeFor(r.Context(), deadline)
@@ -352,6 +352,10 @@ var healthzReadBudget = 700 * time.Millisecond
 // reads as a failed one: the help is left out, and the sensor's verdict says it could not be read. A var so the
 // stalled-store test need not wait it out; TestHealthzStoreReadTimeoutStaysInsideTheProbes pins the production value.
 var healthzStoreReadTimeout = 500 * time.Millisecond
+
+// healthzRunnerReadTimeout bounds /healthz's read of the runner's capabilities, which can be a live Kubernetes API
+// read: an API server that stops answering must not hold the liveness probe past its 3s. A var so a test can shorten it.
+var healthzRunnerReadTimeout = 2 * time.Second
 
 // groundtruthBeatReadFailed is the reason /healthz gives when that read fails
 // or runs out of time (it is made only when no node row holds the sensor's
