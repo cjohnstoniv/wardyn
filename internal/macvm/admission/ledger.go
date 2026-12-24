@@ -626,7 +626,7 @@ func (l *Ledger) Admit(req Request) (Entry, error) {
 			return err
 		}
 		if free-u.disk < req.DiskReserve+DiskFloorBytes {
-			return &Refusal{Reason: fmt.Sprintf("this Mac needs %d GiB free for another macOS VM", addDisk(req.DiskReserve+DiskFloorBytes, u.disk)>>30),
+			return &Refusal{Reason: fmt.Sprintf("this Mac needs %d GiB free for another macOS VM", addDisk(addDisk(req.DiskReserve+DiskFloorBytes, u.disk), 1<<30-1)>>30),
 				DiskNeeded: req.DiskReserve + DiskFloorBytes, DiskFreeLeft: free - u.disk}
 		}
 		slot := 0
