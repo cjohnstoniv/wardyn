@@ -29,6 +29,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import {
   currentView,
   isSwitching,
+  loadPage,
   switchView,
   viewAccess,
   viewChannel,
@@ -208,16 +209,19 @@ export function UserViewEyebrow({
   currentUserType?: { id: string; name: string } | null;
   userTypes?: ViewUserType[];
 }) {
+  const requestLeave = useRequestLeave();
   const [busy, setBusy] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   if (userTypes.length <= 1 || !currentUserType) return null;
   const choose = (id: string) => {
     if (id === currentUserType.id || busy) return;
-    setBusy(true);
-    setFailed(false);
-    switchView("user", viewHome("user"), false, id).catch(() => {
-      setBusy(false);
-      setFailed(true);
+    requestLeave(() => {
+      setBusy(true);
+      setFailed(false);
+      switchView("user", viewHome("user"), false, id).catch(() => {
+        setBusy(false);
+        setFailed(true);
+      });
     });
   };
   return (
@@ -267,17 +271,20 @@ export function UserViewDroppedNotice({
   dropped: { user_type: string; user_type_name?: string } | null;
   userTypes?: ViewUserType[];
 }) {
+  const requestLeave = useRequestLeave();
   const [busy, setBusy] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const [dismissed, setDismissed] = React.useState(false);
   if (!dropped || access !== "session-admin" || dismissed) return null;
   const label = dropped.user_type_name || dropped.user_type;
   const choose = (id: string) => {
-    setBusy(true);
-    setFailed(false);
-    switchView("user", viewHome("user"), false, id).catch(() => {
-      setBusy(false);
-      setFailed(true);
+    requestLeave(() => {
+      setBusy(true);
+      setFailed(false);
+      switchView("user", viewHome("user"), false, id).catch(() => {
+        setBusy(false);
+        setFailed(true);
+      });
     });
   };
   return (
@@ -362,7 +369,7 @@ export function useViewResync(access: ViewAccess, loadedMemberMode: boolean, pos
         ((me.user_type?.id ?? "") === was.userTypeId && (me.user_view_no_credential ?? false) === was.noCredential);
       if (sameView && samePosture) return;
       const { search, hash } = window.location;
-      window.location.assign(appURL(viewTarget(me.user_view ? "user" : "admin", routerPath(), `${search}${hash}`)));
+      loadPage(viewTarget(me.user_view ? "user" : "admin", routerPath(), `${search}${hash}`));
     } finally {
       inFlight.current = false;
     }

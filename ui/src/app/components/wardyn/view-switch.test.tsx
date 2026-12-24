@@ -11,8 +11,9 @@ import { health } from "../../lib/api/health";
 import { UnsavedGuardProvider, useUnsavedGuard } from "../../lib/use-unsaved-guard";
 import { UNSAVED_GUARD } from "./copy";
 import { ViewSwitch, UserViewDroppedNotice, UserViewEyebrow, type ViewUserType } from "./view-switch";
-import { currentView, viewTarget, type ConsoleView, type ViewAccess } from "./console-view";
-import { CONSOLE_VIEW, VIEW_DROPPED } from "./copy/console-view";
+import { PreviewAsNewUser, PreviewAvailableProvider, UserPreviewBanner } from "./user-preview";
+import { currentView, OpenInUserView, ViewAccessProvider, viewTarget, type ConsoleView, type ViewAccess } from "./console-view";
+import { CONSOLE_VIEW, OPEN_IN_USER_VIEW, USER_PREVIEW, VIEW_DROPPED } from "./copy/console-view";
 
 const STANDARD: ViewUserType = { id: "standard", name: "Standard user" };
 const PM: ViewUserType = { id: "pm", name: "Portfolio manager" };
@@ -123,6 +124,35 @@ describe("ViewSwitch", () => {
     expect(setMode).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: UNSAVED_GUARD.STAY }));
     expect(setMode).not.toHaveBeenCalled();
+  });
+});
+
+describe("every other control that changes the view", () => {
+  const types = { userTypes: [STANDARD, PM, DEV] };
+  it.each([
+    ["the eyebrow's type picker", <UserViewEyebrow key="c" currentUserType={{ id: "pm", name: PM.name }} {...types} />, /./, DEV.name],
+    ["the deleted-type notice", <UserViewDroppedNotice key="c" access="session-admin" dropped={{ user_type: "contractor" }} {...types} />, VIEW_DROPPED.CHOOSE_ANOTHER, DEV.name],
+    ["Preview as a new user", <PreviewAvailableProvider key="c" value><PreviewAsNewUser /></PreviewAvailableProvider>, USER_PREVIEW.MENU_NEW, null],
+    ["Exit preview", <UserPreviewBanner key="c" active />, USER_PREVIEW.EXIT, null],
+    ["Open in the User view", <ViewAccessProvider key="c" value="session-admin"><OpenInUserView runId="run-1" /></ViewAccessProvider>, OPEN_IN_USER_VIEW, null],
+  ] as [string, React.ReactElement, string | RegExp, string | null][])("%s asks before it leaves an unsaved draft", async (_name, control, button, item) => {
+    const setMode = vi.spyOn(health, "setMemberMode").mockResolvedValue(undefined);
+    const assign = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign });
+    render(
+      <MemoryRouter>
+        <UnsavedGuardProvider>
+          <Dirty />
+          {control}
+        </UnsavedGuardProvider>
+      </MemoryRouter>,
+    );
+    await userEvent.click(screen.getAllByRole("button", { name: button })[0]);
+    if (item) await userEvent.click(await screen.findByRole("menuitem", { name: item }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(UNSAVED_GUARD.TITLE);
+    expect(setMode).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: UNSAVED_GUARD.LEAVE }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
   });
 });
 
