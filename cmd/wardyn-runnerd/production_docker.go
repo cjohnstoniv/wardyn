@@ -314,11 +314,8 @@ func relayReprobe(relay *localRelay, relayed func(context.Context) ([]*url.URL, 
 		if _, err := admittedEngine(ctx, cli, "docker engine not reachable", relay.inUse()); err != nil {
 			return err
 		}
-		urls, err := relayed(ctx)
-		if err != nil {
-			return err
-		}
-		if err := relay.reopen(urls); err != nil {
+		urls, err := relayed(ctx) // the proxies it could read are taken back even when it could not read them all
+		if err := errors.Join(err, relay.reopen(urls)); err != nil {
 			return err
 		}
 		return relay.answers(ctx)

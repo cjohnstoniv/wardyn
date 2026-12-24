@@ -180,7 +180,7 @@ func TestRelayedURLsReadsTheRunningProxies(t *testing.T) {
 		t.Fatal(err)
 	}
 	proxy, agent := proxyContainerName(spec.RunID), agentContainerName(spec.RunID)
-	mine := d.labels(spec.RunID, componentProxy, nil)
+	mine := d.labels(spec.RunID, componentProxy, map[string]string{runner.LabelRunnerID: "r-1"})
 	other := maps.Clone(mine)
 	other[runner.LabelRunnerID] = "r-2"
 	for _, tc := range []struct {
@@ -197,6 +197,12 @@ func TestRelayedURLsReadsTheRunningProxies(t *testing.T) {
 		if err != nil || len(urls) != tc.want || (tc.want == 1 && urls[0].Host != "wardynd.internal:8443") {
 			t.Errorf("%s: RelayedURLs = %v, %v; want %d", tc.name, urls, err, tc.want)
 		}
+	}
+	// Docker fails to answer for the first of two: the other one still comes back, beside the error.
+	f.listItems = []container.Summary{{ID: "busy", Labels: mine}, {ID: proxy, Labels: mine}}
+	f.inspectFailures = 1
+	if urls, err := d.RelayedURLs(context.Background()); err == nil || len(urls) != 1 {
+		t.Errorf("one unanswered inspect: RelayedURLs = %v, %v; want the other proxy's URL and an error", urls, err)
 	}
 	if f.lastListAll {
 		t.Error("the list asked for stopped proxies too")
