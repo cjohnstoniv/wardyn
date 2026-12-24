@@ -147,6 +147,27 @@ func sameRaw(a, b json.RawMessage) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
+// lockedValue is what a lock on k fixes in eff, a locking unit's resolvedKnobs. A knob eff leaves out is at its
+// zero (false, 0 or empty), read here as JSON null; nil when eff is unknown.
+func lockedValue(eff map[string]json.RawMessage, k string) json.RawMessage {
+	if v, ok := eff[k]; ok || eff == nil {
+		return v
+	}
+	return json.RawMessage("null")
+}
+
+// sameKnob reports whether v, a value a unit states, is the locked one: equal, or both a knob's zero.
+func sameKnob(v, locked json.RawMessage) bool {
+	if sameRaw(v, locked) {
+		return true
+	}
+	switch string(v) {
+	case "false", "0", `""`, "[]":
+		return string(locked) == "null"
+	}
+	return false
+}
+
 // knobLock is the nearest lock on one knob: who holds it, who to ask, and the value it fixes (the
 // locking unit's effective value, or the boundary's own; nil when it names none).
 type knobLock struct {
@@ -171,7 +192,7 @@ func (s *Server) locksOver(all []types.GovernanceUnit, parent *uuid.UUID, b type
 			eff := resolvedKnobs(s.resolveForDiff(all, row.ID))
 			for _, k := range row.LockedKnobs {
 				if _, held := out[k]; !held {
-					out[k] = knobLock{locker: row.Name, contact: nonZeroContact(row.Contact), value: eff[k]}
+					out[k] = knobLock{locker: row.Name, contact: nonZeroContact(row.Contact), value: lockedValue(eff, k)}
 				}
 			}
 		}
@@ -236,7 +257,7 @@ func (s *Server) checkUnitLocks(p types.GovernanceUnit, res *ResolvedUnit, all [
 		}
 		for _, k := range slices.Sorted(maps.Keys(locks)) {
 			v, states := statedKnobs(p)[k]
-			if !states || sameRaw(v, locks[k].value) {
+			if !states || sameKnob(v, locks[k].value) {
 				continue
 			}
 			if was, had := old[k]; !had || !sameRaw(v, was) {
@@ -247,7 +268,7 @@ func (s *Server) checkUnitLocks(p types.GovernanceUnit, res *ResolvedUnit, all [
 			for _, d := range descendantsOf(proposed, p.ID) {
 				dlocks := s.locksOver(proposed, d.ParentID, b, limit)
 				for _, k := range slices.Sorted(maps.Keys(dlocks)) {
-					if v, states := statedKnobs(d)[k]; states && !sameRaw(v, dlocks[k].value) {
+					if v, states := statedKnobs(d)[k]; states && !sameKnob(v, dlocks[k].value) {
 						return lockedRefusal(k, dlocks[k])
 					}
 				}
@@ -265,7 +286,7 @@ func (s *Server) checkUnitLocks(p types.GovernanceUnit, res *ResolvedUnit, all [
 		}
 		var differ []string
 		for _, d := range descendantsOf(proposed, p.ID) {
-			if v, states := statedKnobs(d)[k]; states && !sameRaw(v, eff[k]) {
+			if v, states := statedKnobs(d)[k]; states && !sameKnob(v, lockedValue(eff, k)) {
 				differ = append(differ, d.Name)
 			}
 		}
