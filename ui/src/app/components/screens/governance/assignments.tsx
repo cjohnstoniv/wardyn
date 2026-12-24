@@ -401,8 +401,7 @@ function ResolvedPreview({ snapshot }: { snapshot: GovernanceSnapshot }) {
     const asked = inputGen.current;
     setBusy(true);
     try {
-      // The kind-less textarea onto the two wire lists — one implementation,
-      // shared with the drives preview (lib/api/governance.ts's previewClaims).
+      // The kind-less textarea onto the two wire lists.
       const answer = await api.previewGovernance(previewClaims(claims, userType));
       if (asked === inputGen.current) setResult({ answer });
     } catch {

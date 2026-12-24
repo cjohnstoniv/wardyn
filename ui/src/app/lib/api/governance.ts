@@ -56,7 +56,7 @@ import type {
 
 export { AUTONOMY_RUBRIC_ROW_KEYS, AUTONOMY_LEVEL_ORDER } from "./governance-autonomy";
 export type { AutonomyRubricRowKey, AutonomyEgressPosture, AutonomySecretsPosture } from "./governance-autonomy";
-export { previewClaims } from "./governance-preview";
+export { drivePreviewClaims, previewClaims } from "./governance-preview";
 export type { GovernanceUnitWrite, GovernanceMembershipInput, GovernancePreviewInput, GovernancePreview } from "./governance-preview";
 
 // The pending changes as listChanges returns them: the rows, marked truncated when the server cut the list. A

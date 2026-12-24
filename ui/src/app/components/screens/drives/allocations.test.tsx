@@ -748,17 +748,16 @@ describe("DrivesScreen — the preview's three answers and its refusals", () => 
     expect(screen.queryByText(GOV.PREVIEW_RESULT_UNKNOWN)).not.toBeInTheDocument();
   });
 
-  // The drive resolver reads user_subjects POSITIONALLY to pick which claim an
-  // `email_local` home is named from, so the order is load-bearing here in a way
-  // it is not for a governance ceiling: an "@" line must arrive last.
-  it("offers every claim to both tiers, sign-in subject before email, with the standard user type", async () => {
+  // A launch hands the resolver at most two claims, the sign-in subject and then the email, and the storage object is
+  // named from one of them by position: a group is never sent as the person, whatever the subject looks like.
+  it.each([
+    ["a subject, an email and a group", ["8f2c-sub-id", "eng", "alice@corp.example"], ["8f2c-sub-id", "alice@corp.example"]],
+    ["an address-shaped subject and a plain group", ["alice@corp.example", "eng"], ["alice@corp.example"]],
+    ["an address-shaped subject and another email", ["alice@corp.example", "a.smith@corp.example", "eng"], ["alice@corp.example", "a.smith@corp.example"]],
+  ])("sends the first line as the sign-in subject: %s", async (_, lines, userSubjects) => {
     renderScreen();
-    await ask("alice@corp.example{enter}8f2c-sub-id{enter}eng");
-    expect(previewDriveMock).toHaveBeenCalledWith({
-      user_subjects: ["8f2c-sub-id", "eng", "alice@corp.example"],
-      groups: ["alice@corp.example", "8f2c-sub-id", "eng"],
-      user_type: "standard",
-    });
+    await ask(lines.join("{enter}"));
+    expect(previewDriveMock).toHaveBeenCalledWith({ user_subjects: userSubjects, groups: lines, user_type: "standard" });
   });
   // R1-0097: the same picker as Governance's preview.
   it("sends the picked user type, and clears the last answer when it changes", async () => {

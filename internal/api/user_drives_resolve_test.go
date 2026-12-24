@@ -1386,7 +1386,7 @@ func TestPreviewUserDriveAnswersTheSameRefusalAsLaunch(t *testing.T) {
 	// evaluated the group tier, which is the condition a nil snapshot creates at
 	// launch — and answering it from the `all` row is how an admin gets a
 	// confident preview of a drive no run will mount. The console always sends
-	// both lists (previewClaims splits one box into both), so this arm answers
+	// both lists (drivePreviewClaims puts every line in groups), so this arm answers
 	// the hand-made request.
 	t.Run("a claim set with no groups takes the unusable-groups arm", func(t *testing.T) {
 		st := &driveStore{

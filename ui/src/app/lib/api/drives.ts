@@ -15,7 +15,7 @@
 // compile error here.
 import type { CapabilitySubjectType } from "../types";
 // The POST /drives/preview body is the governance preview's, not a second
-// spelling of it: the same two claim lists, filled by the same previewClaims(),
+// spelling of it: the same two claim lists, filled by drivePreviewClaims(),
 // folded by the same server-side normalizer. Type-only, so it is erased at
 // build and adds no import edge.
 import type { GovernancePreviewInput } from "./governance";

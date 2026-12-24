@@ -46,18 +46,16 @@ export interface GovernancePreviewInput {
   run_in?: string;
 }
 
-// One kind-LESS claims textarea onto the two typed wire lists both previews
-// take — the governance one and the user-drive one, which post the identical
-// body and are folded by the identical server-side normalizer.
+// One kind-LESS claims textarea onto the two typed wire lists the governance
+// preview takes. The user-drive preview posts the same body, filled by
+// drivePreviewClaims below.
 //
 // The ONE thing decided here is ORDER, never precedence. The user tier's
 // tie-break is POSITION in user_subjects (the resolver's array_position) and
 // the enforcement path builds it sign-in-subject first, email second
 // (capabilitySubjects) — so an "@" line sorts last and a preview agrees with
-// what actually binds the member. The drive resolver reads the same order
-// positionally to pick which claim an `email_local` home is named from. Array
-// .prototype.sort is stable, so every other line keeps the order it was typed
-// in. The ranking itself stays in SQL.
+// what actually binds the member. Array.prototype.sort is stable, so every
+// other line keeps the order it was typed in. The ranking itself stays in SQL.
 export function previewClaims(claims: string, userType: string = USER_TYPE_STANDARD): GovernancePreviewInput {
   const lines = claims
     .split("\n")
@@ -68,6 +66,16 @@ export function previewClaims(claims: string, userType: string = USER_TYPE_STAND
     groups: lines,
     user_type: userType || USER_TYPE_STANDARD,
   };
+}
+
+/** The drive preview's body. A launch names the storage object from at most two claims, the sign-in subject and then
+ *  the email, by position. The field asks for the subject on the first line, so that line stays first whatever it looks
+ *  like, and the first address after it is the email. Any other line is a group or a role, never the person. */
+export function drivePreviewClaims(claims: string, userType?: string): GovernancePreviewInput {
+  const input = previewClaims(claims, userType);
+  const [subject, ...rest] = input.groups;
+  const email = rest.find((c) => c.includes("@"));
+  return { ...input, user_subjects: [subject, email].filter((c) => c !== undefined) };
 }
 
 // governancePreviewResponse: which profile would bind a principal carrying
