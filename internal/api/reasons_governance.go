@@ -126,3 +126,6 @@ const (
 
 // delegatePersonUnknownPortalMsg is the sentence of reasonDelegatePersonUnknownPortal.
 const delegatePersonUnknownPortalMsg = "A portal person is named whose issuer no portal is registered for."
+
+// reasonApprovalRuleTimedOut is the approval.policy.skip reason of a rule approvalRulesBound cut off.
+const reasonApprovalRuleTimedOut = "approval_rule_timed_out"

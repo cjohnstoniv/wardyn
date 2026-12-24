@@ -87,7 +87,7 @@ func TestApprovalDecide_TheCapIsTheDatabasesClock(t *testing.T) {
 	}{{"server 2 min ahead", 2 * time.Minute, nil, ""}, {"clock read fails", 0, errClockRead, "clock_unreadable"}} {
 		t.Run(c.name, func(t *testing.T) {
 			s := reviveClockServer(d, c.skew, run, c.clockErr)
-			if got := s.refuseIfRunEnded(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), ap, run, true); got != c.want {
+			if got := s.refuseIfRunEnded(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), ap, run, true, true); got != c.want {
 				t.Fatalf("refusal = %q, want %q", got, c.want)
 			}
 		})

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -184,6 +185,9 @@ const approvalRunEndedBody = "The run ended before anyone decided this; the appr
 // is about to end it and cancel the row, so nothing is decided in between.
 const approvalRunPastLifetimeBody = "This run has reached its lifetime cap and is being ended; the request can no longer be decided"
 
+// approvalRunStateUnreadableBody is the 503 body of an approve whose run could not be read.
+const approvalRunStateUnreadableBody = "This approval's run could not be read to check that it is still going, so nothing was decided. Try again."
+
 // refuseIfRunEnded is decide()'s last pre-Decide() rule. The terminal cascade
 // (cancelRunApprovals) is supposed to have moved a dead run's rows to
 // CANCELLED already, but that cascade is best-effort — a failed CancelForRun
@@ -194,14 +198,22 @@ const approvalRunPastLifetimeBody = "This run has reached its lifetime cap and i
 // sandbox that is gone, which is exactly the widening CANCELLED exists to
 // stop. So CAS-cancel it here and answer 409, rather than a question whose
 // asker no longer exists. decide has loaded the approval by here; the run is read
-// only when the member gate had not. A non-empty answer is the bypass-failure class: the response is written.
+// only when the member gate had not. An approve whose run cannot be read is refused (503 run_unreadable), since
+// neither rule below can be checked; a deny hands out nothing and goes on, and so does a run the store does not
+// hold. A non-empty answer is the bypass-failure class: the response is written.
 func (s *Server) refuseIfRunEnded(
 	w http.ResponseWriter, r *http.Request,
-	ap types.ApprovalRequest, run types.AgentRun, haveRun bool,
+	ap types.ApprovalRequest, run types.AgentRun, haveRun, approve bool,
 ) string {
 	if !haveRun && ap.RunID != uuid.Nil && s.cfg.Store != nil {
-		if got, gerr := s.cfg.Store.GetRun(r.Context(), ap.RunID); gerr == nil {
+		got, err := s.cfg.Store.GetRun(r.Context(), ap.RunID)
+		switch {
+		case err == nil:
 			run, haveRun = got, true
+		case approve && !errors.Is(err, store.ErrNotFound):
+			slog.ErrorContext(r.Context(), "api: read an approval's run", "approval_id", ap.ID, "err", err)
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonRunUnreadable, approvalRunStateUnreadableBody)
+			return reasonRunUnreadable
 		}
 	}
 	// A row still waiting, or cancelled by the run's own end, answers run_ended. A decided or expired
@@ -476,7 +488,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	// Defence in depth: the run may have ENDED while this approval sat in
 	// the queue (refuseIfRunEnded). Placed with the other pre-Decide() rules, and
 	// for their reason: PENDING -> decided is one-way.
-	if class := s.refuseIfRunEnded(w, r, ap, run, haveRun); class != "" {
+	if class := s.refuseIfRunEnded(w, r, ap, run, haveRun, approve); class != "" {
 		// The admin token got past the four-eyes gate above before this refusal, so the break-glass
 		// leaves its failure row here as it does when Decide fails (docs/ENV.md: every bypass writes one).
 		s.recordBypassFailure(r, id, ap, haveAP, bypassSwitch, class)
@@ -489,12 +501,15 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	decidedByType, decidedBy := actorFromRequest(r)
 
 	if closing { // a close is no decision: it closes or answers here, and none of a decision's steps below runs
-		s.closeStaleDecision(w, r, id, ap, haveAP, bypassSwitch)
+		s.closeStaleDecision(w, r, id, ap, haveAP, body.Reason, bypassSwitch)
 		return
 	}
 	// approve -> State (decisionState) is the translation this line performs because ApprovalDecision.State is the
 	// single source of truth DecideApproval persists (no separate bool to keep in sync).
-	result, err := s.cfg.Approvals.Decide(r.Context(), id, decidedByType, types.ApprovalDecision{
+	dctx, done := decisionContext(r.Context())
+	defer done()
+	r = r.WithContext(dctx) // what follows the write (its audit rows, resuming a paused run) is not cut either
+	result, err := s.cfg.Approvals.Decide(dctx, id, decidedByType, types.ApprovalDecision{
 		State:              decisionState(approve),
 		DecidedBy:          decidedBy,
 		Reason:             body.Reason,

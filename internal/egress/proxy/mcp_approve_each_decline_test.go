@@ -32,7 +32,7 @@ func TestMCPApproveEachRunDeclineBeforeApprovedSpend(t *testing.T) {
 	a, did := uuid.New(), uuid.New()
 	var once sync.Once
 	c.gateEnter(key)
-	c.file(key, a)
+	c.install(key, a)
 	c.update(key, a, apApproved)
 	c.gateLeave(key)
 	c.decideHook = func(id uuid.UUID) {

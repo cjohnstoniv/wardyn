@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/notify"
@@ -529,6 +530,8 @@ func (s *Server) writeHealthGauges(ctx context.Context, w io.Writer) {
 		"# TYPE wardyn_audit_spool_quarantined_total gauge\nwardyn_audit_spool_quarantined_total %d\n", s.cfg.AuditSpool.Quarantined())
 	fmt.Fprintf(w, "# HELP wardyn_audit_outcome_refused_total Audit rows refused before the store because their outcome is not success, failure or denied; each is also an ERROR log naming the action.\n"+
 		"# TYPE wardyn_audit_outcome_refused_total counter\nwardyn_audit_outcome_refused_total %d\n", store.RefusedAuditOutcomes())
+	fmt.Fprintf(w, "# HELP wardyn_approval_expiry_row_failures_total Stale approvals a finished expiry sweep could not expire, counted on every sweep that meets them; each is also an ERROR log. The sweep still counts as a success.\n"+
+		"# TYPE wardyn_approval_expiry_row_failures_total counter\nwardyn_approval_expiry_row_failures_total %d\n", approval.ExpireRowFailures())
 	fmt.Fprintf(w, "# HELP wardyn_lock_holds_over_limit_total Holds of a run's lock that ran past their 10 minute limit; each is also a WARN log naming the lock and the functions that took it. The lock is never freed for it.\n"+
 		"# TYPE wardyn_lock_holds_over_limit_total counter\nwardyn_lock_holds_over_limit_total %d\n", db.LongLockHolds())
 	if s.cfg.OrgFederation != nil {

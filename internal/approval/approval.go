@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -262,11 +263,12 @@ type StaleCloser interface {
 
 // CloseStale is a person's Close on approval id, raised under a policy that is no longer in force: the store
 // closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. The row's
-// actor is the closer (byType and by), written as any person's row is, so a full seal and an erasure cover it; it
+// actor is the closer (byType and by), written as any person's row is, so a full seal and an erasure cover it, and
+// its comment is the reason they typed, absent when they typed none; it
 // stays a cancel with reason policy_changed, not a decision. An approval
 // current again answers types.ErrApprovalPolicyCurrent and stays PENDING; one already decided answers
 // ErrAlreadyDecided. A store without the method answers types.ErrApprovalPolicyCurrent, closing nothing.
-func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
+func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorType, by, comment string) (types.ApprovalRequest, error) {
 	sc, can := st.(StaleCloser)
 	if !can {
 		return types.ApprovalRequest{}, types.ErrApprovalPolicyCurrent
@@ -277,6 +279,12 @@ func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorT
 	}
 	ev := PolicyCancelEvent(closed)
 	ev.ActorType, ev.Actor = byType, by
+	if comment != "" {
+		var data map[string]any
+		_ = json.Unmarshal(ev.Data, &data) // PolicyCancelEvent's own object
+		data["comment"] = comment
+		ev.Data, _ = json.Marshal(data)
+	}
 	if err := st.Record(ctx, ev); err != nil {
 		audit.LogWriteFailure(ctx, ev, err)
 	}
@@ -539,6 +547,9 @@ func ExpireStale(ctx context.Context, st Store, olderThan time.Duration) (int, e
 // Tallied HERE, where the state actually changes, not at a later resolve that
 // happens to meet a terminal row — that would count retries, not outcomes.
 // Kept as a separate function so every existing caller's signature is unchanged.
+//
+// A sweep that read every page and could not expire some of the rows returns *ExpireRowsError; any other
+// error is a sweep that did not finish.
 func ExpireStaleByKind(ctx context.Context, st Store, olderThan time.Duration) (int, map[string]int, error) {
 	now, err := sweepNow(ctx, st)
 	if err != nil {
@@ -565,11 +576,28 @@ func ExpireStaleByKind(ctx context.Context, st Store, olderThan time.Duration) (
 			}
 		}
 		if len(batch) < expireBatch {
-			return expired, byKind, errors.Join(failures...)
+			if len(failures) > 0 {
+				expireRowFailures.Add(uint64(len(failures)))
+				return expired, byKind, &ExpireRowsError{failures}
+			}
+			return expired, byKind, nil
 		}
 		after = batch[len(batch)-1].ID
 	}
 }
+
+// ExpireRowsError is a finished sweep's rows that could not be expired; every other stale row was.
+type ExpireRowsError struct{ failures []error }
+
+func (e *ExpireRowsError) Error() string   { return errors.Join(e.failures...).Error() }
+func (e *ExpireRowsError) Unwrap() []error { return e.failures }
+
+// expireRowFailures counts the rows of every *ExpireRowsError.
+var expireRowFailures atomic.Uint64
+
+// ExpireRowFailures is how many times a finished expiry sweep left a stale approval it could not expire since the
+// process started (the /metrics series wardyn_approval_expiry_row_failures_total).
+func ExpireRowFailures() uint64 { return expireRowFailures.Load() }
 
 // databaseClock is the optional read of the database's clock a store offers (store.PG's DatabaseNow).
 type databaseClock interface {

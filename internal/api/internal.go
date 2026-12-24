@@ -733,7 +733,7 @@ func (s *Server) handleInternalRequestApproval(w http.ResponseWriter, r *http.Re
 		s.auditTakeoverRequest(r.Context(), claims.SPIFFEID, created)
 	}
 	if created.ID == req.ID {
-		s.runApprovalRules(created)
+		s.startApprovalRules(created)
 	}
 	writeJSON(w, http.StatusCreated, created)
 }

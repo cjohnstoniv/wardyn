@@ -58,7 +58,8 @@ func (s *Server) deciderForDecideWithAuthority(w http.ResponseWriter, r *http.Re
 // admitDeciderAuthority caps a unit or group decider's approve of an egress decision by their own egress_host
 // grant on the approval's host, the check the run's owner meets in resolveDecider and a member meets with no
 // rule in authorizeUserDecision. The host is the approval's own RequestedScope, never the body; an absent or
-// malformed one is "", which only a `*` grant covers. A deny narrows and is never capped. With egress_host
+// malformed one is "", which only a `*` grant covers. A deny narrows and never meets this grant; the rule's
+// max_scope still caps its scope (capScopeToRule). With egress_host
 // unenforced and no rows the grant answers true, so a deployment that never wrote one sees no change.
 //
 // ok is false only after it has written the refusal. Under WARDYN_IDENTITY_NARROWING=audit a gap answers

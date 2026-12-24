@@ -442,6 +442,7 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 			defer unlock()
 			ctx = r.Context()
 		}
+		s.sweepBeforeElevation(head.TargetKind, approve)
 		decision := store.GovernanceDecision{To: types.GovernanceChangeApplied, By: principal, ByEmail: email}
 		if !approve {
 			decision.To, decision.Reason = types.GovernanceChangeRejected, reason

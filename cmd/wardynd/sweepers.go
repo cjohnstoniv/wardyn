@@ -40,7 +40,7 @@ type reauthExpiryCounter interface {
 // three lines here, and a metric nobody can test is a metric nobody can trust.
 //
 // ticks records each tick as the approval_expiry sweep (nil records nothing):
-// a tick whose sweep returned an error is an attempt without a success.
+// a tick whose sweep did not finish is an attempt without a success.
 func runApprovalSweeper(ctx context.Context, st approval.Store, interval, after time.Duration, m reauthExpiryCounter, ticks *sweephealth.Tracker) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -70,7 +70,9 @@ func approvalExpirySweepInterval(interval, after time.Duration) time.Duration {
 	return interval
 }
 
-// approvalSweepTick is one approval expiry sweep, returning the sweep's error.
+// approvalSweepTick is one approval expiry sweep, returning the error of a sweep that did not finish. Rows a
+// finished sweep could not expire are logged and counted (approval.ExpireRowFailures) and do not fail the tick: one
+// wedged row must not make the sweep read as stalled while it expires every other.
 func approvalSweepTick(ctx context.Context, st approval.Store, after time.Duration, m reauthExpiryCounter) error {
 	n, byKind, err := approval.ExpireStaleByKind(ctx, st, after)
 	if err != nil {
@@ -96,6 +98,10 @@ func approvalSweepTick(ctx context.Context, st approval.Store, after time.Durati
 		slog.InfoContext(ctx, "wardynd: approval sweep expired stale PENDING approvals",
 			slog.Int("expired", n),
 		)
+	}
+	var rows *approval.ExpireRowsError
+	if errors.As(err, &rows) && ctx.Err() == nil {
+		return nil
 	}
 	return err
 }
