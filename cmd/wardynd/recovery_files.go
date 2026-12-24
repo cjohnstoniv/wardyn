@@ -660,6 +660,16 @@ func macImageStaged(root *os.Root, d recoveryDrive) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
+// warnMacImagesMissing names, as the manifest is taken, each mac_disk home staged without its image, which the
+// rehearsal reports incomplete (drivesCheck).
+func warnMacImagesMissing(w io.Writer, root *os.Root, drives []recoveryDrive) {
+	for _, d := range drives {
+		if d.State == treeStaged && d.Backend == string(types.DriveBackendMacDisk) && !macImageStaged(root, d) {
+			fmt.Fprintf(w, "wardynd: drive %s home %s is staged without its image %s.img; a rehearsal of this set will be incomplete\n", d.DriveID, d.Home, d.Object)
+		}
+	}
+}
+
 // drivesCheck compares each staged drive object's tree with the manifest's, and fails on any drive object
 // in the set that the manifest has no entry for. An object that was not in the set when the manifest was
 // taken, a mac_disk home staged without its image, or a manifest that does not say it lists every home the database names (DriveHomesNamed), makes the

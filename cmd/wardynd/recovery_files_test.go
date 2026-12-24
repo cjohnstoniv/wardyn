@@ -405,6 +405,11 @@ func TestDrivesCheck_AMacDiskWithoutItsImageIsIncomplete(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var warned strings.Builder
+			warnMacImagesMissing(&warned, root, got)
+			if strings.Contains(warned.String(), object+".img") != (tc.result == resultIncomplete) {
+				t.Errorf("warned %q while taking the manifest, want the image named only when missing", warned.String())
+			}
 			c := drivesCheck(rehearseSet{Drives: got, DriveHomesNamed: true}, root)
 			if c.Result != tc.result || len(c.Failing) != 0 || strings.Contains(c.Detail, object+".img") != (tc.result == resultIncomplete) {
 				t.Errorf("check = %+v, want %s", c, tc.result)

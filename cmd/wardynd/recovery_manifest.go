@@ -205,21 +205,22 @@ func createRecoveryManifest(ctx context.Context, in manifestSources) error {
 	if err != nil {
 		return refusedTo("write the manifest", "%v", err)
 	}
+	warnMacImagesMissing(os.Stderr, root, drives)
 	vmReady := readyVMSnapshots(ctx, s.pool)
 	m := recoveryManifest{
 		Manifest: recoveryManifestVersion, SetID: uuid.NewString(), CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		WardyndVersion: version.Version, Source: src, Snapshot: snap, Keys: keys, AuditSpool: spool, Recordings: recordings, Drives: drives,
 		DriveHomesNamed: unread == "", DriveHomesUnread: unread, VMSnapshotsReady: vmReady,
 	}
-	body, err := json.MarshalIndent(m, "", "  ")
+	body, err := encodeRecoveryManifest(m)
 	if err != nil {
-		return fmt.Errorf("encode manifest: %w", err)
+		return err
 	}
 	f, err := root.OpenFile(recoveryManifestFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", recoveryManifestFile, err)
 	}
-	if _, err := f.Write(append(body, '\n')); err != nil {
+	if _, err := f.Write(body); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("write %s: %w", recoveryManifestFile, err)
 	}
@@ -278,9 +279,22 @@ func pairSpool(verb string, want, got recoverySpool) error {
 	return nil
 }
 
-// recoveryManifestMaxBytes bounds how much of the manifest is read: it holds no secret and a few hundred
-// bytes per drive, so a file past this is not one this binary wrote.
-const recoveryManifestMaxBytes = 16 << 20
+// recoveryManifestMaxBytes is the largest manifest written and read: it holds no secret and a few hundred
+// bytes per drive home, so this is room for about a million. A variable so a test can lower it.
+var recoveryManifestMaxBytes = 256 << 20
+
+// encodeRecoveryManifest is m as the file's bytes, refused past recoveryManifestMaxBytes: verify and the
+// rehearsal could not read it.
+func encodeRecoveryManifest(m recoveryManifest) ([]byte, error) {
+	body, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode manifest: %w", err)
+	}
+	if body = append(body, '\n'); len(body) > recoveryManifestMaxBytes {
+		return nil, refusedTo("write the manifest", "it would be %d bytes, past the %d this binary reads", len(body), recoveryManifestMaxBytes)
+	}
+	return body, nil
+}
 
 // readRecoveryManifest reads and checks the manifest of the set at dir, through the set's own root. verb is
 // what the caller was about to do ("verify the set", "rehearse"), so a refusal names the verb that refused.
@@ -300,9 +314,12 @@ func readRecoveryManifest(dir, verb string) (recoveryManifest, error) {
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		return m, refusedTo(verb, "%s is not a regular file", recoveryManifestFile)
 	}
-	body, err := io.ReadAll(io.LimitReader(f, recoveryManifestMaxBytes))
+	body, err := io.ReadAll(io.LimitReader(f, int64(recoveryManifestMaxBytes)+1))
 	if err != nil {
 		return m, fmt.Errorf("read %s: %w", recoveryManifestFile, err)
+	}
+	if len(body) > recoveryManifestMaxBytes {
+		return m, refusedTo(verb, "%s is past %d bytes, the most this binary reads", recoveryManifestFile, recoveryManifestMaxBytes)
 	}
 	if err := json.Unmarshal(body, &m); err != nil {
 		return m, fmt.Errorf("parse %s: %w", recoveryManifestFile, err)

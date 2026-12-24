@@ -76,3 +76,17 @@ func TestRecoveryRehearseMode_RefusesAPortOutOfRange(t *testing.T) {
 		t.Fatalf("err = %v, want a refusal naming port 70000", err)
 	}
 }
+
+// A manifest past the bound is refused as it is written and as it is read, naming the bound.
+func TestRecoveryManifest_OneSizeBoundForWriteAndRead(t *testing.T) {
+	was := recoveryManifestMaxBytes
+	t.Cleanup(func() { recoveryManifestMaxBytes = was })
+	recoveryManifestMaxBytes = 64
+	if _, err := encodeRecoveryManifest(recoveryManifest{}); err == nil || !strings.Contains(err.Error(), "past the 64") {
+		t.Errorf("write: %v, want a refusal naming the bound", err)
+	}
+	dir := writeManifest(t, `{"manifest": 1, "set_id": "`+strings.Repeat("x", 64)+`"}`)
+	if _, err := readRecoveryManifest(dir, "rehearse"); err == nil || !strings.Contains(err.Error(), "past 64 bytes") {
+		t.Errorf("read: %v, want a refusal naming the bound", err)
+	}
+}
