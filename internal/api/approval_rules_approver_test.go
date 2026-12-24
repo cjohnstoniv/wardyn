@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,6 +129,9 @@ type ruleApprovals struct {
 	listErrs  map[types.ApprovalState]error
 	decides   int
 	created   []types.ApprovalRequest
+	// holdDecide and holdRow, when set, hold a decision before its commit, or its approval.decide row after it,
+	// until closed. Either write then fails if its context ended meanwhile.
+	holdDecide, holdRow chan struct{}
 }
 
 func (a *ruleApprovals) List(ctx context.Context, state types.ApprovalState) ([]types.ApprovalRequest, error) {
@@ -148,6 +152,12 @@ func (a *ruleApprovals) Decide(ctx context.Context, id uuid.UUID, t types.ActorT
 		return types.ApprovalRequest{}, a.decideErr
 	}
 	a.decides++
+	if a.holdDecide != nil {
+		<-a.holdDecide
+	}
+	if err := ctx.Err(); err != nil {
+		return types.ApprovalRequest{}, err
+	}
 	return approval.Decide(ctx, fsmStore{a}, id, t, d)
 }
 
@@ -194,6 +204,12 @@ func (f fsmStore) DecideApproval(ctx context.Context, id uuid.UUID, d types.Appr
 }
 
 func (f fsmStore) Record(ctx context.Context, ev types.AuditEvent) error {
+	if f.a.holdRow != nil && ev.Action == "approval.decide" {
+		<-f.a.holdRow
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	return f.a.rec.Record(ctx, ev)
 }
 
@@ -245,13 +261,14 @@ const (
 	ruleEgressScope = `{"host":"registry.npmjs.org"}`
 )
 
-// raise posts the sidecar's raise and returns the answer and the row it created.
+// raise posts the sidecar's raise, waits for its rules to end and returns the answer and the row it created.
 func (f *ruleFix) raise(kind types.ApprovalKind, scope string) (*httptest.ResponseRecorder, types.ApprovalRequest) {
 	f.t.Helper()
 	w := do(f.t, f.srv, http.MethodPost, "/api/v1/internal/approvals", f.tok, `{"kind":"`+string(kind)+`","requested_scope":`+scope+`}`)
 	if w.Code != http.StatusCreated {
 		f.t.Fatalf("raise %s: %d %s", kind, w.Code, w.Body)
 	}
+	f.srv.bg.Wait()
 	return w, f.aps.created[len(f.aps.created)-1]
 }
 
@@ -660,15 +677,15 @@ func (s stalledRules) ListApprovalRules(ctx context.Context) ([]types.ApprovalRu
 	return nil, ctx.Err()
 }
 
-// setRulesBound sets the raise hook's bound for this test.
+// setRulesBound sets approvalRulesBound for this test.
 func setRulesBound(t *testing.T, d time.Duration) {
 	was := approvalRulesBound
 	approvalRulesBound = d
 	t.Cleanup(func() { approvalRulesBound = was })
 }
 
-// TestApprovalRuleStalledStoreLeavesTheRaiseToAPerson: a store that stops answering holds the raise for the hook's
-// bound only; the answer is unchanged, the row stays PENDING and one skip names the bound.
+// TestApprovalRuleStalledStoreLeavesTheRaiseToAPerson: a store that stops answering holds the rules for their bound
+// only; the answer is unchanged, the row stays PENDING and one skip names the bound.
 func TestApprovalRuleStalledStoreLeavesTheRaiseToAPerson(t *testing.T) {
 	t.Setenv(envApprovalRules, approvalRulesOn)
 	setRulesBound(t, 60*time.Millisecond)
@@ -712,6 +729,121 @@ func TestApprovalRuleStalledDryRunLeavesTheEnforceRuleTime(t *testing.T) {
 	}
 	if skips := f.rows("approval.policy.skip"); len(skips) != 1 || skipReason(t, skips[0]) != reasonApprovalRuleTimedOut {
 		t.Fatalf("skip rows = %v; want one %s", skips, reasonApprovalRuleTimedOut)
+	}
+}
+
+// stalledSkips holds each approval.policy.skip row until its writer gives up, then records it.
+type stalledSkips struct{ *recRecorder }
+
+func (r stalledSkips) Record(ctx context.Context, ev types.AuditEvent) error {
+	if ev.Action == "approval.policy.skip" {
+		<-ctx.Done()
+	}
+	return r.recRecorder.Record(ctx, ev)
+}
+
+// TestApprovalRuleStalledSkipRowsLeaveTheEnforceRuleTime: a staged rule that ran out of time and whose skip row
+// stalls too takes nothing from the enforce rule: it decides first, and the skip row is still written.
+func TestApprovalRuleStalledSkipRowsLeaveTheEnforceRuleTime(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesOn)
+	setRulesBound(t, 900*time.Millisecond)
+	f := newRuleFix(t, func(f *ruleFix) {
+		dry := testApprovalRule()
+		dry.Name, dry.Mode = "a-staged", types.ApprovalRuleDryRun
+		f.st.rules = append([]types.ApprovalRule{dry}, f.st.rules...)
+	})
+	f.srv.cfg.Store = stalledDryRun{ruleStore: f.st, slow: "a-staged"}
+	f.srv.cfg.Audit = stalledSkips{f.h.audit}
+	_, created := f.raise(types.ApprovalToolCall, ruleToolScope)
+	if s := f.state(created.ID); s != types.ApprovalApproved {
+		t.Fatalf("approval state = %s, want APPROVED by the enforce rule", s)
+	}
+	var got []string
+	for _, ev := range f.h.audit.snapshot() {
+		if ev.Action == "approval.decide" || ev.Action == "approval.policy.skip" {
+			got = append(got, ev.Action)
+		}
+	}
+	if want := []string{"approval.decide", "approval.policy.skip"}; !slices.Equal(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
+	}
+}
+
+// tailStore notes a run read on an ended context. It can pause runs, so decide() reads the run once more after the
+// decision (approvalClosed).
+type tailStore struct {
+	*ruleStore
+	store.RunPauser
+	ended *atomic.Bool
+}
+
+func (s tailStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
+	if ctx.Err() != nil {
+		s.ended.Store(true)
+	}
+	return s.ruleStore.GetRun(ctx, id)
+}
+
+// TestApprovalRuleSlowDecisionAnswersTheRaise: a decision that hangs, before its commit or on its audit row after it,
+// does not hold the raise's answer past raiseRulesWait. The proxy gets the id with the row PENDING; the decision
+// outlives the rules' bound, a shutdown waits for it, and it is recorded once, with its follow-up work not cut.
+func TestApprovalRuleSlowDecisionAnswersTheRaise(t *testing.T) {
+	for _, at := range []string{"before the commit", "on the audit row"} {
+		t.Run(at, func(t *testing.T) {
+			t.Setenv(envApprovalRules, approvalRulesOn)
+			setRulesBound(t, raiseRulesWait*9/10) // over by the time the raise is answered
+			f, hold, during := newRuleFix(t), make(chan struct{}), types.ApprovalPending
+			if at == "before the commit" {
+				f.aps.holdDecide = hold
+			} else {
+				f.aps.holdRow, during = hold, types.ApprovalApproved
+			}
+			var ended atomic.Bool
+			f.srv.cfg.Store = tailStore{ruleStore: f.st, ended: &ended}
+			raise := func() types.ApprovalRequest {
+				start := time.Now()
+				w := do(t, f.srv, http.MethodPost, "/api/v1/internal/approvals", f.tok, `{"kind":"tool_call","requested_scope":`+ruleToolScope+`}`)
+				if took := time.Since(start); w.Code != http.StatusCreated || took > 4*time.Second {
+					t.Fatalf("raise = %d after %s: %s", w.Code, took, w.Body)
+				}
+				var ap types.ApprovalRequest
+				if err := json.Unmarshal(w.Body.Bytes(), &ap); err != nil {
+					t.Fatal(err)
+				}
+				return ap
+			}
+			first := raise()
+			if first.ID == uuid.Nil || first.State != types.ApprovalPending {
+				t.Fatalf("raise answered %s %s, want an id and PENDING", first.ID, first.State)
+			}
+			if s := f.state(first.ID); s != during {
+				t.Fatalf("state while the decision hangs = %s, want %s", s, during)
+			}
+			if during == types.ApprovalPending {
+				if again := raise(); again.ID != first.ID {
+					t.Fatalf("a retry while the decision hangs got %s, want %s", again.ID, first.ID)
+				}
+			}
+			stopped := make(chan struct{})
+			go func() { f.srv.WaitBackground(); close(stopped) }()
+			select {
+			case <-stopped:
+				t.Fatal("a shutdown did not wait for the decision")
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(hold)
+			<-stopped
+			poll := do(t, f.srv, http.MethodGet, "/api/v1/internal/approvals/"+first.ID.String(), f.tok, "")
+			if poll.Code != http.StatusOK || !strings.Contains(poll.Body.String(), `"state":"APPROVED"`) {
+				t.Fatalf("proxy poll = %d %s, want APPROVED", poll.Code, poll.Body)
+			}
+			if n, skips := len(f.rows("approval.decide")), f.rows("approval.policy.skip"); n != 1 || f.aps.decides != 1 || len(skips) != 0 {
+				t.Fatalf("%d approval.decide rows, %d decides, skips %v; want one decision and no skip", n, f.aps.decides, skips)
+			}
+			if ended.Load() {
+				t.Fatal("the work after the decision ran on an ended context")
+			}
+		})
 	}
 }
 

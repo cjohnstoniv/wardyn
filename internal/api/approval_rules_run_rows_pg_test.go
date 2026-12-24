@@ -105,13 +105,14 @@ func (e *ruleRowsEnv) replaceProxy(run ruleRowsRun) ruleRowsRun {
 	return run
 }
 
-// raise posts the raise under the run's token and returns the row it answered.
+// raise posts the raise under the run's token, waits for its rules to end and returns the row it answered.
 func (e *ruleRowsEnv) raise(run ruleRowsRun, host string) types.ApprovalRequest {
 	e.t.Helper()
 	w := do(e.t, e.srv, http.MethodPost, "/api/v1/internal/approvals", run.tok, ruleRowsRaise(host))
 	if w.Code != http.StatusCreated {
 		e.t.Fatalf("raise %s: %d %s", host, w.Code, w.Body)
 	}
+	e.srv.bg.Wait()
 	var ap types.ApprovalRequest
 	if err := json.Unmarshal(w.Body.Bytes(), &ap); err != nil {
 		e.t.Fatal(err)

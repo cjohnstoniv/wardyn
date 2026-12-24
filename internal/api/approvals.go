@@ -508,6 +508,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	// single source of truth DecideApproval persists (no separate bool to keep in sync).
 	dctx, done := decisionContext(r.Context())
 	defer done()
+	r = r.WithContext(dctx) // what follows the write (its audit rows, resuming a paused run) is not cut either
 	result, err := s.cfg.Approvals.Decide(dctx, id, decidedByType, types.ApprovalDecision{
 		State:              decisionState(approve),
 		DecidedBy:          decidedBy,
