@@ -78,6 +78,60 @@ func TestPG_UndispatchedLocalRunIsFinalizedOnlyWhenItsRunnerNeverHadIt(t *testin
 	check("a complete later inventory", map[uuid.UUID]types.RunState{unsent: types.RunFailed, held: types.RunPending, bound: types.RunPending})
 }
 
+// A runner that reconnected right after its run's dispatcher died has reported before anything could be concluded from
+// it, and reports again only on a fresh session. The reaper ends the session once, and decides on the next one.
+func TestPG_AnInterruptedStartAsksItsRunnerToReportAgain(t *testing.T) {
+	f := newAdmissionFixture(t)
+	id, at := uuid.New(), time.Now().UTC().Add(-undispatchedGrace-time.Minute)
+	if _, err := f.st.CreateRun(f.ctx, types.AgentRun{ID: id, CreatedAt: at, UpdatedAt: at, CreatedBy: f.run.CreatedBy, Agent: "claude-code",
+		ConfinementClass: types.CC2, State: types.RunPending, SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), RunnerTarget: "docker",
+		Placement: types.PlacementLocal, EvidenceSource: types.RunEvidenceRunnerAsserted, RunnerID: &f.rn.ID}); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := f.pool.Exec(f.ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reap := func() types.RunState {
+		t.Helper()
+		if err := f.srv.finalizeUndispatchedRuns(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		run, err := f.st.GetRun(f.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.State
+	}
+	exec(`INSERT INTO runner_executions(run_id, runner_id, generation, operation) VALUES ($1, $2, $3, 'exec')`, id, f.rn.ID, uuid.New())
+	first := f.connect(t, nil, f.liveRow())
+	if !f.waitReady(first) {
+		t.Fatalf("the first session never became ready: %v", first.result())
+	}
+	exec(`UPDATE agent_runs SET watcher_heartbeat = now() - interval '5 minutes' WHERE id = $1`, id)
+	exec(`UPDATE runner_inventories SET created_at = now() - interval '4 minutes' WHERE runner_id = $1`, f.rn.ID)
+	if got := reap(); got != types.RunPending {
+		t.Fatalf("on an inventory begun a minute after the last heartbeat the run is %s, want it kept PENDING", got)
+	}
+	select {
+	case <-first.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the runner's session was not ended, so it never reports again")
+	}
+	second := f.connect(t, nil, f.liveRow())
+	if !f.waitReady(second) {
+		t.Fatalf("the second session never became ready: %v", second.result())
+	}
+	if got := reap(); got != types.RunFailed {
+		t.Errorf("after a fresh inventory without it the run is %s, want FAILED", got)
+	}
+	if !f.waitReady(second) {
+		t.Error("the fresh session was ended too")
+	}
+}
+
 // offlineRunner answers every agent probe as a runner that is offline does.
 type offlineRunner struct{ runner.Runner }
 

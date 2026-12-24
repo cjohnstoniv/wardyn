@@ -418,10 +418,10 @@ func TestPG_RunnerExecutionUnsentNeedsAnInventoryBegunAfterIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	unsent := func(want bool, when string) {
+	check := func(when string, wantUnsent, wantAsk bool) {
 		t.Helper()
-		if got, err := st.RunnerExecutionUnsent(ctx, run.ID, 90*time.Second); err != nil || got != want {
-			t.Errorf("%s: unsent = %v, %v; want %v", when, got, err, want)
+		if unsent, ask, err := st.RunnerExecutionUnsent(ctx, run.ID, 90*time.Second); err != nil || unsent != wantUnsent || ask != wantAsk {
+			t.Errorf("%s: unsent %v, ask %v, %v; want %v, %v", when, unsent, ask, err, wantUnsent, wantAsk)
 		}
 	}
 	exec(`UPDATE agent_runs SET watcher_heartbeat = now() - interval '1 hour' WHERE id = $1`, run.ID)
@@ -430,8 +430,14 @@ func TestPG_RunnerExecutionUnsentNeedsAnInventoryBegunAfterIt(t *testing.T) {
 	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, uuid.Nil, uuid.New(), runnerwire.MethodExec); err != nil {
 		t.Fatal(err)
 	}
-	unsent(false, "an inventory from before the execution")
+	check("an inventory from before an execution just issued", false, false)
 	exec(`UPDATE agent_runs SET watcher_heartbeat = watcher_heartbeat - interval '1 hour' WHERE id = $1`, run.ID)
-	exec(`UPDATE runner_inventories SET created_at = now() - interval '30 minutes' WHERE runner_id = $1`, rn.ID)
-	unsent(true, "an inventory begun half an hour after the execution")
+	exec(`UPDATE runner_inventories SET created_at = now() - interval '2 hours' WHERE runner_id = $1`, rn.ID)
+	check("an inventory from before the execution, its dispatcher long silent", false, true)
+	exec(`UPDATE runner_inventories SET complete = false WHERE runner_id = $1`, rn.ID)
+	check("an inventory still arriving", false, false)
+	exec(`UPDATE runner_inventories SET complete = true, created_at = now() - interval '30 minutes' WHERE runner_id = $1`, rn.ID)
+	check("an inventory begun half an hour after the execution", true, false)
+	exec(`INSERT INTO runner_inventory_observations(runner_id, run_id, assertion) VALUES ($1, $2, '{}')`, rn.ID, run.ID)
+	check("an inventory that holds the run", false, false)
 }
