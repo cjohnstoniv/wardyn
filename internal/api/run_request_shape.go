@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"net/http"
+	"slices"
 )
 
 func runRequestEnums(req createRunRequest) (types.ConfinementClass, *runRefusal) {
@@ -42,7 +43,8 @@ func runRequestEnums(req createRunRequest) (types.ConfinementClass, *runRefusal)
 	// as that harness's own docs go) — refuse the request outright
 	// rather than silently falling back to today's unsupervised skip-permissions,
 	// which would contradict the "hold" the caller explicitly asked for.
-	if req.ToolApprovals == "hold" && req.Agent == "codex-cli" {
+	// An included codex-cli with its own task is started beside the run's agent, so it counts too.
+	if req.ToolApprovals == "hold" && (req.Agent == codexHarness || slices.Contains(taskAgents(req), codexHarness)) {
 		return "", runError(http.StatusBadRequest, reasonToolApprovalsHoldUnsupportedAgent, "tool_approvals=hold is not supported for codex-cli (no external tool-approval contract)")
 	}
 

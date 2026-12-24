@@ -148,6 +148,22 @@ func TestMultiAgent_Shape(t *testing.T) {
 	}
 }
 
+// TestMultiAgent_HoldIsRefusedForAnIncludedCodexTask: tool_approvals=hold is refused when an included codex-cli
+// has a task of its own, as it is when codex-cli is the run's agent.
+func TestMultiAgent_HoldIsRefusedForAnIncludedCodexTask(t *testing.T) {
+	var req createRunRequest
+	if err := json.Unmarshal([]byte(modeBody(twoAgents)), &req); err != nil {
+		t.Fatal(err)
+	}
+	if _, f := runRequestEnums(req); f != nil {
+		t.Fatalf("without hold: %+v, want no refusal", f)
+	}
+	req.ToolApprovals = "hold"
+	if _, f := runRequestEnums(req); f == nil || f.body.Reason != reasonToolApprovalsHoldUnsupportedAgent {
+		t.Fatalf("with hold: %+v, want %s", f, reasonToolApprovalsHoldUnsupportedAgent)
+	}
+}
+
 // TestMultiAgent_SwitchOffRefusesAtEveryDoor: off, a request giving an agent its own task
 // is refused with its own reason at create, preflight and the policy preview; on, it is
 // created with every agent's task on its harness row.
