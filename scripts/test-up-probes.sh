@@ -499,8 +499,32 @@ claim_line="$(grep -n 'cosign-signed, SBOM-attested' "${UP_SH}" | head -1 | cut 
 guard_line="$(grep -n '^    if \$verified_all; then' "${UP_SH}" | head -1 | cut -d: -f1 || true)"
 [ -n "${guard_line}" ] && [ "${guard_line}" -lt "${claim_line}" ] \
   || fail "scripts/up.sh prints 'cosign-signed, SBOM-attested' outside the \$verified_all branch — the claim is made again on boxes where cosign never ran (F005/F100)"
-grep -q 'cosign_verify "\$remote" "\$ver"' "${UP_SH}" \
-  || fail "up.sh no longer passes the version being installed to cosign_verify — the signer is not bound to the tag (#1496)"
+# The pull loop checks and uses the digest that was pulled, not the tag again, and binds the signer to the version.
+eval "$(sed -n '/^pulled_verify() {/,/^}/p' "${UP_SH}")"
+pull_block="$(sed -n '/^  pulled_all=false$/,/^  if \$pulled_all; then$/p' "${UP_SH}" | sed '$d')"
+[ -n "${pull_block}" ] || fail "could not extract up.sh's pull-first block"
+pull_run() { # DIGESTS GOOD: docker reports DIGESTS for each pulled image; cosign verifies only the digest GOOD
+  ( digests="$1" good="$2"; calls="${dir}/c4-calls"; : > "${calls}"
+    command() { if [ "$*" = "-v cosign" ]; then [ "${good}" != no-cosign ]; else builtin command "$@"; fi; }
+    log() { :; }; warn() { :; }
+    docker() {
+      echo "docker $*" >> "${calls}"
+      [ "$1 $2" != "image inspect" ] || for d in ${digests}; do echo "${5%:*}@sha256:${d}"; done
+    }
+    cosign_verify() { echo "cosign $1 $2" >> "${calls}"; case "$1" in *"@sha256:${good}") ;; *) return 1 ;; esac; }
+    eval "${pull_block}"
+    echo "${pulled_all} ${verified_all}" )
+}
+c4_ver="$(grep -oE 'Version = "[^"]+"' "${REPO_ROOT}/internal/version/version.go" | head -1 | cut -d'"' -f2)"
+[ "$(pull_run "aa bb" bb)" = "true true" ] || fail "up.sh refused an image one of whose digests cosign verified"
+grep -qx "cosign ghcr.io/cjohnstoniv/wardynd@sha256:bb ${c4_ver}" "${dir}/c4-calls" \
+  || fail "up.sh does not verify the pulled digest at the version being installed: $(cat "${dir}/c4-calls")"
+grep -qx "docker tag ghcr.io/cjohnstoniv/wardynd@sha256:bb wardyn/wardynd:local" "${dir}/c4-calls" \
+  || fail "up.sh runs another reference than the one cosign verified: $(grep 'docker tag' "${dir}/c4-calls")"
+[ "$(pull_run "aa" bb)" = "false true" ] || fail "up.sh used an image cosign did not verify"
+[ "$(pull_run "" bb)" = "false true" ] || fail "up.sh used an image whose digest it could not name to cosign"
+! grep -q 'docker tag' "${dir}/c4-calls" || fail "up.sh tagged an unverified image: $(cat "${dir}/c4-calls")"
+[ "$(pull_run "aa" no-cosign)" = "true false" ] || fail "with no cosign up.sh must keep the pulled images and drop the claim"
 pass "C4 up.sh verifies with cosign (identity + CycloneDX attestation) before it claims the images are signed"
 
 # ── C5: "Skipped the local build" means the pulled images are the ones used ──

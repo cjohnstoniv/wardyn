@@ -246,6 +246,19 @@ cosign_verify() {
   return 0
 }
 
+# pulled_verify REF VERSION — cosign_verify for the image just pulled by the tag REF, with PULLED_REF set to the
+# reference to use from here on. The check names the pulled image's digest: asked for the tag again, the registry could
+# answer with another image than it gave the pull. One local image can have several digests in the repository
+# (its index's and its platform's), and one that verifies vouches for it.
+pulled_verify() {
+  PULLED_REF=$1
+  command -v cosign >/dev/null 2>&1 || return 2
+  for PULLED_REF in $(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null | grep -F "${1%:*}@sha256:"); do
+    cosign_verify "${PULLED_REF}" "$2" && return 0
+  done
+  return 1
+}
+
 # seed_host_proxy lives in scripts/lib/up-seed.sh (sourced below, file-size gate).
 . "${REPO_ROOT}/scripts/lib/up-seed.sh"
 
@@ -549,14 +562,14 @@ cmd_up() {
           # VERIFY BEFORE USE. A pull by tag proves nothing; this is docs/VERIFY.md
           # s1+s2 run for you when cosign is here. rc 2 = no cosign, which is not a
           # failed check but an ABSENT one — keep the images, downgrade the claim.
-          _cv=0; cosign_verify "$remote" "$ver" || _cv=$?
+          _cv=0; pulled_verify "$remote" "$ver" || _cv=$?
           if [ "${_cv}" = 1 ]; then
             warn "cosign could NOT verify ${remote} against this repo's release workflow — refusing it and building from source instead (docs/VERIFY.md s1)."
             pulled_all=false
             break
           fi
           [ "${_cv}" = 2 ] && verified_all=false
-          docker tag "$remote" "$localref" && continue
+          docker tag "${PULLED_REF}" "$localref" && continue
         fi
         warn "could not pull ${remote} — building from source instead."
         pulled_all=false
