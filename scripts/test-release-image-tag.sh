@@ -217,24 +217,93 @@ pub retag.sh CREATE_FAIL=1
 pub retag.sh INSPECT_DIGEST=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 [ "$rc" -ne 0 ] || fail "the retag step accepted a name that resolves to another digest"
 
-# release.yml's image jobs follow the same order: each pushes by digest under no name, and the release tag is pointed at
-# that digest only after the signature, the SBOM attestation and the provenance. The step's own script runs here too.
+# release.yml names an image last, on both paths: the build or the copy goes in by digest under no name, and the release
+# tag is written only after the signature, the SBOM attestation, the provenance and the SBOM upload. A tag that is
+# already there is never moved. The steps' own scripts run here against a stub registry, one file per tag.
+mkdir -p "$WORK/rel" "$WORK/reg"
+cat >"$WORK/rel/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >>"$STUBLOG"
+case "$3" in
+  create) [ -z "${CREATE_FAIL:-}" ] || exit 1; echo "${6##*@}" >"$REG/$(tr "/:" "__" <<<"$5")" ;;
+  inspect)
+    f="$REG/$(tr '/:' '__' <<<"$4")"
+    [ -z "${READ_FAIL:-}" ] || { echo "ERROR: $4: unexpected status: 503" >&2; exit 1; }
+    [ -f "$f" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
+    cat "$f" ;;
+esac
+STUB
+cp "$WORK/pub/cosign" "$WORK/rel/cosign"
+chmod +x "$WORK/rel/docker"
+other=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+xtag=ghcr.io/cjohnstoniv/x:1.2.3
+reg() { echo "$REGDIR/$(tr '/:' '__' <<<"$1")"; } # the stub registry's file for a tag
+REGDIR="$WORK/reg"
+rel() { # SCRIPT [VAR=value...]: runs one step's script from the repository root against the stub registry -> sets rc
+  local s="$1"; shift
+  : >"$WORK/publog"; : >"$WORK/out"; rc=0
+  (cd "$ROOT" && env PATH="$WORK/rel:$PATH" STUBLOG="$WORK/publog" REG="$REGDIR" GITHUB_OUTPUT="$WORK/out" \
+    GITHUB_WORKFLOW_REF=cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v1.2.3 GITHUB_SHA="$sha" "$@" \
+    bash -e "$WORK/$s") >"$WORK/pubout" 2>&1 || rc=$?
+}
+relstep() { J="$1" N="$2" yq -r '.jobs[strenv(J)].steps[] | select(.name == strenv(N)) | .run' "$WF"; }
 OUTPUTS="\${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}"
 for j in proxy-image agent-images images images-ui-sandbox images-ui-sandbox-signin; do
   bw="$(J="$j" yq -r '.jobs[strenv(J)].steps[] | select(.id == "build") | .with' "$WF")"
   ! grep -Eq '^(tags|push):' <<<"$bw" || fail "release.yml's $j pushes its image under a tag before it is signed: $bw"
   [ "$(yq -r '.outputs' <<<"$bw")" = "$OUTPUTS" ] || fail "release.yml's $j does not push by digest under no name: $bw"
-  order="$(J="$j" yq -r '.jobs[strenv(J)].steps[] | .name // .id // "-"' "$WF" | grep -E '^(Build and push|Sign the pushed image|Attest the SBOM|Attest build provenance|Point the release tag)' | cut -d' ' -f1-3 | paste -sd'|')"
-  [ "$order" = 'Build and push|Sign the pushed|Attest the SBOM|Attest build provenance|Point the release' ] || fail "release.yml's $j must build, sign, attest, then tag; got: $order"
-  J="$j" yq -r '.jobs[strenv(J)].steps[] | select(.name == "Point the release tag at the signed image") | .run' "$WF" >"$WORK/rel-tag.sh"
-  pub rel-tag.sh TAG=ghcr.io/cjohnstoniv/x:1.2.3
-  [ "$rc" -eq 0 ] && [ "$(cat "$WORK/publog")" = "docker buildx imagetools create --tag ghcr.io/cjohnstoniv/x:1.2.3 $signed
-docker buildx imagetools inspect ghcr.io/cjohnstoniv/x:1.2.3 --format {{.Manifest.Digest}}" ] || fail "release.yml's $j tag step (rc $rc): $(cat "$WORK/publog")"
-  pub rel-tag.sh TAG=ghcr.io/cjohnstoniv/x:1.2.3 CREATE_FAIL=1
+  order="$(J="$j" yq -r '.jobs[strenv(J)].steps[] | .name // .id // "-"' "$WF" | sed -n '/^Build and push$/,$p' | grep -vE '^(List the pushed proxy|Assert the pushed digest)' | cut -d' ' -f1-3 | paste -sd'|')"
+  [ "$order" = 'Build and push|Keep the image|Sign the pushed|SBOM for the|Attest the SBOM|Attest build provenance|Upload the SBOM|Point the release' ] \
+    || fail "release.yml's $j must build, sign, attest, upload the SBOM, then tag, with nothing after it; got: $order"
+  # Everything after the Keep step works on the digest that step chose, so the SBOM and the signature are the tagged image's.
+  uses="$(J="$j" yq -o=json '.jobs[strenv(J)].steps' "$WF" | grep -c 'steps\.build\.outputs\.digest' || true)"
+  [ "$uses" -eq 1 ] || fail "release.yml's $j reads the build's digest in $uses steps, want only the Keep step"
+  relstep "$j" 'Keep the image the release tag already names' >"$WORK/rel-keep.sh"
+  relstep "$j" 'Point the release tag at the signed image' >"$WORK/rel-tag.sh"
+  rm -f "$REGDIR"/*
+  rel rel-keep.sh TAG="$xtag" BUILT="$digest"
+  [ "$rc" -eq 0 ] && [ "$(cat "$WORK/out")" = "digest=$digest" ] || fail "release.yml's $j does not go on with the built digest when there is no tag (rc $rc): $(cat "$WORK/pubout")"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest"
+  [ "$rc" -eq 0 ] && [ "$(cat "$(reg "$xtag")")" = "$digest" ] || fail "release.yml's $j did not point the tag at the signed digest (rc $rc): $(cat "$WORK/pubout")"
+  # A re-run built another digest: the published one is kept if this workflow signed it at this commit, else it stops.
+  rel rel-keep.sh TAG="$xtag" BUILT="$other"
+  [ "$rc" -eq 0 ] && [ "$(cat "$WORK/out")" = "digest=$digest" ] || fail "release.yml's $j re-run does not keep the published image (rc $rc): $(cat "$WORK/pubout")"
+  grep -qx "cosign verify ${xtag%:*}@$digest --certificate-identity https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v1.2.3 --certificate-github-workflow-sha $sha --certificate-oidc-issuer https://token.actions.githubusercontent.com" "$WORK/publog" \
+    || fail "release.yml's $j kept a published image without checking its signature: $(cat "$WORK/publog")"
+  rel rel-keep.sh TAG="$xtag" BUILT="$other" COSIGN_FAIL=1
+  [ "$rc" -ne 0 ] && [ ! -s "$WORK/out" ] || fail "release.yml's $j went on with a published image this workflow did not sign"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest"
+  [ "$rc" -eq 0 ] && ! grep -q 'imagetools create' "$WORK/publog" || fail "release.yml's $j wrote a tag that already names its digest (rc $rc)"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$other" IMAGE_REF="${xtag%:*}@$other"
+  [ "$rc" -ne 0 ] && [ "$(cat "$(reg "$xtag")")" = "$digest" ] || fail "release.yml's $j moved a published tag (rc $rc)"
+  rm -f "$REGDIR"/*
+  rel rel-keep.sh TAG="$xtag" BUILT="$digest" READ_FAIL=1
+  [ "$rc" -ne 0 ] || fail "release.yml's $j took an unreadable registry for a missing tag"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" READ_FAIL=1
+  [ "$rc" -ne 0 ] && [ ! -e "$(reg "$xtag")" ] || fail "release.yml's $j tagged past an unreadable registry"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" CREATE_FAIL=1
   [ "$rc" -ne 0 ] || fail "release.yml's $j tag step carried on past a failed copy"
-  pub rel-tag.sh TAG=ghcr.io/cjohnstoniv/x:1.2.3 INSPECT_DIGEST=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  [ "$rc" -ne 0 ] || fail "release.yml's $j tag step accepted a tag that resolves to another digest"
 done
+# The promote path: one copy, by digest; one tag write, in the last step.
+[ "$(yq -r '.jobs.promote.steps[-1].name' "$WF")" = 'Point the release tags at the signed images' ] || fail "the promote job does not write the release tags last"
+[ "$(yq -r '.jobs.promote.steps[-2].name' "$WF")" = 'Upload the SBOMs for the release-assets job' ] || fail "the promote job does not upload the SBOMs before it writes the release tags"
+others="$(yq -r '.jobs.promote.steps | .[0:-1] | map(.run // "") | .[]' "$WF" | grep -v '^ *#')"
+! grep -qE 'RELEASE_TAG|imagetools create' <<<"$others" || fail "the promote job names a release tag before its last step"
+[ "$(grep 'cosign copy' <<<"$others" | sed 's/^ *//')" = 'cosign copy --force "ghcr.io/cjohnstoniv/staging/${NAME}@${DIGEST}" "$IMAGE_REF"' ] || fail "the promote job does not copy each image by digest alone"
+relstep promote 'Point the release tags at the signed images' >"$WORK/rel-promote.sh"
+images="$(yq -r '.jobs.promote.env.IMAGES' "$WF")"
+digests="$(yq -r '.[].name' <<<"$images" | jq -Rn --arg d "$digest" '[inputs | {(.): $d}] | add')"
+promote() { rel rel-promote.sh REF_NAME=v1.2.3 IMAGES="$images" DIGESTS="$digests" "$@"; }
+rm -f "$REGDIR"/*
+promote
+[ "$rc" -eq 0 ] && [ "$(cat "$REGDIR"/* | grep -cx "$digest")" -eq 10 ] || fail "the promote job did not write ten release tags (rc $rc): $(cat "$WORK/pubout")"
+promote
+[ "$rc" -eq 0 ] && ! grep -q 'imagetools create' "$WORK/publog" || fail "a promote re-run failed on, or rewrote, the tags of an earlier attempt (rc $rc)"
+echo "$other" >"$(reg ghcr.io/cjohnstoniv/agent-base:1.2.3)"
+promote
+[ "$rc" -ne 0 ] && [ "$(cat "$(reg ghcr.io/cjohnstoniv/agent-base:1.2.3)")" = "$other" ] || fail "the promote job moved a published tag (rc $rc)"
+# In dependency order: a stop half way leaves no wardynd or wardyn-runnerd named without the images whose digests it carries.
+[ "$(yq -r '.[].name' <<<"$images" | tail -n 3 | sort | paste -sd' ')" = 'wardyn-runnerd wardynd wardynd-fips' ] || fail "the promote job tags wardynd or wardyn-runnerd before the images they carry the digests of"
 
 # Publisher guard: a job that holds packages or id-token write (its own permissions block, or the workflow's when it has
 # none) must not execute a file taken out of the image on the runner. The image is unsigned until that job signs it, so
