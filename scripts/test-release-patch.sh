@@ -93,6 +93,7 @@ case "$1 ${2:-}" in
   "release view")
     [ -f "$FIX/release_view.json" ] || { echo "release not found" >&2; exit 1; }
     emit release_view.json '{}' ;;
+  "release list") emit release_list.json '[]' ;;
   "release edit")
     rc=$(rc_of release_edit.rc)
     [ "$rc" = 0 ] || exit "$rc"
@@ -150,6 +151,7 @@ STUB
   cat >scripts/verify-release.sh <<'STUB'
 #!/usr/bin/env bash
 [ "${1:-}" != --assets ] || { [ "$2" = "${V:-$2}" ] && cat "$FIX/assets.txt"; exit; }
+[ "${1:-}" != --latest ] || exec "$(dirname "$0")/verify-release-real.sh" "$@"
 echo "V=${V:-}" >>"$FIX/verify.log"
 cat "$FIX/verify.out" 2>/dev/null || echo "fails=0"
 exit "$(cat "$FIX/verify.rc" 2>/dev/null || echo 0)"
@@ -184,6 +186,7 @@ mkfix() {  # mkfix <name>: sets FIX WK OR; origin has main, release/0.8 (+tags v
     mkdir -p scripts .github/workflows
     cp "$SCRIPT" scripts/release-patch.sh
     cp "$ROOT/scripts/forward-port-check.sh" scripts/forward-port-check.sh
+    cp "$ROOT/scripts/verify-release.sh" scripts/verify-release-real.sh # the Latest rule is the real one
     write_stubs
     g add -A && g commit -q -s -m base
     g remote add origin "$OR"
@@ -200,7 +203,7 @@ mkfix() {  # mkfix <name>: sets FIX WK OR; origin has main, release/0.8 (+tags v
   ) || { echo "FAIL: fixture $1 did not build"; exit 1; }
   # the Release draft that release-assets would have made, and the tag's run
   printf 'SHA256SUMS\nwardyn-0.8.4.tgz\n' >"$FIX/assets.txt"
-  echo '{"isDraft":true,"assets":[{"name":"wardyn-0.8.4.tgz"},{"name":"SHA256SUMS"},{"name":"demo.mp4"}]}' >"$FIX/release_view.json"
+  echo '{"isDraft":true,"assets":[{"name":"wardyn-0.8.4.tgz"},{"name":"SHA256SUMS"}]}' >"$FIX/release_view.json"
   printf '[{"databaseId":901,"headBranch":"v0.8.4","headSha":"HEADSHA","status":"completed","event":"push"}]' >"$FIX/run_list_release.yml.json"
   tag_run 901 success success; tag_run 902 success success
 }
@@ -476,6 +479,10 @@ mkfix N7
 echo '{"isDraft":true,"assets":[{"name":"SHA256SUMS"}]}' >"$FIX/release_view.json"
 rp V=0.8.4
 no_publish "N7: a draft that lacks a required file is not published" "draft lacks wardyn-0\.8\.4\.tgz"
+echo '{"isDraft":true,"assets":[{"name":"SHA256SUMS"},{"name":"old.tgz"},{"name":"wardyn-0.8.4.tgz"},{"name":"sbom-gone.cdx.json"}]}' >"$FIX/release_view.json"
+rp V=0.8.4
+no_publish "N7: a draft that holds files this version does not ship is not published" "draft holds old\.tgz sbom-gone\.cdx\.json, which v0\.8\.4 does not ship"
+check "N7: the command deletes no file" log_lacks gh.log 'delete'
 
 # ── O. verify-release must pass ──────────────────────────────────────────────
 mkfix O
@@ -761,24 +768,32 @@ check "AA: the checks ran again on the new head" bash -c "[ \"\$(wc -l <'$FIX/pr
 check "AA: the marker holds the new head" bash -c "[ \"\$(cat '$WK/.git/release-patch-checked')\" = '$NEWHEAD' ] && [ '$NEWHEAD' != '$OLDHEAD' ]"
 keep_pushes
 
-# ── AB. PRERELEASE: auto reads the version; Latest only for the newest final ──
+# ── AB. PRERELEASE: auto reads the version; Latest only for the newest published final ──
+published() { # published <tag>...: the full releases GitHub lists
+  printf '%s\n' "$@" | jq -Rn '[inputs | {tagName: ., isLatest: false, isDraft: false, isPrerelease: false}]' >"$FIX/release_list.json"
+}
 mkfix AB1
 rp V=0.8.4 PRERELEASE=true
 check "AB: PRERELEASE=true publishes a final as a pre-release" log_has gh.log '^release edit v0\.8\.4 --draft=false --prerelease --title '
 mkfix AB2
 printf '[{"databaseId":902,"headBranch":"v0.8.4-rc.1","headSha":"HEADSHA","status":"completed","event":"push"}]' >"$FIX/run_list_release.yml.json"
 rp V=0.8.4-rc.1 PRERELEASE=false
-check "AB: PRERELEASE=false publishes an rc as a full release" log_has gh.log '^release edit v0\.8\.4-rc\.1 --draft=false --prerelease=false --latest --title '
+check "AB: PRERELEASE=false publishes an rc as a full release, never as Latest" log_has gh.log '^release edit v0\.8\.4-rc\.1 --draft=false --prerelease=false --latest=false --title '
 mkfix AB3
-g -C "$WK" tag v0.9.0 main
-g -C "$WK" tag v0.10.0-rc.1 main
+published v0.9.0 v0.8.3
 rp V=0.8.4
 check "AB: a patch to an older line does not take Latest" log_has gh.log '^release edit v0\.8\.4 --draft=false --prerelease=false --latest=false --title '
 mkfix AB4
-g -C "$WK" tag v0.7.9 main
-g -C "$WK" tag v0.9.0-rc.1 main
+published v0.8.3 v0.7.9
+jq '. + [{"tagName":"v0.9.0-rc.1","isDraft":false,"isPrerelease":true},{"tagName":"v0.9.0","isDraft":true,"isPrerelease":false}]' "$FIX/release_list.json" >"$FIX/l" && mv "$FIX/l" "$FIX/release_list.json"
+g -C "$WK" tag v0.9.0 main
+g -C "$WK" tag v0.10.0 main
 rp V=0.8.4
-check "AB: an older tag and a newer rc leave the final Latest" log_has gh.log '^release edit v0\.8\.4 --draft=false --prerelease=false --latest --title '
+check "AB: a newer rc, a newer draft and a newer tag with no Release leave the final Latest" log_has gh.log '^release edit v0\.8\.4 --draft=false --prerelease=false --latest --title '
+mkfix AB6
+echo 'broken' >"$FIX/release_list.json"
+rp V=0.8.4
+no_publish "AB: an unreadable release list publishes nothing" 'cannot tell which release is the latest'
 mkfix AB5
 rp V=0.8.4 PRERELEASE=maybe
 refused "AB: refuses a bad PRERELEASE" 'PRERELEASE must be'
