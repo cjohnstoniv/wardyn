@@ -293,6 +293,7 @@ a new login ends the last.
   - A deactivated or purged identity is refused too (`409`, `identity_deactivated`).
   - The unbind clears only the row's principal. It keeps `authority_epoch`, `deactivated_at` and the SCIM linkage, and it cuts the released `sub`'s sessions.
   - **The old `sub` must hold nothing first.** After the re-bind a suspension reaches only the new `sub`, so the unbind is refused (`409`, `identity_principal_in_use`) while the old `sub` still holds an API token, an SSH key, a claimed runner, an unspent runner registration token or an unfinished run, is named by a capability deny or restriction member, sponsors or co-sponsors a service identity, or is named by a pending invitation. Revoke or end them, move a deny or restriction member to the person's email (which the re-bind keeps), then unbind.
+  - An unclaimed runner does not count. It gets no run and relays nothing, only its owner can claim it, and it lapses 24 hours after it registered.
   - Its stored credentials, workspaces and drive stay under the old principal, which the person no longer signs in as: expect to re-create them.
   - It writes an `identity.unbind` audit row naming the principal it released and the admin who did it. The next sign-in's bind is not audited; it shows as the identity's new principal on People.
 - `POST /people` answers `409` rather than create an ambiguous identity.
