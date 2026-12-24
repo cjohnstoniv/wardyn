@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -257,6 +258,15 @@ func (c *driveOpenCopy) addFile(root *os.Root, tr *tar.Reader, h *tar.Header, na
 	return nil
 }
 
+// finishSent is finish after a write back that sent everything: a folder that changed after the send stays.
+func (d *driveOpenDest) finishSent(out io.Writer, s driveOpenSent) {
+	if n := d.changed(s, ".") + d.vanished(s); n > 0 {
+		fmt.Fprintf(out, "The folder %s is kept: %s in it changed after it was sent and did not go back.\n", d.shown, driveOpenCount(n, "item", "items"))
+		return
+	}
+	d.finish(out)
+}
+
 // vanished is how many sent items are no longer in the folder; a folder that went counts once, with all it held.
 func (d *driveOpenDest) vanished(s driveOpenSent) (n int) {
 	gone := func(p string) bool {
@@ -277,6 +287,16 @@ func (d *driveOpenDest) vanished(s driveOpenSent) (n int) {
 	return n
 }
 
+// settle forgets what was deleted after s was taken and before the pack, where nothing is left to report: the deletion
+// went back with the others (deleted), or the drive never held the item. What is made again at such a path reads as new.
+func (s driveOpenSent) settle(c *driveOpenCopy, back driveOpenBack, deleted bool) {
+	maps.DeleteFunc(s.files, func(p string, _ fs.FileInfo) bool {
+		_, held := c.base[p]
+		return !back.present[p] && (deleted || !held)
+	})
+	maps.DeleteFunc(s.dirs, func(p string, _ bool) bool { return !back.present[p] && (deleted || !c.dirs[p]) })
+}
+
 // driveOpenBack is what driveOpenPack found to write back. The files of the copy that changed (known) and
 // the ones the copy did not hold (fresh, with new folders) go in two streams: the fresh one is extracted
 // without overwriting, so a name the copy never held (an unreadable item, say) is never replaced.
@@ -285,6 +305,7 @@ type driveOpenBack struct {
 	newDirs      int
 	skipped      driveOpenSkips
 	gone         []string // copied files no longer there, sorted
+	present      map[string]bool
 }
 
 func (b driveOpenBack) changed() int { return len(b.known) + len(b.fresh) }
@@ -297,7 +318,7 @@ func (b driveOpenBack) changed() int { return len(b.known) + len(b.fresh) }
 func driveOpenPack(root *os.Root, c *driveOpenCopy, known, fresh io.Writer) (driveOpenBack, error) {
 	var b driveOpenBack
 	tk, tf := tar.NewWriter(known), tar.NewWriter(fresh)
-	present := map[string]bool{}
+	b.present = map[string]bool{}
 	err := fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
 		if err != nil || p == "." {
 			return err
@@ -306,7 +327,7 @@ func driveOpenPack(root *os.Root, c *driveOpenCopy, known, fresh io.Writer) (dri
 		if err != nil {
 			return err
 		}
-		present[p] = true
+		b.present[p] = true
 		switch mode := fi.Mode(); {
 		case mode.IsDir():
 			if c.dirs[p] {
@@ -331,7 +352,7 @@ func driveOpenPack(root *os.Root, c *driveOpenCopy, known, fresh io.Writer) (dri
 		err = errors.Join(tk.Close(), tf.Close())
 	}
 	for p := range c.base {
-		if !present[p] {
+		if !b.present[p] {
 			b.gone = append(b.gone, p)
 		}
 	}
