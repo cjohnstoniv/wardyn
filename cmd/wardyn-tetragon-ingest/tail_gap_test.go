@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,11 +59,19 @@ func (f *failingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// startTail tails path, reading each open of it through wrap, and returns the lines mapped and the sink.
+// startTail tails path, reading each open of it through wrap, and returns the lines mapped and the sink. An open
+// whose wrap answers nil fails its seek.
 func startTail(t *testing.T, path string, wrap func(io.Reader) io.Reader) (*lineMapper, *eventSink) {
 	t.Helper()
 	readWas, pauseWas := exportReader, exportRetryPause
-	exportReader = func(f *os.File) io.Reader { return wrap(f) }
+	exportReader = func(f *os.File, at int64) (io.Reader, error) {
+		r := wrap(f)
+		if r == nil {
+			return f, errors.New("invalid seek")
+		}
+		_, err := readWas(f, at)
+		return r, err
+	}
 	exportRetryPause = time.Millisecond
 	mapper, sink := &lineMapper{}, &eventSink{ch: make(chan types.AuditEvent, 64), observedByKind: map[string]uint64{}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -125,11 +134,19 @@ func TestTailExport_SkipsAnUnreadableSpotAndCountsIt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tetragon.log")
 	opened := make(chan struct{}, 32)
 	fails := maxReadFails
+	missing := &signalWriter{want: "cannot open export file", ch: make(chan struct{})}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(missing, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	mapper, sink := startTail(t, path, func(r io.Reader) io.Reader {
 		opened <- struct{}{}
 		return &failingReader{r: r, fails: &fails, onErr: func() {}}
 	})
-	time.Sleep(20 * time.Millisecond) // the tail has looked and found no file, so it reads from the start
+	select {
+	case <-missing.ch: // the tail has looked and found no file, so it reads from the start
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tail never reported the missing export")
+	}
 	if err := os.WriteFile(path+".new", []byte("lost\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +164,109 @@ func TestTailExport_SkipsAnUnreadableSpotAndCountsIt(t *testing.T) {
 	}
 }
 
+// Read errors on one file do not count against the file that replaces it: one more error there is retried.
+func TestTailExport_RotationStartsTheReadErrorCountAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	writeFile(t, path, "history\n")
+	writeFile(t, path+".new", "one\ntwo\n")
+	fails := maxReadFails
+	mapper, sink := startTail(t, path, func(r io.Reader) io.Reader {
+		return &failingReader{r: r, fails: &fails, onErr: func() {
+			if fails == 1 { // the last error is the new file's first
+				renameNew(t, path)
+			}
+		}}
+	})
+	waitLines(t, mapper, "one,two")
+	if sink.skipped.Load() != uint64(len("history\n")) || sink.droppedCount() != 0 {
+		t.Errorf("skipped = %d bytes, dropped = %d, want %d and 0", sink.skipped.Load(), sink.droppedCount(), len("history\n"))
+	}
+}
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Error(err)
+	}
+}
+
+func renameNew(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Error(err)
+	}
+}
+
+// After a read error in the middle of a line, the tail keeps its place unless the file is known to be another one or
+// to hold other bytes.
+func TestTailExport_KeepsItsPlaceUntilTheNextIsKnown(t *testing.T) {
+	const history = "history\n"
+	goesOn := func(t *testing.T, path string) { appendLine(t, path, "three\n") }
+	refilled := func(t *testing.T, path string) { writeFile(t, path, "new-1\nnew-2\nnew-3\n") } // past the old offset
+	for _, c := range []struct {
+		name             string
+		closed, seekFail bool // the old handle answers nothing more; the first reopen cannot seek
+		then             func(t *testing.T, path string)
+		want             string
+		skipped, dropped int
+	}{
+		{"old handle fails", true, false, goesOn, "one,two,three", len(history), 0},
+		{"seek fails", false, true, goesOn, "one,two,three", len(history), 0},
+		{"old handle fails, rotated", true, false, renameNew, "one,new", len(history + "tw"), 1},
+		{"truncated and refilled", false, false, refilled, "one,new-1,new-2,new-3", len(history + "tw"), 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "tetragon.log")
+			writeFile(t, path, history)
+			writeFile(t, path+".new", "new\n")
+			opened := make(chan struct{}, 8)
+			opens, fails := 0, 1
+			mapper, sink := startTail(t, path, func(r io.Reader) io.Reader {
+				opens++
+				opened <- struct{}{}
+				if c.seekFail && opens == 2 {
+					return nil
+				}
+				return &failingReader{r: r, limit: 6, fails: &fails, onErr: func() { // after "one\ntw"
+					if c.closed {
+						_ = r.(*os.File).Close()
+					}
+					c.then(t, path)
+				}}
+			})
+			<-opened
+			appendLine(t, path, "one\ntwo\n")
+			waitLines(t, mapper, c.want)
+			if sink.skipped.Load() != uint64(c.skipped) || sink.droppedCount() != uint64(c.dropped) {
+				t.Errorf("skipped = %d bytes, dropped = %d, want %d and %d", sink.skipped.Load(), sink.droppedCount(), c.skipped, c.dropped)
+			}
+		})
+	}
+}
+
+// An export filled again past the old offset while the tail waits for more is read from its start.
+func TestTailExport_ReadsAFileRefilledWhileIdleFromItsStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	writeFile(t, path, "history\n")
+	opened := make(chan struct{}, 8)
+	mapper, _ := startTail(t, path, func(r io.Reader) io.Reader {
+		opened <- struct{}{}
+		return r
+	})
+	<-opened
+	appendLine(t, path, "one\n")
+	waitLines(t, mapper, "one")
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString("new-1\nnew-2\nnew-3\n"); err != nil { // no truncate, so the tail never sees it shorter
+		t.Fatal(err)
+	}
+	waitLines(t, mapper, "one,new-1,new-2,new-3")
+}
+
 // What a rotated file still held past the last read is counted; a file truncated in place is read from its start.
 func TestReopenAt(t *testing.T) {
 	dir := t.TempDir()
@@ -162,11 +282,15 @@ func TestReopenAt(t *testing.T) {
 		return f
 	}
 	old, next := write("old", "0123456789"), write("next", "0123456789")
+	opened, err := old.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name      string
 		cur       *os.File
 		pos       int64
-		resume    bool
+		same      bool
 		readFails int
 		at        int64
 		keep      bool
@@ -183,8 +307,9 @@ func TestReopenAt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if at, keep, unread := reopenAt(old, fi, c.pos, c.resume, c.readFails); at != c.at || keep != c.keep || unread != c.unread {
-			t.Errorf("%s: at %d keep %v unread %d, want %d %v %d", c.name, at, keep, unread, c.at, c.keep, c.unread)
+		place := exportPlace{f: old, opened: opened, pos: c.pos, readFails: c.readFails}
+		if got, want := place.reopenAt(fi, c.same), (resumption{at: c.at, keep: c.keep, unread: c.unread}); got != want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, want)
 		}
 	}
 }
