@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,4 +74,26 @@ func TestApproveBoundsAnswerAnUnreadableRunOneWay(t *testing.T) {
 			t.Errorf("%s: %d %s, want 503 %s with the walls gate's sentence", c.name, w.Code, w.Body, reasonRunUnreadable)
 		}
 	}
+}
+
+// TestApproveNeedsTheRunOfEveryKind: an approve whose run cannot be read is 503 run_unreadable and decides nothing,
+// whatever its kind, since a run that is over must be handed nothing; a deny is still decided, and a run the store
+// does not hold is no failed read.
+func TestApproveNeedsTheRunOfEveryKind(t *testing.T) {
+	for _, kind := range []string{types.DeciderKindCredential, types.DeciderKindMCPCall, "plain"} {
+		for verb, code := range map[string]int{"approve": http.StatusServiceUnavailable, "deny": http.StatusOK} {
+			f := newDCFix(t)
+			ap := f.hold(kind)
+			f.srv.cfg.Store = &decidableRunReadFails{decidersStore: f.st, err: errors.New("run store down")}
+			reason := ""
+			if code != http.StatusOK {
+				reason = reasonRunUnreadable
+			}
+			f.wantStatus(kind+" "+verb, f.decide(nil, ap, verb, ""), code, reason, ap)
+		}
+	}
+	f := newDCFix(t)
+	ap := f.hold("plain")
+	f.srv.cfg.Store = &decidableRunReadFails{decidersStore: f.st, err: store.ErrNotFound}
+	f.wantStatus("approve, no such run", f.decide(nil, ap, "approve", ""), http.StatusOK, "", ap)
 }

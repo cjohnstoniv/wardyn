@@ -1000,7 +1000,7 @@ A policy-bound approval records the assigned run generation or sealed MCP policy
 - Wardyn then closes the approval as `CANCELLED` with reason `policy_changed` and writes an `approval.cancel` row when the audit store takes it. The agent's next attempt asks again.
 - The database rejects the same decision from any writer, a wardynd from before this release included, with SQLSTATE `WA001`. An older writer's rejected update closes nothing and writes no `approval.cancel` row: the approval stays pending.
 - **A stale approval still shows as pending.** `GET /approvals` sets `policy_changed` on it, and the console turns Approve and Deny off.
-- The console offers Close on it instead, to a person who could have decided it. Close posts `POST /approvals/{id}/close-stale`, which runs a deny's checks, the four-eyes rule included, and closes the approval as above only while it is still stale. It never denies it.
+- The console offers Close on it instead, to a person who could have decided it. Close posts `POST /approvals/{id}/close-stale`, which runs a deny's checks, the four-eyes rule included, and closes the approval as above only while it is still stale. It never denies it. The reason the person types is kept as `comment` on the `approval.cancel` audit row.
 - An approval that is current again by then, because a revive or edit was undone, stays pending and the close answers `409` with reason `approval_policy_current`. The console reads the list again and the approval shows its Approve and Deny buttons.
 - A server from before this release has no such route and answers `404`. The console then leaves the approval as it is and never sends a deny instead.
 - This release's server closes it when an authorised person decides it.

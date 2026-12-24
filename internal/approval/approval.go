@@ -262,11 +262,12 @@ type StaleCloser interface {
 
 // CloseStale is a person's Close on approval id, raised under a policy that is no longer in force: the store
 // closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. The row's
-// actor is the closer (byType and by), written as any person's row is, so a full seal and an erasure cover it; it
+// actor is the closer (byType and by), written as any person's row is, so a full seal and an erasure cover it, and
+// its comment is the reason they typed, absent when they typed none; it
 // stays a cancel with reason policy_changed, not a decision. An approval
 // current again answers types.ErrApprovalPolicyCurrent and stays PENDING; one already decided answers
 // ErrAlreadyDecided. A store without the method answers types.ErrApprovalPolicyCurrent, closing nothing.
-func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
+func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorType, by, comment string) (types.ApprovalRequest, error) {
 	sc, can := st.(StaleCloser)
 	if !can {
 		return types.ApprovalRequest{}, types.ErrApprovalPolicyCurrent
@@ -277,6 +278,12 @@ func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorT
 	}
 	ev := PolicyCancelEvent(closed)
 	ev.ActorType, ev.Actor = byType, by
+	if comment != "" {
+		var data map[string]any
+		_ = json.Unmarshal(ev.Data, &data) // PolicyCancelEvent's own object
+		data["comment"] = comment
+		ev.Data, _ = json.Marshal(data)
+	}
 	if err := st.Record(ctx, ev); err != nil {
 		audit.LogWriteFailure(ctx, ev, err)
 	}

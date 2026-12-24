@@ -4,6 +4,7 @@
 package approval_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"strings"
@@ -25,7 +26,7 @@ type sealKeys struct {
 func (k *sealKeys) Current(_ context.Context, owner, _ string) (uuid.UUID, []byte, error) {
 	for h, key := range k.keys[owner] {
 		if key != nil {
-			return h, key, nil
+			return h, bytes.Clone(key), nil
 		}
 	}
 	h, key := uuid.New(), make([]byte, 32)
@@ -34,13 +35,13 @@ func (k *sealKeys) Current(_ context.Context, owner, _ string) (uuid.UUID, []byt
 		k.keys[owner] = map[uuid.UUID][]byte{}
 	}
 	k.keys[owner][h] = key
-	return h, key, nil
+	return h, bytes.Clone(key), nil // the sealer clears the key it is given
 }
 
 func (k *sealKeys) Key(_ context.Context, _ string, handle uuid.UUID) ([]byte, error) {
 	for _, gens := range k.keys {
 		if key, ok := gens[handle]; ok && key != nil {
-			return key, nil
+			return bytes.Clone(key), nil
 		}
 	}
 	return nil, audit.ErrKeyErased
@@ -80,10 +81,10 @@ func (d *sealDir) AuditSubjectReleased(context.Context, string, time.Time) (stri
 }
 
 // A person's Close puts them in the actor column, so a full seal stores their subject, not their name, and an
-// erasure leaves the row naming nobody. The automated close stays the system actor, which the seal leaves alone.
+// erasure leaves the row naming nobody; the reason they typed is sealed and erased with them. The automated close stays the system actor, which the seal leaves alone.
 func TestCloseStaleActorIsSealedAndErased(t *testing.T) {
 	ctx := context.Background()
-	const person = "owner@example.com"
+	const person, typed = "owner@example.com", "asked Sam, not needed"
 	keys, dir := &sealKeys{keys: map[string]map[uuid.UUID][]byte{}}, &sealDir{ids: map[string]string{person: uuid.NewString()}, erased: map[string]time.Time{}}
 	pending := make([]byte, 32)
 	_, _ = rand.Read(pending)
@@ -92,25 +93,25 @@ func TestCloseStaleActorIsSealedAndErased(t *testing.T) {
 	row := types.ApprovalRequest{ID: uuid.New(), RunID: uuid.New(), Kind: types.ApprovalEgressDomain, State: types.ApprovalCancelled,
 		DecidedBy: "system", Reason: "policy_changed", PolicyGeneration: 1, PolicyDigest: "d1"}
 	st := &staleCloserStore{fakeStore: &fakeStore{}, closed: row}
-	if _, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, person); err != nil || len(st.audit) != 1 {
+	if _, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, person, typed); err != nil || len(st.audit) != 1 {
 		t.Fatalf("close: %v, %d rows; want one row", err, len(st.audit))
 	}
 	sealed, waits, err := s.Seal(ctx, st.audit[0])
 	if err != nil || waits {
 		t.Fatalf("Seal = waits %v, %v", waits, err)
 	}
-	if want := audit.SubjectActorPrefix + dir.ids[person]; sealed.Actor != want || strings.Contains(string(sealed.Data), person) {
-		t.Fatalf("stored actor %q, data %s; want %q and the person nowhere in the data", sealed.Actor, sealed.Data, want)
+	if want := audit.SubjectActorPrefix + dir.ids[person]; sealed.Actor != want || strings.Contains(string(sealed.Data), person) || strings.Contains(string(sealed.Data), typed) {
+		t.Fatalf("stored actor %q, data %s; want %q, and neither the person nor their reason in the data", sealed.Actor, sealed.Data, want)
 	}
-	if back, err := s.Unseal(ctx, []types.AuditEvent{sealed}); err != nil || back[0].Actor != person {
-		t.Fatalf("read before the erasure = %v, %v; want %q", back[0].Actor, err, person)
+	if back, err := s.Unseal(ctx, []types.AuditEvent{sealed}); err != nil || back[0].Actor != person || !strings.Contains(string(back[0].Data), typed) {
+		t.Fatalf("read before the erasure = %+v, %v; want %q and %q", back, err, person, typed)
 	}
 	for h := range keys.keys[person] {
 		keys.keys[person][h] = nil
 	}
 	dir.erased[person] = sealed.Time.Add(time.Minute)
-	if back, err := s.Unseal(ctx, []types.AuditEvent{sealed}); err != nil || back[0].Actor != audit.ErasedValue {
-		t.Fatalf("read after the erasure = %v, %v; want %q", back[0].Actor, err, audit.ErasedValue)
+	if back, err := s.Unseal(ctx, []types.AuditEvent{sealed}); err != nil || back[0].Actor != audit.ErasedValue || strings.Contains(string(back[0].Data), typed) {
+		t.Fatalf("read after the erasure = %+v, %v; want %q and no reason", back, err, audit.ErasedValue)
 	}
 
 	auto, waits, err := s.Seal(ctx, approval.PolicyCancelEvent(row))
