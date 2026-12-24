@@ -111,4 +111,11 @@ func TestPG_UpdateRunStateIfStranded(t *testing.T) {
 	if ok, err := endClaimed(live, stamp); err != nil || ok {
 		t.Fatalf("end of a claimed run its dispatcher stamped since = %v, %v; want it refused", ok, err)
 	}
+	kept, stamp := claimed()
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET lost_at = now() WHERE id = $1`, kept.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := endClaimed(kept, stamp); err != nil || ok {
+		t.Fatalf("end of a claimed run kept since = %v, %v; want it refused", ok, err)
+	}
 }

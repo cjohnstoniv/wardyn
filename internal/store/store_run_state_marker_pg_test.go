@@ -14,7 +14,7 @@ import (
 )
 
 // The state move lands only while status_detail still equals the marker it names and the watcher heartbeat is the one
-// the claim wrote: a changed marker or a stamp since the claim moves nothing, and a match on both ends the run.
+// the claim wrote: a changed marker, a stamp since the claim or a run kept since moves nothing, and a match on both ends the run.
 func TestUpdateRunStateIfDetail_RequiresTheMarker(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
@@ -51,7 +51,18 @@ func TestUpdateRunStateIfDetail_RequiresTheMarker(t *testing.T) {
 	if err != nil || applied {
 		t.Fatalf("a lease stamped since the claim: applied=%v err=%v, want not applied", applied, err)
 	}
-	applied, err = s.UpdateRunStateIfDetail(ctx, run.ID, types.RunRunning, types.RunFailed, "prep: running", claim())
+	stamp = claim()
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET lost_at = now() WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	applied, err = s.UpdateRunStateIfDetail(ctx, run.ID, types.RunRunning, types.RunFailed, "prep: running", stamp)
+	if err != nil || applied {
+		t.Fatalf("a run kept since the claim: applied=%v err=%v, want not applied", applied, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET lost_at = NULL WHERE id = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	applied, err = s.UpdateRunStateIfDetail(ctx, run.ID, types.RunRunning, types.RunFailed, "prep: running", stamp)
 	if err != nil || !applied {
 		t.Fatalf("a matching marker and heartbeat: applied=%v err=%v, want applied", applied, err)
 	}
