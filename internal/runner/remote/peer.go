@@ -57,6 +57,10 @@ type PeerRoute struct {
 	SessionID uuid.UUID
 }
 
+// usableFrom reports whether replica self can call the runner through r: another replica holds it, at an address. A
+// replica whose own address was refused at boot still records the sessions it holds, with none.
+func (r PeerRoute) usableFrom(self string) bool { return r.ReplicaID != self && r.PeerURL != "" }
+
 // PeerPath is the peer door on the internal listener.
 const PeerPath = "/api/v1/internal/runner-peer"
 
@@ -246,13 +250,13 @@ func (pt *PeerTransport) dialWebSocket(ctx context.Context, route PeerRoute, h h
 	return runnerwire.NewWebSocket(c), nil
 }
 
-// route reads the runner's holder. A row naming this replica, or none, is no route: a request never comes back
-// here, and this replica has no session for the runner.
+// route reads the runner's holder. A row naming this replica or no address, or none, is no route: a request never
+// comes back here, and this replica has no session for the runner.
 func (pt *PeerTransport) route(ctx context.Context, runnerID uuid.UUID) (PeerRoute, bool) {
 	lctx, cancel := context.WithTimeout(ctx, peerLookupTimeout)
 	defer cancel()
 	r, ok, err := pt.lookup(lctx, runnerID)
-	if err != nil || !ok || r.ReplicaID == pt.self || r.PeerURL == "" {
+	if err != nil || !ok || !r.usableFrom(pt.self) {
 		return PeerRoute{}, false
 	}
 	return r, true

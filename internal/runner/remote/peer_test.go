@@ -675,7 +675,7 @@ func TestPeerDroppedSocketClosesItsExecs(t *testing.T) {
 
 // TestLinkOnlineReadsHolderView: a Link with no session here reads Online from the holder view: true for a fresh
 // row naming another replica, with HeldHere false; false once the row ages out of a refresh, for a row naming this
-// replica, and after a failed refresh, which empties the view rather than keep a stale answer.
+// replica or no address, and after a failed refresh, which empties the view rather than keep a stale answer.
 func TestLinkOnlineReadsHolderView(t *testing.T) {
 	ctx := t.Context()
 	runnerID := uuid.New()
@@ -716,6 +716,11 @@ func TestLinkOnlineReadsHolderView(t *testing.T) {
 	_ = v.Refresh(ctx)
 	if l.Online() {
 		t.Fatal("a row naming this replica, with no session here, reads online")
+	}
+	rows[runnerID] = PeerRoute{ReplicaID: "b", SessionID: uuid.New()}
+	_ = v.Refresh(ctx)
+	if h, ok := v.Holder(runnerID); l.Online() || len(elsewhere) != 0 || !ok || h.ReplicaID != "b" {
+		t.Fatalf("a row with no address: Online=%v, OnRefresh got %v, holder %+v %v; want offline, none, and the holder still named", l.Online(), elsewhere, h, ok)
 	}
 	delete(rows, runnerID) // the row aged out of the 30 s window
 	_ = v.Refresh(ctx)
