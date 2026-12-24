@@ -200,6 +200,15 @@ func (b *chargedBody) answer() {
 	b.freeUnused()
 }
 
+// end gives the bytes and their charge back whoever still holds a reader, whose next read fails. A transport may
+// still be sending when the door returns (an early answer, a cancelled send), and a refused send never closes its body.
+func (b *chargedBody) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answered, b.sending = true, 0
+	b.freeUnused()
+}
+
 // freeUnused runs under mu.
 func (b *chargedBody) freeUnused() {
 	if b.answered && b.sending == 0 && !b.freed {
@@ -224,6 +233,9 @@ func (c *chargedBodyReader) Read(p []byte) (int, error) {
 	}
 	if c.done {
 		return 0, io.EOF
+	}
+	if c.b.freed { // by end, with this reader still open
+		return 0, http.ErrBodyReadAfterClose
 	}
 	n := copy(p, c.b.buf[c.off:])
 	if c.off += n; c.off == len(c.b.buf) {

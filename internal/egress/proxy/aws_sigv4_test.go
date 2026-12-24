@@ -206,6 +206,7 @@ type sigv4Harness struct {
 	lifetime    atomic.Int64 // role credential lifetime; 0 is an hour
 	portalDelay atomic.Int64 // how long the portal takes to answer; 0 is at once
 	respond     func(w http.ResponseWriter, r *http.Request)
+	early       func(w http.ResponseWriter, r *http.Request) // answers a service call in place of reading its body
 	log         func() string
 	// portalHold, when set, holds the portal's answer until it is closed.
 	portalHold atomic.Pointer[chan struct{}]
@@ -257,6 +258,10 @@ func newSigV4HarnessWith(t *testing.T, mut func(*Options), allowed ...string) *s
 				return
 			}
 			h.mint(w, r)
+			return
+		}
+		if h.early != nil {
+			h.early(w, r)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -332,5 +333,114 @@ func TestChargedBody_FreedOnceSentAndAnswered(t *testing.T) {
 	_ = r.Body.Close()
 	if _, err := b.reader().Read(half); err == nil || released != 1 {
 		t.Fatalf("a reader opened after the bytes went: %v, released %d", err, released)
+	}
+}
+
+// A body ended with a reader still open is unreadable from then on, and gives its charge back once.
+func TestChargedBody_EndStopsAnOpenReader(t *testing.T) {
+	released := 0
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	b := holdChargedBody(r, []byte("0123456789"))
+	b.freeAfterAnswer(r, func() { released++ })
+	half := make([]byte, 5)
+	if _, err := io.ReadFull(r.Body, half); err != nil {
+		t.Fatal(err)
+	}
+	b.end()
+	if n, err := r.Body.Read(half); n != 0 || err == nil || errors.Is(err, io.EOF) {
+		t.Fatalf("a read after the end gave %d bytes, %v; want an error that is not EOF", n, err)
+	}
+	_ = r.Body.Close()
+	b.end()
+	b.answer()
+	if released != 1 || b.buf != nil {
+		t.Fatalf("released %d times, %d bytes kept", released, len(b.buf))
+	}
+}
+
+// stuckConn stops taking bytes after its first 64 KiB, until opened closes.
+type stuckConn struct {
+	net.Conn
+	left           int
+	stuck, onClose func()
+	opened         <-chan struct{}
+}
+
+func (c *stuckConn) Close() error {
+	c.onClose()
+	return c.Conn.Close()
+}
+
+func (c *stuckConn) Write(b []byte) (int, error) {
+	if c.left -= len(b); c.left < 0 {
+		c.stuck()
+		<-c.opened
+	}
+	return c.Conn.Write(b)
+}
+
+// However the AWS door ends, its body's charge is back when it returns and nothing can read the bytes any more,
+// also while the transport is still in the middle of sending them.
+func TestAWSSigV4_BodyEndsWithTheDoor(t *testing.T) {
+	const size = 1 << 20
+	for name, tc := range map[string]struct {
+		body             int
+		portal           int32
+		answers, hangsUp bool
+		want             int
+	}{
+		"early answer":              {body: size, answers: true, want: http.StatusBadRequest},
+		"cancelled while sending":   {body: size, hangsUp: true, want: http.StatusBadGateway},
+		"refused before the send":   {body: size, portal: http.StatusForbidden, want: http.StatusForbidden},
+		"sent whole, then answered": {body: 100, answers: true, want: http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opened, stuck := make(chan struct{}), make(chan struct{})
+			open, reached := sync.OnceFunc(func() { close(opened) }), sync.OnceFunc(func() { close(stuck) })
+			defer open()
+			onClose := func() {} // an early answer's send stays stuck past the door
+			if tc.hangsUp {      // where the HTTP/1 transport waits for it
+				onClose = open
+			}
+			h := newSigV4HarnessWith(t, func(o *Options) {
+				dial := o.Dial
+				o.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					c, err := dial(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					return &stuckConn{Conn: c, left: 64 << 10, stuck: reached, onClose: onClose, opened: opened}, nil
+				}
+			})
+			h.portalCode.Store(tc.portal)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h.early = func(w http.ResponseWriter, r *http.Request) {
+				if tc.body == size {
+					<-stuck
+				}
+				if tc.hangsUp {
+					cancel()
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+			}
+			shrinkRetainedBudget(t, h.p, size)
+			req := sandboxRequest(t, "POST", sigv4Bedrock, "/model/m/converse", strings.Repeat("a", tc.body), nil, "", "bedrock", "us-east-1", "").WithContext(ctx)
+			rec := httptest.NewRecorder()
+			h.p.serveAWSSigV4(rec, req, sigv4Bedrock, 443)
+			if rec.Code != tc.want {
+				t.Errorf("status %d %s, want %d", rec.Code, rec.Body, tc.want)
+			}
+			if req.Context().Value(chargedBodyKey{}) == nil {
+				t.Fatal("the door held no body")
+			}
+			if _, held := heldBodyOf(req.Context()); held {
+				t.Error("the bytes can still be read after the door returned")
+			}
+			if !retainedBudgetEmpty(h.p) {
+				t.Error("bytes still charged after the door returned")
+			}
+		})
 	}
 }
