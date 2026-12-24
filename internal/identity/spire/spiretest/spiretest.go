@@ -136,20 +136,20 @@ func (s *Server) MintJWTSVID(_ context.Context, id spiffeid.ID, audience string,
 	return s.Sign(id.String(), audience, now, now.Add(ttl))
 }
 
-func (s *Server) FindEntries(_ context.Context, sels ...spire.Selector) ([]string, error) {
+func (s *Server) FindEntries(_ context.Context, sel spire.Selector) ([]spire.Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls.Find++
 	if s.down {
 		return nil, ErrDown
 	}
-	var ids []string
-	for id, e := range s.entries {
-		if !slices.ContainsFunc(sels, func(sel spire.Selector) bool { return !slices.Contains(e.Selectors, sel) }) {
-			ids = append(ids, id)
+	var out []spire.Entry
+	for _, e := range s.entries {
+		if slices.Contains(e.Selectors, sel) {
+			out = append(out, e)
 		}
 	}
-	return ids, nil
+	return out, nil
 }
 
 func (s *Server) CreateEntry(_ context.Context, e spire.Entry) error {

@@ -83,7 +83,7 @@
 | A run's lapse after its last token | 65 minutes |
 
 - These are configured limits, not measurements.
-- A kill writes the run to the deny-list first, then deletes both its entries.
+- A kill writes the run to the deny-list first, then deletes both its entries. Wardyn reuses and deletes only entries that issue the run's own SPIFFE ID, so another registrar's entry with the run label is left alone.
 - A certificate is not revoked. A run's X.509-SVID can outlive the kill by up to its 10 minutes, so Wardyn never takes it alone as a run's authority: the bearer and the deny-list are checked on every request.
 - The ground-truth sensor's token makes no entry.
 - A mint that races a kill deletes the run's entries again and returns no token.
