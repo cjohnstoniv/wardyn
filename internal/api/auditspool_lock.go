@@ -72,8 +72,8 @@ var statSpool = os.Stat
 // maintenance command appends to the serving daemon's spool, and a line written while the daemon rewrites the file
 // would be in neither copy. It then makes a.f the file now at the path, since a rewrite replaces the file, and
 // catches up with what other processes did to it; replaced is catchUp's answer. When it cannot tell that a.f is
-// that file, it is an error: a line written to a replaced file is in no spool. A file someone deleted is made again, so
-// the next event has a spool to land in. A filesystem with no locks leaves the
+// that file, it is an error: a line written to a replaced file is in no spool. A file someone deleted is made again
+// first (restoreDeleted). A filesystem with no locks leaves the
 // spool as safe as one process is.
 //
 // Caller must hold a.mu, and calls unlock when err is nil.
@@ -91,38 +91,119 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 		}
 		open, operr := f.Stat()
 		cur, curerr := statSpool(a.path)
-		deleted := errors.Is(curerr, fs.ErrNotExist)
-		if deleted {
-			curerr = nil
+		if operr == nil && errors.Is(curerr, fs.ErrNotExist) {
+			if err := a.restoreDeleted(open.Size()); err != nil {
+				unlock()
+				return nil, false, err
+			}
+			cur, curerr = statSpool(a.path)
 		}
 		if err := errors.Join(operr, curerr); err != nil {
 			unlock()
 			return nil, false, err
 		}
-		if !deleted && os.SameFile(open, cur) {
+		if os.SameFile(open, cur) {
+			a.syncOwedDir()
 			return unlock, a.catchUp(cur.Size()), nil
 		}
-		flags := os.O_RDWR | os.O_APPEND
-		if deleted {
-			flags |= os.O_CREATE
-		}
-		nf, oerr := os.OpenFile(a.path, flags, 0o600)
-		if oerr == nil && deleted {
-			if oerr = a.syncDir(); oerr != nil {
-				_ = nf.Close()
-			}
-		}
+		nf, oerr := os.OpenFile(a.path, os.O_RDWR|os.O_APPEND, 0o600)
 		if oerr != nil {
 			unlock()
 			return nil, false, oerr
 		}
-		if deleted {
-			slog.Error("wardynd: the audit spool file was deleted while wardynd had it open; a new one was made, and the events that waited in the old one are lost",
-				slog.String("path", a.path), slog.Int64("waiting_lines", a.lines.Load()))
-		}
 		_ = f.Close() // and with it the replaced file's lock
 		a.f, a.moved = nf, true
 	}
+}
+
+// restoreDeleted makes the spool again after someone deleted its file: a.f still holds the file, size bytes of it, so
+// what waits in it is copied to a new one, and no event is lost. The caller then finds a.f replaced, as after another
+// process's rewrite. A spool another process made meanwhile is left alone. After an error the file is still missing
+// and a.f still holds the events, so the next lock tries again.
+//
+// Caller must hold a.mu and the lock of a.f.
+func (a *AuditSpool) restoreDeleted(size int64) error {
+	from := min(a.consumed, size)
+	tmp := a.path + ".restore"
+	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	defer tf.Close()
+	if err := a.stageRewrite(tf, nil, from, size); err != nil {
+		return err
+	}
+	a.writeSpoolCursor(0) // it describes the deleted file
+	log := slog.With(slog.String("path", a.path), slog.Int64("waiting_bytes", size-from))
+	err = os.Link(tmp, a.path) // not a rename, which would replace a spool made meanwhile
+	if errors.Is(err, fs.ErrExist) {
+		log.Error("wardynd: the audit spool file was deleted while wardynd had it open, and another one took its place; the events that waited in the deleted one are lost")
+		return nil
+	}
+	if err != nil { // a filesystem with no hard links
+		if err := os.Rename(tmp, a.path); err != nil {
+			return err
+		}
+	}
+	log.Error("wardynd: the audit spool file was deleted while wardynd had it open; it was made again with the events that still waited in it")
+	a.dirUnsynced = true
+	a.syncOwedDir()
+	return nil
+}
+
+// syncOwedDir makes the directory sync restoreDeleted owes, and keeps owing it when it fails. A failure is said, not
+// returned, as after a compaction: a spool only a host crash can lose is better than none.
+func (a *AuditSpool) syncOwedDir() {
+	if !a.dirUnsynced {
+		return
+	}
+	if err := a.syncDir(); err != nil {
+		slog.Warn("wardynd: audit spool directory not synced after the spool was made again; a host crash may lose the events in it",
+			slog.String("path", a.path), slog.Any("err", err))
+		return
+	}
+	a.dirUnsynced = false
+}
+
+// stillAtPath is an error when a file other than the one a.f holds is at the spool's path: someone replaced it, and
+// a rewrite would take that file's events.
+func (a *AuditSpool) stillAtPath() error {
+	open, err := a.f.Stat()
+	if err != nil {
+		return err
+	}
+	cur, err := statSpool(a.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil && !os.SameFile(open, cur) {
+		return errSpoolReplaced
+	}
+	return err
+}
+
+// errSpoolReplaced: another file is at the spool's path, and no process that takes the lock put it there.
+var errSpoolReplaced = errors.New("the spool file was replaced while it was in use")
+
+// keepNamed answers whether what was just written to a.f is in the spool: the file can be deleted after tryLockFile
+// looked. A deleted one is made again, the new line with it. One replaced by another file cannot be, so that is an
+// error. No process that takes the lock replaces it here.
+//
+// Caller must hold a.mu and the file lock.
+func (a *AuditSpool) keepNamed() error {
+	open, err := a.f.Stat()
+	if err != nil {
+		return err
+	}
+	cur, err := statSpool(a.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return a.restoreDeleted(open.Size())
+	}
+	if err == nil && !os.SameFile(open, cur) {
+		return errSpoolReplaced
+	}
+	return nil // a failed lookup says nothing against a file that was at the path before the write
 }
 
 // catchUp brings the cursor and the count of waiting lines in step with the spool's size on disk. Lines another
@@ -276,4 +357,19 @@ func (a *AuditSpool) nextWindow() ([][]byte, []int64, int64, error) {
 	}
 	// Everything on disk is already in the store; reclaim it and stop.
 	return nil, nil, 0, a.reclaimAll(fi.Size())
+}
+
+// fileEndsUnterminated reports whether f's last byte is not '\n': a torn tail. An empty file is terminated. It reads
+// with ReadAt, which O_APPEND leaves alone. On an error a writer puts a newline first: a line too many is an empty
+// one, which Drain drops, and a torn tail with no newline after it would take the next event with it.
+func fileEndsUnterminated(f *os.File) (bool, error) {
+	fi, err := f.Stat()
+	if err != nil || fi.Size() == 0 {
+		return false, err
+	}
+	var last [1]byte
+	if _, err := f.ReadAt(last[:], fi.Size()-1); err != nil {
+		return false, err
+	}
+	return last[0] != '\n', nil
 }

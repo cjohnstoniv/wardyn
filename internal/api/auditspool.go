@@ -73,6 +73,9 @@ type AuditSpool struct {
 	counted    int64
 	moved      bool
 	miscounted bool
+	// dirUnsynced: the directory sync after a deleted spool file was made again failed, and is still owed.
+	// Guarded by mu.
+	dirUnsynced bool
 	// appends counts the Appends that put bytes in the spool since it was opened (Appends).
 	appends atomic.Int64
 	// consumed is the byte offset of the first un-replayed line: everything
@@ -203,7 +206,13 @@ func NewAuditSpool(path string) (*AuditSpool, error) {
 	// store; starting it at zero would replay up to ~50% of the spool as
 	// duplicate audit_events rows. With it, the duplicate bound is the in-flight
 	// batch (a crash between rec.Record succeeding and the on-disk trim).
-	a.seed(spoolFileSize(path))
+	// The size is the open file's own: one that a lookup of the path cannot tell would read as an empty spool.
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	a.seed(fi.Size())
 	a.quarantined.Store(bootQuarantineDepth(a.quarantinePath()))
 	// Said once, at boot, where an operator reads it — not left to be inferred
 	// from a quarantine counter that came back 0 after a deploy. WARN rather
@@ -287,7 +296,8 @@ func (a *AuditSpool) appendLine(ctx context.Context, ev types.AuditEvent, decisi
 	// meant to hold. With the separator the fragment is its own (dropped, counted)
 	// line and this event survives on its own line.
 	payload := append(b, '\n')
-	if a.endsUnterminated() {
+	torn, terr := fileEndsUnterminated(a.f)
+	if torn || terr != nil {
 		payload = append([]byte{'\n'}, payload...)
 	}
 	// A failed Write or Sync may still have put bytes on disk: a short Write
@@ -306,31 +316,13 @@ func (a *AuditSpool) appendLine(ctx context.Context, ev types.AuditEvent, decisi
 		a.lines.Add(1)
 		a.counted += int64(n)
 		a.appends.Add(1)
+		// A separator written without knowing the last byte may be a line of its own, an empty one.
+		a.miscounted = a.miscounted || terr != nil
+	}
+	if werr == nil {
+		werr = a.keepNamed()
 	}
 	return werr
-}
-
-// endsUnterminated reports whether the spool's last on-disk byte is not '\n' —
-// a torn tail. It reads via ReadAt (pread), which O_APPEND leaves unaffected, so
-// the append fd doubles as the probe. Any stat/read error returns false: the
-// safe fallback is to append exactly as before (a healthy or unreadable file is
-// never given a spurious separator).
-func (a *AuditSpool) endsUnterminated() bool {
-	torn, err := fileEndsUnterminated(a.f)
-	return err == nil && torn
-}
-
-// fileEndsUnterminated reports whether f's last byte is not '\n'. An empty file is terminated.
-func fileEndsUnterminated(f *os.File) (bool, error) {
-	fi, err := f.Stat()
-	if err != nil || fi.Size() == 0 {
-		return false, err
-	}
-	var last [1]byte
-	if _, err := f.ReadAt(last[:], fi.Size()-1); err != nil {
-		return false, err
-	}
-	return last[0] != '\n', nil
 }
 
 // auditWriteTimedOut reports whether a store rejection was a WAIT the DATABASE
@@ -669,7 +661,8 @@ func (a *AuditSpool) reclaimAll(size int64) error {
 	// (replay, at-least-once) rather than a stale offset over an empty one.
 	a.saveSpoolCursor()
 	if size > 0 {
-		if err := os.Truncate(a.path, 0); err != nil {
+		// By the open file, not its name: another file at the path holds events nobody replayed.
+		if err := a.f.Truncate(0); err != nil {
 			return err
 		}
 	}
@@ -686,7 +679,7 @@ func (a *AuditSpool) reclaimAll(size int64) error {
 // leave a.f on the unlinked inode, where every later Append would write into a
 // file with no directory entry and return nil — silent loss behind a gauge
 // reading 0, the inverse of this file's "never silently lost" invariant.
-// O_RDWR, not O_WRONLY, so endsUnterminated's ReadAt probe works on the new fd.
+// O_RDWR, not O_WRONLY, so fileEndsUnterminated's ReadAt probe works on the new fd.
 //
 // Caller must hold a.mu.
 func (a *AuditSpool) compact(head [][]byte, tailStart, size int64) error {
@@ -714,7 +707,11 @@ func (a *AuditSpool) compact(head [][]byte, tailStart, size int64) error {
 	// lines that did not. a.consumed is NOT moved here: the rename can still
 	// fail, and the in-memory cursor must describe the file still on disk.
 	a.writeSpoolCursor(0)
-	if err := os.Rename(tmp, a.path); err != nil {
+	err = a.stillAtPath()
+	if err == nil {
+		err = os.Rename(tmp, a.path)
+	}
+	if err != nil {
 		tf.Close()
 		return err
 	}
@@ -773,12 +770,7 @@ func (a *AuditSpool) stageRewrite(tf *os.File, head [][]byte, tailStart, size in
 		}
 	}
 	if tailStart < size {
-		rf, err := os.Open(a.path)
-		if err != nil {
-			return err
-		}
-		defer rf.Close()
-		n, err := io.Copy(w, io.NewSectionReader(rf, tailStart, size-tailStart))
+		n, err := io.Copy(w, io.NewSectionReader(a.f, tailStart, size-tailStart))
 		if err != nil {
 			return err
 		}
@@ -858,7 +850,7 @@ func (a *AuditSpool) Lines() int {
 	return int(n)
 }
 
-// SizeBytes is the spool file's size on disk, 0 for a nil spool or a missing file. Served as the
+// SizeBytes is the spool file's size on disk, 0 for a nil spool or a file whose size cannot be read. Served as the
 // wardyn_audit_spool_bytes gauge on /metrics beside Lines: the file also holds lines already replayed until a
 // compaction, so it can read above what Lines implies. It reads the file's size and takes no lock, for the
 // reason Lines does not.
