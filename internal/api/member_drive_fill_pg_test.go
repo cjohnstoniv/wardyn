@@ -479,6 +479,28 @@ func TestDriveSeed_NoBaseImageFillsOnTheAgentBaseImage_PG(t *testing.T) {
 	}
 }
 
+// A workspace that also carries a folder fills from its repository alone.
+func TestDriveSeed_WorkspaceWithAFolderFills_PG(t *testing.T) {
+	f := newFillPG(t)
+	ws, err := f.pg.CreateWorkspace(context.Background(), types.Workspace{ID: uuid.New(), Name: "ws-" + uuid.NewString()[:6],
+		Status: types.WorkspaceScanned, Sources: []types.WorkspaceSource{
+			{Type: types.WorkspaceSourceTypeRepo, Source: fillPGRepo},
+			{Type: types.WorkspaceSourceTypeLocalDir, Path: "/srv/notes"},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.accepted(f.fillAs(fillPGAlice, f.drive.ID, f.body(ws.ID, fillPGRepo, "")))
+	f.wantEgress() // waits for the sandbox
+	f.rn.mu.Lock()
+	defer f.rn.mu.Unlock()
+	for _, m := range f.rn.lastSpec.Mounts {
+		if m.Source == "/srv/notes" {
+			t.Errorf("the fill mounts the workspace's folder: %+v", m)
+		}
+	}
+}
+
 // newFillQueuePG is the fill fixture over the pool test environment: the person has a drive, a workspace, an own
 // token and a ceiling that pairs the shared github.com secret.
 func newFillQueuePG(t *testing.T) (*queueEnv, *fillPG) {
