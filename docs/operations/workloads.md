@@ -26,7 +26,7 @@
 
 ## The workload file
 
-A file holds one or more YAML or JSON documents, separated by `---`. A field Wardyn does not know is refused, and so is a name used twice in one file.
+A file holds one or more YAML or JSON documents, separated by `---`. A field Wardyn does not know is refused, and so is a name used twice in one file. A number with a leading zero or a base prefix (`010`, `0x1F`) is refused: write it in decimal.
 
 | Field | Meaning |
 |---|---|

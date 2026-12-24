@@ -3,7 +3,7 @@
 - Every governed run resolves to one `RunPolicySpec` — the whole configuration surface.
 - This is the field list; [`examples/policies/`](../examples/policies/) is the worked set, and `wardyn policy render -f <file>` converts YAML→JSON and rejects a misspelled field before you launch.
 - The spec is the same object everywhere: `--policy-file`, `policy set -f`, an inline policy on a create-run request, and `WARDYN_DEFAULT_POLICY`.
-- Unknown fields are refused (`DisallowUnknownFields`), so JSON carries no comments — use YAML if you want them.
+- Unknown fields are refused (`DisallowUnknownFields`), so JSON carries no comments — use YAML if you want them. The CLI keeps a YAML date as written, and refuses a number with a leading zero or base prefix (`0600`, `0x1F`).
 - Source of truth: `types.RunPolicySpec` ([`internal/types/policy.go`](../internal/types/policy.go)); the legal values below are what `validatePolicySpec` ([`internal/api/policy.go`](../internal/api/policy.go)) enforces at write time. A guard test fails if a field here drifts from the struct.
 
 ## See the policy a run got

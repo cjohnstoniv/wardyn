@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -161,5 +163,26 @@ func TestPolicySet_DashReadsTheCommandsInput(t *testing.T) {
 	}
 	if !strings.Contains(sent, `"from-input"`) || !strings.Contains(sent, "example.com") {
 		t.Errorf("the policy sent does not carry the input: %s", sent)
+	}
+}
+
+// Every file reader stores what the file says: a date stays its text, and a number YAML 1.1 reads in another base
+// is refused before anything is sent.
+func TestFileReadersKeepWhatIsWritten(t *testing.T) {
+	got, err := policyToJSON([]byte("name: 2026-12-01\nhold_seconds: 600\n"))
+	if want := `{"hold_seconds":600,"name":"2026-12-01"}`; err != nil || string(got) != want {
+		t.Errorf("policyToJSON = %s, %v, want %s", got, err, want)
+	}
+	const doc = "name: a\nhold_seconds: 0600\n"
+	const want = `the number "0600" is ambiguous`
+	_, policyErr := policyToJSON([]byte(doc))
+	cmd := &cobra.Command{}
+	cmd.SetIn(strings.NewReader(doc))
+	_, workloadErr := readWorkloadDocs(cmd, "-")
+	_, wallsErr := readWallsSpec(strings.NewReader(doc), "-")
+	for reader, err := range map[string]error{"policy": policyErr, "workload": workloadErr, "walls": wallsErr} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s reader: err = %v, want %s", reader, err, want)
+		}
 	}
 }
