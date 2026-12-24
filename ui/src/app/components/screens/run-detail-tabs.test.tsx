@@ -93,6 +93,7 @@ vi.mock("sonner", () => ({ toast: { warning: vi.fn(), error: vi.fn(), success: v
 
 import { RunDetailScreen } from "./run-detail";
 import { toast } from "sonner";
+import { RUN_COCKPIT } from "../wardyn/copy";
 
 beforeEach(() => {
   // review R-07: clears toast.warning/error/success's call history too — the
@@ -389,6 +390,23 @@ describe("RunDetailScreen — Audit tab names a rule-decided tool call", () => {
     expect(await screen.findByText("Decided by rule")).toBeInTheDocument();
     expect(screen.getByText("policy:tool-allow")).toBeInTheDocument();
     expect(screen.queryByText("wardynd:8080")).not.toBeInTheDocument();
+  });
+});
+
+// A trail that could not be read is not a run with no events.
+describe("RunDetailScreen — Audit tab whose read failed", () => {
+  const auditTab = async () => userEvent.setup({ pointerEventsCheck: 0 }).click(await screen.findByRole("tab", { name: /audit/i }));
+
+  it("says so and offers a retry, which reads the trail again", async () => {
+    listAuditMock.mockImplementation((_id: string, action?: unknown) => (action ? Promise.resolve([]) : Promise.reject(new Error("audit store down"))));
+    renderRun({ ...RUN, state: "COMPLETED" });
+    await auditTab();
+    expect(await screen.findByText(RUN_COCKPIT.auditLoadError)).toBeInTheDocument();
+    expect(screen.queryByText("No events yet")).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 events for this run/)).not.toBeInTheDocument();
+    listAuditMock.mockResolvedValue([]);
+    await userEvent.setup({ pointerEventsCheck: 0 }).click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No events yet")).toBeInTheDocument();
   });
 });
 

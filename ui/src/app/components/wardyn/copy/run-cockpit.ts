@@ -212,9 +212,11 @@ export const RUN_COCKPIT = {
   queuedJustJoined: "just joined the line",
   queuedGivesUpIn: (wait: string) => `gives up in ${wait}`,
   queuedGivesUpAt: (time: string) => `gives up at ${time}`,
-  /** The strip's counts when a very long trail's oldest and newest pages leave a gap between them. */
+  /** The counts while part of the run's audit trail is missing: a very long trail's middle, or a read that failed. */
   countsFloor: "at least",
-  countsFloorTitle: "This run's audit trail is longer than one page, so the counts cover its oldest and newest events only.",
+  countsFloorTitle: "Some of this run's audit events aren't loaded here, so the counts may be low.",
+  egressIncomplete: "Some of this run's audit events aren't loaded here, so outbound connections may be missing.",
+  auditLoadError: "Couldn't load this run's audit events.",
   // Only the shortcuts this file actually binds. ⌘K (no command palette
   // exists) and ⌘1..4 (the tabs belong to run-detail-command-bar.tsx) are on
   // the board's strip and deliberately absent here: a hint that lies is worse
@@ -235,10 +237,11 @@ export const RUN_COCKPIT = {
   tileSandbox: "Sandbox",
   tileCredentials: "Credentials",
   tileNoneYet: "None yet",
+  tileUnknown: "Unknown",
   tileNotInspectable: "Not inspectable",
   tileNotAvailable: "Not available",
   tileFilesCount: (n: number) => `${n}`,
-  tileCredentialsValue: (eligible: number, minted: number) => `${eligible} eligible · ${minted} minted`,
+  tileCredentialsValue: (eligible: number, minted: number, floor = false) => `${eligible} eligible · ${floor ? "at least " : ""}${minted} minted`,
 } as const;
 
 // The run page's VM desktop tile and identity card (run-surfaces review).

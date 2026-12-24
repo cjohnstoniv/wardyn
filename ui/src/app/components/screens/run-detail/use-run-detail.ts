@@ -35,6 +35,8 @@ const DETAIL_POLL_MS = 4000;
 const KILL_SETTLE_MS = 120_000;
 // How long a finished run keeps polling for its sandbox's confirmed stop, or after an answer that lost its folder's fate.
 const FOLDER_SETTLE_MS = 120_000;
+// How long after a run ended its page keeps asking for a recording that is not there yet: the upload can land after the end.
+const RECORDING_SETTLE_MS = 120_000;
 
 export type RecordingIndex = "complete" | "failed" | "capped";
 const NO_RECORDING_ROWS: { sessions: AuditEvent[]; desktop: AuditEvent[]; gaps: AuditEvent[] } = { sessions: [], desktop: [], gaps: [] };
@@ -51,6 +53,8 @@ type DetailRead = {
   grants: CredentialGrant[];
   grantsReadable: boolean;
   trail: AuditTrail | null;
+  // Whether the last trail read failed: `trail` is then an earlier answer, or null when none ever landed.
+  trailFailed: boolean;
   recordingRows: typeof NO_RECORDING_ROWS;
   recordingIndex: RecordingIndex;
   // Whether the last recording reads were all whole: then only a new recording row on the trail makes them due.
@@ -123,6 +127,7 @@ async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: 
     grants: g.status === "fulfilled" ? g.value : (prev?.grants ?? NO_GRANTS),
     grantsReadable: g.status === "fulfilled",
     trail: read?.trail ?? held,
+    trailFailed: read === null,
     recordingRows,
     recordingIndex,
     recordingWhole,
@@ -229,8 +234,10 @@ export function useRunDetail(id: string) {
   const grantsReadable = d?.grantsReadable ?? false;
   const trail = d?.trail ?? null;
   const audit = trail?.events ?? NO_EVENTS;
-  // The oldest and newest pages of a very long trail did not meet: counts read off `audit` are a floor.
-  const auditGap = trail?.gap ?? false;
+  const auditFailed = d?.trailFailed ?? false;
+  // The oldest and newest pages of a very long trail did not meet, or its last read failed: counts read off `audit`
+  // are a floor, and none is not zero.
+  const auditGap = auditFailed || (trail?.gap ?? false);
   const egress = React.useMemo(() => (trail ? egressFromAudit(trail.events) : NO_EGRESS), [trail]);
   // The run's recording index, read apart from the general trail so its cap can't crowd it out: the
   // terminal session casts, the saved desktop recordings (by their exact write action, so a desktop's
@@ -377,6 +384,25 @@ export function useRunDetail(id: string) {
   // matches a real (>=1) generation, so any in-flight fetch's callback is
   // permanently a no-op once this component is gone.
   React.useEffect(() => () => { recRequest.current = -1; }, []);
+  // The run's own cast is uploaded as its agent ends, so a read made before that found none. It is asked for again,
+  // with the empty state still up, when the run ends, when a tab opens, and on a poll for RECORDING_SETTLE_MS after the end.
+  const ownCastMissing = wantsRecording && recState === "ready" && recording === null && recKey === id;
+  const recheckOwnCast = () => {
+    if (!ownCastMissing) return undefined;
+    const thisRequest = ++recRequest.current;
+    return recordingsApi.getRecording(id, id).then(
+      (rec) => {
+        if (rec && recRequest.current === thisRequest) setRecording(rec);
+      },
+      () => undefined, // the empty state stays: the next check asks again
+    );
+  };
+  const recheckRef = React.useRef(recheckOwnCast);
+  recheckRef.current = recheckOwnCast;
+  React.useEffect(() => void recheckRef.current(), [terminal, tab]);
+  const justEnded = () => terminal && Math.abs(Date.now() - Date.parse(run?.ended_at ?? "")) < RECORDING_SETTLE_MS;
+  // No timer at all but for that wait; the tick asks the clock again, as nothing renders when the wait runs out.
+  usePoll(() => (justEnded() ? recheckOwnCast() : undefined), ownCastMissing && justEnded() ? DETAIL_POLL_MS : Infinity, false);
 
   // ----- top-level states -----
   const pending = approvals.filter((a) => a.state === "PENDING");
@@ -442,7 +468,7 @@ export function useRunDetail(id: string) {
   usePoll(() => load(false), DETAIL_POLL_MS, terminal && !killSettling && !macOSDiskPending(run) && !folderSettling);
 
   return {
-    run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
+    run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   };

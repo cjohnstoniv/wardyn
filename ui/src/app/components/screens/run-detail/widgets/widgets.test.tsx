@@ -357,6 +357,14 @@ describe("EgressWidget", () => {
     expect(screen.getByText("api.github.com")).toBeInTheDocument();
   });
 
+  it("claims no absence of connections while part of the audit trail is missing", () => {
+    const { rerender } = render(<EgressWidget egress={[]} incomplete heldCount={1} />);
+    expect(screen.getByText(RUN_COCKPIT.egressIncomplete)).toBeInTheDocument();
+    expect(screen.getByTitle("1 held now · at least 0 decisions recorded")).toBeInTheDocument();
+    rerender(<EgressWidget egress={[]} />);
+    expect(screen.getByText("No outbound connections recorded yet.")).toBeInTheDocument();
+  });
+
   it("labels a row a server's sandbox made, and only that row", () => {
     const egress: SpooledEgressDecision[] = [
       { id: "e1", time: new Date().toISOString(), domain: "docs.example.com", decision: "allow", mcp_sandbox: "docs-search" },

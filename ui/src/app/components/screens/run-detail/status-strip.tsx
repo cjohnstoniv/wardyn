@@ -81,14 +81,15 @@ export function RunStatusStrip({ ctx }: { ctx: WidgetContext }) {
   // hidden behind a large allow count (UXR-23). The counts are the same RUN_COCKPIT sentences, joined by " · ".
   const allowed = ctx.egress.filter((e) => e.decision === "allow").length;
   const denied = ctx.egress.filter((e) => e.decision === "deny").length;
+  const floor = ctx.auditGap ? `${RUN_COCKPIT.countsFloor} ` : "";
   const egressParts = [
     ctx.heldCount > 0 && { text: RUN_COCKPIT.held(ctx.heldCount), warn: true },
-    allowed > 0 && { text: RUN_COCKPIT.allow(allowed), warn: false },
-    denied > 0 && { text: RUN_COCKPIT.deny(denied), warn: true },
+    allowed > 0 && { text: floor + RUN_COCKPIT.allow(allowed), warn: false },
+    denied > 0 && { text: floor + RUN_COCKPIT.deny(denied), warn: true },
   ].filter((p): p is { text: string; warn: boolean } => p !== false);
   const egressValue =
     egressParts.length === 0 ? (
-      RUN_COCKPIT.tileNoneYet
+      ctx.auditGap ? RUN_COCKPIT.tileUnknown : RUN_COCKPIT.tileNoneYet
     ) : (
       <>
         {egressParts.map((p, i) => (
@@ -116,7 +117,7 @@ export function RunStatusStrip({ ctx }: { ctx: WidgetContext }) {
       <Tile label={RUN_COCKPIT.tileEgress} value={egressValue} title={egressParts.map((p) => p.text).join(" · ")} tone={egressParts.length === 0 ? "muted" : undefined} />
       <Tile label={RUN_COCKPIT.tileFiles} value={filesValue} tone={filesValue !== undefined && mutedWords.includes(filesValue) ? "muted" : undefined} />
       <Tile label={RUN_COCKPIT.tileSandbox} value={sandboxValue} tone={sandboxValue !== undefined && mutedWords.includes(sandboxValue) ? "muted" : undefined} />
-      <Tile label={RUN_COCKPIT.tileCredentials} value={RUN_COCKPIT.tileCredentialsValue(ctx.grants.length, minted)} />
+      <Tile label={RUN_COCKPIT.tileCredentials} value={RUN_COCKPIT.tileCredentialsValue(ctx.grants.length, minted, ctx.auditGap)} />
     </div>
   );
 }

@@ -59,7 +59,7 @@ import { PolicyRemedy } from "../wardyn/policy-remedy";
 import { CopyButton } from "../wardyn/copy-button";
 import { newRunHref } from "./new-run-flow/draft/new-run-url";
 import { AUDIT } from "./audit-copy";
-import { EmptyState, ErrorState, TableSkeleton, TruncatedNote } from "../wardyn/states";
+import { EmptyState, ErrorState, StaleNote, TableSkeleton, TruncatedNote } from "../wardyn/states";
 import { Refusal } from "../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../wardyn/copy/refusal";
 import { KUBE_CALL_CARD } from "../wardyn/copy/files-review";
@@ -127,7 +127,7 @@ function RunDetailPage({ id }: { id: string }) {
   const principal = usePrincipal();
 
   const {
-    run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
+    run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   } = useRunDetail(id);
@@ -500,7 +500,7 @@ function RunDetailPage({ id }: { id: string }) {
           </TabsContent>
 
           <TabsContent value="audit" className="scroll-thin mt-0 min-h-[12rem] flex-1 overflow-y-auto p-4">
-            <AuditTab events={audit} runId={run.id} policy={run.policy} hasWallPreset={!!run.wall_preset} onMakePolicy={() => setProfileRunId(run.id)} />
+            <AuditTab events={audit} failed={auditFailed} onRetry={() => void load(false)} runId={run.id} policy={run.policy} hasWallPreset={!!run.wall_preset} onMakePolicy={() => setProfileRunId(run.id)} />
           </TabsContent>
 
           <TabsContent value="recording" className="scroll-thin mt-0 min-h-[12rem] flex-1 overflow-y-auto p-4">
@@ -578,12 +578,17 @@ function attachSessions(audit: AuditEvent[]): AuditEvent[] {
 // Audit tab (this run's events)
 function AuditTab({
   events,
+  failed,
+  onRetry,
   runId,
   policy,
   hasWallPreset,
   onMakePolicy,
 }: {
   events: AuditEvent[];
+  /** The latest read of the trail failed: `events` may be old, and none is not "no events". */
+  failed: boolean;
+  onRetry: () => void;
   runId: string;
   /** The run's own policy (GET /runs/{id}), never /me: an admin viewing someone
    *  else's run must see that run's owner, not their own. */
@@ -598,7 +603,7 @@ function AuditTab({
     <div className="max-w-4xl">
       <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <ScrollText className="size-3.5" />
-        Append-only · {events.length} event{events.length === 1 ? "" : "s"} for this run
+        Append-only{failed && events.length === 0 ? "" : ` · ${events.length} event${events.length === 1 ? "" : "s"} for this run`}
         {/* W25-W25.2-3: carry the run, so the full feed opens scoped to it.
             M-1b: the full-page Audit screen is Admin view only now
             (/admin/audit), so the link renders only for the tier that screen
@@ -624,12 +629,17 @@ function AuditTab({
         Showing the first {LIST_LIMIT} events for this run (truncated, oldest-first) — later events may
         be missing.
       </TruncatedNote>
-      {events.length === 0 ? (
+      {failed && events.length === 0 ? (
+        <div className="rounded-xl border border-border bg-card">
+          <ErrorState message={RUN_COCKPIT.auditLoadError} onRetry={onRetry} />
+        </div>
+      ) : events.length === 0 ? (
         <div className="rounded-xl border border-border bg-card">
           <EmptyState icon={ScrollText} title="No events yet" description="This run has not recorded any audit events." />
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
+          {failed && <StaleNote onRetry={onRetry} />}
           <div className="divide-y divide-border">
             {events.map((e) => {
               const signing = awsSigningLine(e);

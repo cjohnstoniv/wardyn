@@ -39,7 +39,15 @@ vi.mock("../../../lib/api/audit", async (importOriginal) => ({
     },
   },
 }));
-vi.mock("../../../lib/api/recordings", () => ({ recordings: { getRecording: () => Promise.resolve(null) } }));
+const cast = vi.hoisted(() => ({ calls: 0, fn: (): Promise<unknown> => Promise.resolve(undefined) }));
+vi.mock("../../../lib/api/recordings", () => ({
+  recordings: {
+    getRecording: () => {
+      cast.calls++;
+      return cast.fn();
+    },
+  },
+}));
 vi.mock("../../../lib/api/health", () => ({ health: { health: () => Promise.resolve({}) } }));
 
 import { HttpError } from "../../../lib/api/core";
@@ -60,6 +68,8 @@ function hook(id = "run-1") {
 }
 
 beforeEach(() => {
+  cast.calls = 0;
+  cast.fn = () => Promise.resolve(undefined);
   getRun.calls = 0;
   getRun.fn = runIn("RUNNING", "first");
   grants.fn = () => Promise.resolve([]);
@@ -157,6 +167,19 @@ describe("useRunDetail reads", () => {
     });
     expect(result.current.status).toBe("ready");
     expect(result.current.audit.map((e) => e.id)).toEqual(["a1"]);
+    expect([result.current.auditFailed, result.current.auditGap]).toEqual([true, true]);
+  });
+
+  it("a first trail read that failed is not an empty trail, and the next good read clears it", async () => {
+    audit.fn = (f) => (f === undefined ? Promise.reject(new Error("audit store down")) : Promise.resolve([]));
+    const { result } = hook();
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect([result.current.audit.length, result.current.auditFailed, result.current.auditGap]).toEqual([0, true, true]);
+    audit.fn = () => Promise.resolve([]);
+    await act(async () => {
+      await result.current.load(false);
+    });
+    expect([result.current.audit.length, result.current.auditFailed, result.current.auditGap]).toEqual([0, false, false]);
   });
 
   it("a failed grants read keeps the last grants", async () => {
@@ -211,6 +234,65 @@ describe("useRunDetail reads", () => {
     const second = hook();
     expect(second.result.current.status).toBe("loading");
     expect(second.result.current.run).toBeUndefined();
+  });
+});
+
+describe("useRunDetail own recording", () => {
+  const CAST = { run_id: "run-1", events: [] };
+  const openedEmpty = async () => {
+    const h = hook();
+    await waitFor(() => expect(h.result.current.status).toBe("ready"));
+    act(() => h.result.current.setTab("recording"));
+    await waitFor(() => expect(h.result.current.recState).toBe("ready"));
+    await settle();
+    expect(h.result.current.recording).toBeNull();
+    return h;
+  };
+
+  it("one that was not there yet is read again when the run ends", async () => {
+    const { result } = await openedEmpty();
+    cast.fn = () => Promise.resolve(CAST);
+    getRun.fn = runIn("COMPLETED", "first");
+    await act(async () => {
+      await result.current.load(false);
+    });
+    await waitFor(() => expect(result.current.recording).toEqual(CAST));
+  });
+
+  it("one that was not there yet is read again when the tab is opened again, and a found one is not", async () => {
+    getRun.fn = runIn("COMPLETED", "first");
+    const { result } = await openedEmpty();
+    act(() => result.current.setTab("audit"));
+    cast.fn = () => Promise.resolve(CAST);
+    act(() => result.current.setTab("recording"));
+    await waitFor(() => expect(result.current.recording).toEqual(CAST));
+    const calls = cast.calls;
+    act(() => result.current.setTab("audit"));
+    act(() => result.current.setTab("recording"));
+    await settle();
+    expect(cast.calls).toBe(calls);
+  });
+
+  it("one uploaded just after the end is found by the poll, and a run that ended long ago is not polled", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const endedAgo = (ms: number) => (id: string) =>
+        Promise.resolve({ id, state: "COMPLETED", task: "first", agent: "a", ended_at: new Date(Date.now() - ms).toISOString() });
+      getRun.fn = endedAgo(600_000);
+      const old = await openedEmpty();
+      const calls = cast.calls;
+      await act(async () => void (await vi.advanceTimersByTimeAsync(9_000)));
+      expect(cast.calls).toBe(calls);
+      old.unmount();
+
+      getRun.fn = endedAgo(1_000);
+      const { result } = await openedEmpty();
+      cast.fn = () => Promise.resolve(CAST);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+      expect(result.current.recording).toEqual(CAST);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

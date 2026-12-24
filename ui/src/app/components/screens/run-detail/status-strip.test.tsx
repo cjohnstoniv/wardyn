@@ -71,6 +71,15 @@ describe("RunStatusStrip (#3038)", () => {
     expect(await tile("Files").findByText("None yet")).toBeInTheDocument();
   });
 
+  it("counts are a floor, and no egress is Unknown, while part of the audit trail is missing", () => {
+    const { unmount } = render(<RunStatusStrip ctx={ctx({ auditGap: true })} />);
+    expect(tile("Egress").getByText("Unknown")).toBeInTheDocument();
+    expect(tile("Credentials").getByText("0 eligible · at least 0 minted")).toBeInTheDocument();
+    unmount();
+    render(<RunStatusStrip ctx={ctx({ auditGap: true, egress: [{ decision: "allow" }] as unknown as WidgetContext["egress"] })} />);
+    expect(tile("Egress").getByText("at least 1 allow")).toBeInTheDocument();
+  });
+
   it("Egress says None yet with nothing recorded", async () => {
     render(<RunStatusStrip ctx={ctx({ evidence: { files: 0, sandbox: null } })} />);
     expect(tile("Egress").getByText("None yet")).toBeInTheDocument();
