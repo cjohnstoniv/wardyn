@@ -86,8 +86,11 @@ func (s *Server) handleAppTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	// Member-stamped whoever mints it: no role reaches an inbound app, so the enter's owner rule asks the
 	// same question this route did.
-	s.issueAttachTicket(w, r, store.AttachTicket{RunID: run.ID, ActorType: at, Principal: principal, Role: oidc.RoleUser,
-		Caller: caller, App: app.Name}, authorizedAt)
+	t := store.AttachTicket{RunID: run.ID, ActorType: at, Principal: principal, Role: oidc.RoleUser, Caller: caller, App: app.Name}
+	if caller == "" && !mayEnterRun(run, principal, false) {
+		t.SponsorService = sponsoredService(run) // the insert holds the identity to this sponsor (MintAttachTicket)
+	}
+	s.issueAttachTicket(w, r, t, authorizedAt)
 }
 
 // uiTicketMayEnter is the gateway enter's entry rule for a redeemed ticket. A ticket minted for one app opens

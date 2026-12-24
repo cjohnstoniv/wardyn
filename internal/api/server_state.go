@@ -96,6 +96,7 @@ type Server struct {
 	authorityTest  attachAuthorityTimings // per-server test overrides, the same shape as pingEvery
 	sessionBudgets sessionBudgetState     // the site's open-session budget as last read, and the tests' overrides (session_budget.go)
 	attachRuns     attachRunWatchState    // the shared run read every open attach socket's re-check uses (attach_run_watch.go)
+	sponsorMoves   sponsorRecheck         // wakes the open sessions when a sponsorship ends (sponsor_recheck.go)
 	// localAttachSubs (localAttachSubFor) and localCovered (promotionCovered) replace a local attach's substrate and corpus proof; queueRace runs at each queueRace* point (queueRaceAt). Tests only.
 	localAttachSubs func(id uuid.UUID) localAttachSub
 	localCovered    func(runID uuid.UUID) bool

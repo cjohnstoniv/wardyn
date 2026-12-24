@@ -201,6 +201,9 @@ func applyServiceIdentityChange(s *Server, r *http.Request, q store.Querier, ch 
 	return govApplied{action: "service_identity.update", target: changed.After.Principal(), data: serviceUpdateAuditData(changed),
 		afterCommit: func() map[string]any {
 			after := changed.After
+			if after.Sponsor != changed.Before.Sponsor {
+				s.sponsorsChanged()
+			}
 			if s.withServiceState(r, &after) != nil {
 				after.State = after.BaseState()
 			}
@@ -345,6 +348,7 @@ func (s *Server) applyServiceSponsorRemove(r *http.Request, q store.Querier, ch 
 	}
 	return govApplied{action: "service_identity.sponsor.remove", target: removal.After.Principal(), data: serviceSponsorRemoveData(person, removal),
 		afterCommit: func() map[string]any {
+			s.sponsorsChanged()
 			ended, left, err := s.endRunsOfRemovedSponsor(r, removal.After, person)
 			data := map[string]any{"runs_ended": ended}
 			if err != nil {
