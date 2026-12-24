@@ -8,9 +8,9 @@ run-name: ${{ inputs.dispatch_id && format('Nightly (full-stack e2e) [{0}]', inp
 # security e2e (test/e2e/e2e.sh) and the docker-tagged report suite.
 # Runs nightly and on manual dispatch. A failure in a watched lane (notify-new-lanes' needs) is a real
 # regression in the end-to-end security invariants (L0 egress, metadata block, kill cascade, brokered
-# credentials, recording delivery). e2e-live, the job that runs test/e2e/e2e.sh, is not watched: it carries
-# two known failures (see notify-new-lanes), is skipped for scope=candidate and is not in release.yml's
-# watched list, so its colour proves nothing and its FAIL lines must be read in the log.
+# credentials, recording delivery). e2e-live, the job that runs test/e2e/e2e.sh, holds no release: it is skipped
+# for scope=candidate and is not in release.yml's watched list until a nightly shows it green. A red there opens
+# an issue of its own (notify-unwatched-lanes).
 
 on:
   schedule:
@@ -88,8 +88,8 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "3"
 
 # Every job sets timeout-minutes, at least twice its measured maximum (docs/REPO-CI.md).
-# e2e-live failed in every nightly measured, so no green duration exists for it and its
-# limit is wider still; docker-tagged-live's limit comes from its green runs (see its comment).
+# e2e-live failed in every nightly measured for that table, so no green duration exists for it and
+# its limit is wider still; docker-tagged-live's limit comes from its green runs (see its comment).
 jobs:
   e2e-live:
     if: inputs.scope != 'candidate'
@@ -3249,17 +3249,10 @@ jobs:
   # red nightly blocked nothing and told nobody.
   #
   # SCOPED TO EVERY LANE WITH NO CHARACTERISED NOISE — which is every job in this
-  # workflow except `e2e-live`. The flagship `e2e-live` job's failure is now
-  # CHARACTERISED (T-06, #666) as TWO known-fails, not one: step (i) fails
-  # because no model credential resolves for "claude-code" in the nightly
-  # estate, so the run never exits and its recording is never delivered
-  # (#965); step (g), the OIDC login flow, separately fails behind a curl
-  # blank-argument error in its own helper script, unrelated to the model
-  # credential (#1181). Wiring a notification to e2e-live before both close
-  # would fire every night, and an alert that always fires is one everybody
-  # filters by week two — the same end state as no alert, reached
-  # expensively. Add e2e-live to notify-new-lanes' needs: once #965 and
-  # #1181 both close.
+  # workflow except NOTIFY_EXEMPT's in scripts/test-repo-guards.sh. `e2e-live` and
+  # the lanes there with a date have a notifier of their own, notify-unwatched-lanes:
+  # one issue per red lane, and no release held. A lane that has gone green on a
+  # nightly moves from its needs to notify-new-lanes' and release.yml's watched=.
   #
   # It was scoped to two lanes for the same reason and never widened as lanes
   # were added, so six of eight failed SILENTLY — `test-drive` included, the only
@@ -4369,10 +4362,37 @@ jobs:
             body=$(printf '%s\n' \
               "One of the nightly lanes this job watches failed: $(jq -r 'keys | join(", ")' <<<"$NEEDS_JSON")." \
               "" \
-              "None of them shares the pre-existing failures of the older e2e-live job (deliberately not watched here)." \
+              "A red in any of them also holds a release." \
               "" \
               "Failed in this run: ${failed:-no job reported failure}" \
               "" \
               "Run: $RUN_URL")
             gh issue create --title "$title" --body "$body"
           fi
+
+  # Lanes that hold no release (scripts/test-repo-guards.sh, NOTIFY_EXEMPT) but whose red must still be read:
+  # each red lane opens one issue of its own. An open one is left as it is, so a lane that stays red does not
+  # add a comment every night (#4787, #4696).
+  notify-unwatched-lanes:
+    needs: [e2e-live, cp-outage-compose, cp-outage-weekly, kind-outage-recover-walk, outage-recover-docker-weekly, kind-readonly-root-operator-images]
+    # main only: a workflow_dispatch on any other branch must not open an issue about main.
+    if: failure() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue for each red lane that has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          for lane in $(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS_JSON"); do
+            title="nightly: $lane is failing"
+            existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+            [ -z "$existing" ] || { echo "$lane: already open as #$existing"; continue; }
+            gh issue create --title "$title" --body "The nightly job $lane failed. It does not hold a release, so read its log: $RUN_URL"
+          done

@@ -352,10 +352,9 @@ jobs:
               echo "The images are rebuilt at the tag. To promote instead, dispatch a nightly on the candidate and wait for it to go green, then re-run this workflow."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-      # The nightly RUN's own conclusion is never success: e2e-live (known-fail,
-      # #965 + the OIDC-flow issue nightly.yml's own comment names) and
-      # migration-merge-check (red by design, scripts/test-repo-guards.sh's
-      # guard 1 comment) are red on purpose and carry no error-tolerant step
+      # The nightly RUN's own conclusion need not be success: e2e-live (not watched
+      # until a nightly shows it green) and migration-merge-check (red by design,
+      # scripts/test-repo-guards.sh's guard 1 comment) carry no error-tolerant step
       # override. So the script judges the WATCHED jobs individually instead of
       # the run's conclusion. The list must stay identical to nightly.yml's
       # notify-new-lanes.needs (the set nightly.yml itself treats as "no

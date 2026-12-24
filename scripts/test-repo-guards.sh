@@ -108,8 +108,8 @@ bad() { echo "FAIL: $*" >&2; fail=1; }
 ok()  { echo "ok: $*"; }
 
 # ── 1. nightly notification coverage ─────────────────────────────────────────
-# e2e-live is the ONE deliberate exemption (known-fail, tracked in #965 and
-# #1181 — see nightly.yml's own comment). notify-new-lanes cannot need itself.
+# e2e-live joins once a nightly shows it green; until then it and every job with a date below are in
+# notify-unwatched-lanes' needs, which opens an issue for a red one. No notify job can need itself.
 # migration-merge-check is exempt too: it is red from its first run
 # and will stay red for as long as the lead renumbers migrations at merge
 # time (a live dry run found 0069 claimed by several open PRs) — its own red
@@ -157,7 +157,7 @@ NIGHTLY=.github/workflows/nightly.yml
 # runs and fits train-suites' 180-minute wait).
 # outage-recover-docker-weekly: the 70-minute docker outage walk, on Sundays and dispatches like cp-outage-weekly; same promotion rule, date below.
 # kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; green on both legs on a dispatched hosted run (49180985720), not yet on a scheduled one, so same promotion rule, date below.
-NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images"
+NOTIFY_EXEMPT="e2e-live notify-new-lanes notify-unwatched-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images"
 # A job waiting on the promotion rule above carries a date here, job=YYYY-MM-DD, at most 14 days out
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
@@ -182,13 +182,23 @@ notify_exempt_until_problems() {
     done
 }
 jobs="$(awk '/^jobs:/{j=1;next} j && /^  [a-z0-9-]+:$/{gsub(/[ :]/,"");print}' "$NIGHTLY" | tr '\n' ' ')"
-needs="$(awk '/^  notify-new-lanes:$/{n=1;next} n && /^    needs:/{print;exit}' "$NIGHTLY")"
-[ -n "$needs" ] || bad "$NIGHTLY: notify-new-lanes has no needs: line"
+notify_needs() {  # <notify job>: its one-line needs list, each name between spaces
+    awk -v j="  $1:" '$0==j{n=1;next} n && /^    needs:/{gsub(/needs:|[][,]/," ");print;exit}' "$NIGHTLY"
+}
+needs="$(notify_needs notify-new-lanes) "
+[ "$needs" != " " ] || bad "$NIGHTLY: notify-new-lanes has no needs: line"
 for job in $jobs; do
     case " $NOTIFY_EXEMPT " in *" $job "*) continue ;; esac
     case "$needs" in
-        *"$job"*) ;;
+        *" $job "*) ;;
         *) bad "$NIGHTLY: job '$job' is not in notify-new-lanes' needs: — it fails silently. Add it, or add it to NOTIFY_EXEMPT here with the reason." ;;
+    esac
+done
+# A lane that is only waiting to be watched must not fail silently meanwhile: it has the other notifier.
+for job in e2e-live $(sed 's/=[^ ]*//g' <<<"$NOTIFY_EXEMPT_UNTIL"); do
+    case "$needs$(notify_needs notify-unwatched-lanes) " in
+        *" $job "*) ;;
+        *) bad "$NIGHTLY: job '$job' is in neither notify-new-lanes' nor notify-unwatched-lanes' needs: — it fails silently" ;;
     esac
 done
 # …and the exemption list must not rot into a licence for a job that is gone.
