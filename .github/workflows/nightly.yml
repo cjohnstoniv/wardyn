@@ -391,6 +391,21 @@ jobs:
           sudo systemctl restart docker
           docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc-trace")' >/dev/null
           go test -count=1 -run '^TestGvisorMonitorLive$' -v ./cmd/wardyn-tetragon-ingest/ 2>&1 | tee test/reports/e2e/cc2-gvisor-monitor.log
+      # Codex's own sandbox under gVisor: the real codex-cli image, held to workspace-write by the requirements file.
+      # Read-only does not start at CC2 (agentpolicy.CodexSandboxStarts), so the grep asks for workspace-write's pass
+      # and a skipped test fails the step. Never run on a hosted runner before, so a release candidate skips it.
+      - name: Codex holds to its sandbox mode at CC2
+        if: inputs.scope != 'candidate'
+        env:
+          WARDYN_TEST_DOCKER: "1"
+          WARDYN_TEST_CODEX_IMAGE: wardyn/agent-codex-cli:local
+          WARDYN_TEST_HARNESS_SANDBOX_CLASS: CC2
+        shell: bash # pipefail — see the e2e-live job above
+        run: |
+          docker build -f deploy/images/codex-cli/Dockerfile -t "$WARDYN_TEST_CODEX_IMAGE" .
+          log=test/reports/e2e/cc2-codex-sandbox.log
+          go test -tags docker -count=1 -timeout 10m -v -run '^TestHarnessSandbox_CodexHoldsToItsMode$' ./test/conformance/ 2>&1 | tee "$log"
+          grep -q -- '--- PASS: TestHarnessSandbox_CodexHoldsToItsMode/workspace-write' "$log" || { echo "::error::the Codex sandbox test did not run"; exit 1; }
       - name: Upload CC2 results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
