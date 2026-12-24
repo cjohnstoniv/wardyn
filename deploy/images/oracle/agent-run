@@ -37,8 +37,11 @@ set -u
 # install_mitm_ca writes; without this the task's curl fails on a missing
 # bundle. The lib is bash; this script is sh, so run it in a bash child — it
 # only writes files. No-op when no bundle was delivered.
-if [ -n "${WARDYN_MITM_CA_PEM:-}" ] && [ -f /usr/local/bin/agent-run-lib.sh ] && command -v bash >/dev/null 2>&1; then
-    bash -c '. /usr/local/bin/agent-run-lib.sh; install_mitm_ca' || true
+if [ -n "${WARDYN_MITM_CA_PEM:-}" ]; then
+    bash -c '. /usr/local/bin/agent-run-lib.sh; install_mitm_ca'
+    if [ ! -s "${CURL_CA_BUNDLE:-/tmp/wardyn/ca-bundle.pem}" ]; then
+        echo "agent-run: WARNING the run's CA bundle was not installed; TLS requests to inspected hosts will fail" >&2
+    fi
 fi
 
 # ── selftest ─────────────────────────────────────────────────────────────────
