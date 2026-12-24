@@ -56,10 +56,10 @@ func TestLocalEligibility_ResidentNeedsPolicyAndPosture(t *testing.T) {
 			}
 		})
 	}
-	// The detail names every unmet field and the requirement; a posture never judged says why, at launch
-	// and on a runner chosen at dispatch or revive that has not reported its posture.
+	// The detail names every unmet field and the requirement; a runner chosen at dispatch or
+	// revive that has not reported its posture says why.
 	const requires = " (requires mdm_managed, disk_encrypted, os_min darwin 15.1)"
-	const unreported = "posture: no reported posture to judge. At launch no runner is chosen yet. A runner that reports no posture fails every posture requirement, so a delivery policy with require_posture refuses"
+	const unreported = "posture: no reported posture to judge. A runner that reports no posture fails every posture requirement, so a delivery policy with require_posture refuses"
 	for _, tc := range []struct {
 		name    string
 		posture *types.RunnerPosture
@@ -80,6 +80,40 @@ func TestLocalEligibility_ResidentNeedsPolicyAndPosture(t *testing.T) {
 		_, r := LocalEligibility(p)
 		if r == nil || r.Reason != ReasonRunnerPostureUnmet || r.Detail != tc.want {
 			t.Errorf("%s: %+v\n want %q", tc.name, r, tc.want)
+		}
+	}
+}
+
+// Before a runner is chosen its posture cannot be judged, so the plan is admitted and dispatch judges the runner
+// it got. Only that check waits: the mode and the floor still refuse, as does an org_cluster runner, which never
+// reports a posture, and a posture that is known.
+func TestLocalEligibility_PostureLaterSkipsOnlyThePostureCheck(t *testing.T) {
+	req := &PostureRequirement{MDMManaged: true}
+	resident := ClassPolicy{Mode: ModeRunnerResident, RequirePosture: req}
+	for _, tc := range []struct {
+		name    string
+		cp      ClassPolicy
+		posture *types.RunnerPosture
+		trust   types.RunnerTrustClass
+		floor   types.ConfinementClass
+		want    Reason
+	}{
+		{"personal", resident, nil, types.RunnerTrustPersonal, "", ""},
+		{"managed device", resident, nil, types.RunnerTrustManagedDevice, "", ""},
+		{"org_cluster", resident, nil, types.RunnerTrustOrgCluster, "", ReasonRunnerPostureUnmet},
+		{"mode refuse", ClassPolicy{Mode: ModeRefuse}, nil, types.RunnerTrustPersonal, "", ReasonPlacementCredential},
+		{"floor", resident, nil, types.RunnerTrustPersonal, types.CC3, ReasonRunnerPostureUnmet},
+		{"known and unmet", resident, &types.RunnerPosture{OS: "linux"}, types.RunnerTrustPersonal, "", ReasonRunnerPostureUnmet},
+	} {
+		p := residentPlan(tc.cp, tc.posture)
+		p.Trust, p.ConfinementFloor, p.PostureLater = tc.trust, tc.floor, true
+		_, r := LocalEligibility(p)
+		if (r == nil) != (tc.want == "") || r != nil && r.Reason != tc.want {
+			t.Errorf("%s: %+v, want %q", tc.name, r, tc.want)
+		}
+		p.PostureLater = false
+		if _, r := LocalEligibility(p); r == nil {
+			t.Errorf("%s: admitted at a door that judges a chosen runner", tc.name)
 		}
 	}
 }

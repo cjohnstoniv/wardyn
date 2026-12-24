@@ -740,7 +740,7 @@ New governance target `local_credential_delivery`, written through the governanc
 | Writer | `isSecurityOperator`; four-eyes where enabled |
 | Default | Every class absent means `refuse` |
 | Class keys | The closed set in [§7.2](#72-per-kind-bounds); an unknown key is `400` |
-| `require_posture` | Only on `runner_resident`; fields `mdm_managed`, `disk_encrypted` (booleans) and `os_min` (per-OS minimum version). At create no runner is bound yet, so a nil posture refuses every class that requires one |
+| `require_posture` | Only on `runner_resident`; fields `mdm_managed`, `disk_encrypted` (booleans) and `os_min` (per-OS minimum version). At create no runner is bound yet, so dispatch judges it on the bound runner |
 | Validation | A mode outside its class's bounds is `400`; `cloud_sts` and `oauth_subscription` are not writable |
 | Audit | `credential.delivery.write` with `before` / `after` |
 | Per run | `run.create` records `delivery: [{grant_id, class, mode, posture?}]`; grants persist `credential_grants.delivery` |

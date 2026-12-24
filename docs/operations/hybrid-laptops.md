@@ -51,7 +51,7 @@
 - `via_org` does not carry an MCP server's header credential: a run whose MCP server uses one the organisation shares is refused on your runner (`placement_credential`).
 - An MCP server or Bedrock provider that sends your organisation's run identity runs only on the organisation's remote-hosted runners: no runner relays its token mint.
 - A run carrying one is refused on any runner, your own or your organisation's self-hosted one, at Review, preflight and create (`placement_credential`), naming every such server or provider. A key or `custom_endpoint` provider sending it is named the same way.
-- An admin can set a credential class to `runner_resident` with a `require_posture` (`mdm_managed`, `disk_encrypted`, `os_min`).
+- An admin can set a credential class to `runner_resident` with a `require_posture` (`mdm_managed`, `disk_encrypted`, `os_min`). It is judged once the run has its runner: a laptop that misses it ends the run at dispatch.
 - A claimed laptop runner's trust class is `personal`. A security operator can mark it `managed_device` (`wardyn runner trust <runner-id> managed_device --reason "<why>"`, held for a second person under four-eyes); the runner itself never sets it.
 - The delivery policy's `by_trust` sets a class's mode for one trust class, so `runner_resident` can be limited to `managed_device` runners. `via_org` is never set per trust class.
 - The runner reports its posture when it connects and again when it changes. A root-owned posture file from your MDM wins over the runner's own probe: `/etc/wardyn/posture.json` on Linux and `/Library/Application Support/Wardyn/posture.json` on macOS.
