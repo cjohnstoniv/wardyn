@@ -23,10 +23,11 @@ func unsealedPin(t *testing.T, actorType types.ActorType, actor string) []byte {
 	return raw
 }
 
-// With a key service configured, a human actor's pinned payload is always sealed, so an unsealed one is refused
-// (a database writer's plaintext actor is never chained as an audit event); a system actor's stays unsealed, and
+// With a key service configured, a human actor's pinned payload is always sealed, so an unsealed one, pinned
+// before there was a key service or written by someone else, counts as no payload: its name is never chained as an
+// audit event, and the step is not held up; a system actor's stays unsealed, and
 // with no key service any actor's is.
-func TestOpenPinned_UnsealedHumanRefusedWithKeyService(t *testing.T) {
+func TestOpenPinned_UnsealedHumanNotUsedWithKeyService(t *testing.T) {
 	step := pinnedRow{jobID: uuid.New(), kind: store.JobKindSuspend, eventID: uuid.New()}
 	srv := newHarness(t).srv
 
@@ -35,8 +36,8 @@ func TestOpenPinned_UnsealedHumanRefusedWithKeyService(t *testing.T) {
 	}
 
 	srv.cfg.SubjectKeys = subjectkey.New(nil, subjectkey.Resolver{})
-	if p, st, err := srv.openPinned(t.Context(), step, unsealedPin(t, types.ActorHuman, "mallory")); err == nil || st != pinAbsent || p.Actor != "" {
-		t.Errorf("key service, unsealed human actor: actor %q state %v err %v, want it refused", p.Actor, st, err)
+	if p, st, err := srv.openPinned(t.Context(), step, unsealedPin(t, types.ActorHuman, "mallory")); err != nil || st != pinAbsent || p.Actor != "" || p.Data != nil {
+		t.Errorf("key service, unsealed human actor: actor %q state %v err %v, want no payload and no error", p.Actor, st, err)
 	}
 	if p, st, err := srv.openPinned(t.Context(), step, unsealedPin(t, types.ActorSystem, portalLifecycleActor)); err != nil || st != pinOpen || p.Actor != portalLifecycleActor {
 		t.Errorf("key service, system actor: actor %q state %v err %v, want it open as written", p.Actor, st, err)

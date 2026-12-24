@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -108,14 +109,15 @@ func (s *Server) pinOwner(ctx context.Context, actor string) (string, error) {
 type pinState int
 
 const (
-	pinAbsent pinState = iota // no payload: the row holds none (a pin made before payloads were held)
+	pinAbsent pinState = iota // no payload to use: the row holds none (a pin made before payloads were held), or an unsealed person's
 	pinOpen                   // the first attempt's payload
 	pinErased                 // sealed under a key that was destroyed: the person it names was erased
 )
 
 // openPinned is the payload a ledger row holds, and what became of it. step is the row it was sealed for. With a key
-// service configured a human actor's payload is always sealed, so an unsealed one is not what sealPinned wrote and
-// is refused, as a payload that fails to open is.
+// service configured a human actor's payload is always sealed, so an unsealed one was pinned before there was one, or
+// is not what sealPinned wrote. The two look alike, so the name on it is never used: it counts as no payload, as a
+// row that holds none does, and the step can still finish. A payload that fails to open is refused.
 func (s *Server) openPinned(ctx context.Context, step pinnedRow, raw []byte) (p pinnedPayload, st pinState, err error) {
 	if len(raw) == 0 {
 		return p, pinAbsent, nil
@@ -129,7 +131,8 @@ func (s *Server) openPinned(ctx context.Context, step pinnedRow, raw []byte) (p 
 			return p, pinAbsent, nil
 		}
 		if env.ActorType == types.ActorHuman && s.cfg.SubjectKeys != nil {
-			return p, pinAbsent, errors.New("a pinned audit event names a human actor and is not sealed")
+			slog.WarnContext(ctx, "api: a pinned audit event names a person and is not sealed; its actor is not used", "job_id", step.jobID, "kind", step.kind)
+			return p, pinAbsent, nil
 		}
 		return pinnedPayload{ActorType: env.ActorType, Actor: env.Actor, Data: env.Data}, pinOpen, nil
 	}
