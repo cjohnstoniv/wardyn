@@ -240,7 +240,7 @@ SH
 chmod +x "${stub}/go"
 floor_run() { # <suite> <events file> [VAR=val ...]: runs test-report.sh on the replayed events, prints its log
   local suite="$1" events="$2"; shift 2
-  (cd "${tmp}/q" && env -u WARDYN_TEST_DOCKER -u WARDYN_TEST_K8S -u WARDYN_TEST_K8S_AGENT_SANDBOX -u WARDYN_TEST_PG \
+  (cd "${tmp}/q" && env -u WARDYN_TEST_DOCKER -u WARDYN_TEST_K8S -u WARDYN_TEST_K8S_AGENT_SANDBOX -u WARDYN_TEST_K8S_KIND -u WARDYN_TEST_PG \
     -u WARDYN_TEST_REPORT_SKIP_FLOOR -u GITHUB_ACTIONS \
     PATH="${stub}:${PATH}" STUB_EVENTS="${events}" WARDYN_GO_QUARANTINE="${tmp}/none.txt" \
     WARDYN_TEST_REPORT_NAME="${report}" WARDYN_TEST_REPORT_COVER=0 "$@" "${REPO_ROOT}/scripts/test-report.sh" "${suite}" ./... 2>&1)
@@ -319,8 +319,7 @@ l0_names=(TestL0_MetadataUnreachable TestL0_ProxyIsSoleEgressPath TestL0_NoDNSEx
 vm_names=(TestLinuxVMSandbox TestLinuxVMSandbox/ForwardDialsGuestLoopbackOnly TestLinuxVMSandbox/HostRulesJudgedInTheGuest TestLinuxVMDrives)
 sandbox_names=(TestAgentSandboxGoneAfterTeardown TestAgentSandboxNetworkPolicyFirst)
 gated_names=(TestGatedStartGrantWithoutRestart TestGatedStartGrantWithoutRestart/GrantHoldsWithoutARestart
-  TestGatedStartGrantWithoutRestart/RevocationRefusesAndStays TestGatedStartGrantWithoutRestart/GrantAgain
-  TestConformanceK8s/LiveProxyNarrow/ProxyContainerRestart)
+  TestGatedStartGrantWithoutRestart/RevocationRefusesAndStays TestGatedStartGrantWithoutRestart/GrantAgain)
 
 floor_each "conformance-docker" conformance-docker WARDYN_TEST_DOCKER=1 "${docker_names[@]}"
 floor_each "conformance-k8s" conformance-k8s WARDYN_TEST_K8S=1 "${k8s_names[@]}" "${eph_names[@]}" "${gated_names[@]}"
@@ -332,6 +331,13 @@ ok "floor AGENT_SANDBOX: each of its ${#sandbox_names[@]} names must pass (skipp
 floor_events "${tmp}/floor.json" conformance-k8s - "${k8s_names[@]}" "${eph_names[@]}" "${gated_names[@]}"
 log="$(floor_run conformance-k8s "${tmp}/floor.json" WARDYN_TEST_K8S=1)" || fail "AGENT_SANDBOX unset: the pair must not be required, got: ${log}"
 ok "floor AGENT_SANDBOX: the pair is not required while WARDYN_TEST_K8S_AGENT_SANDBOX is unset"
+# The proxy container restart needs a kind node: the run above passed without it, a run that declares kind must pass it,
+# and ci.yml's conformance-k8s job declares it and names its cluster.
+floor_case "KIND" conformance-k8s TestConformanceK8s/LiveProxyNarrow/ProxyContainerRestart "WARDYN_TEST_K8S=1 WARDYN_TEST_K8S_KIND=1" \
+  "${k8s_names[@]}" "${eph_names[@]}" "${gated_names[@]}" TestConformanceK8s/LiveProxyNarrow/ProxyContainerRestart
+kind_env="$(yq -r '.jobs["conformance-k8s"].steps[] | select(.run == "make test-conformance-k8s") | .env.WARDYN_TEST_K8S_KIND + " " + .env.WARDYN_TEST_K8S_KIND_CLUSTER' "${wf}/ci.yml")"
+[ "${kind_env}" = "1 wardyn-conformance-k8s" ] || fail "ci.yml's conformance-k8s job must declare WARDYN_TEST_K8S_KIND=1 and name its kind cluster, got: ${kind_env}"
+ok "floor KIND: the proxy container restart is required in the kind job, and only where kind is declared"
 floor_each "envbuild" envbuild WARDYN_TEST_DOCKER=1 "${build_names[@]}"
 # The docker suite's list: the AWS three and the egress-path and corporate-CA three where Docker is declared, the
 # gateway recipes only on the hosted runner, and the revive case always.

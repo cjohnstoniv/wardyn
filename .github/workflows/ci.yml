@@ -1616,8 +1616,9 @@ jobs:
           # Run inputs' real staging: the real proxy above fetches a 1 MiB input from a fixture on this host
           # (RunInputsStaged), and scripts/test-report.sh's conformance-k8s floor requires the case to pass.
           WARDYN_TEST_K8S_INPUTS_IMAGE: wardyn/conformance-inputs-agent:kind-test
-          # LiveProxyNarrow/ProxyContainerRestart stops the proxy's container on this cluster's node; the same floor
-          # requires it to pass.
+          # LiveProxyNarrow/ProxyContainerRestart stops the proxy's container on this cluster's node. The first
+          # variable makes the same floor require it to pass; the second names the cluster, and the case fails without it.
+          WARDYN_TEST_K8S_KIND: "1"
           WARDYN_TEST_K8S_KIND_CLUSTER: wardyn-conformance-k8s
         run: make test-conformance-k8s
         # No continue-on-error: a real conformance failure must block the build.
