@@ -48,7 +48,7 @@ func pauseAndResume(t *testing.T, st *fakeScheduleStore, sc store.RunSchedule, a
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, at.Add(-time.Second)); err != nil || !ok {
+	if _, ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, at.Add(-time.Second)); err != nil || !ok {
 		t.Fatalf("pause: %v, %v", ok, err)
 	}
 	got, ok, err := st.ResumeRunSchedule(context.Background(), sc.ID, sc.Authority, at, func(cur store.RunSchedule) time.Time {
@@ -317,7 +317,7 @@ func TestRunScheduleSweep_AnOwedCancelFollowsAResumeAfterThePausedRead(t *testin
 		t.Fatal("a tick whose record failed answered clean")
 	}
 	st.advanceErr = nil
-	if ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now); err != nil || !ok {
+	if _, ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now); err != nil || !ok {
 		t.Fatalf("pause: %v, %v", ok, err)
 	}
 	read := st.row(t, sc.ID)

@@ -49,7 +49,7 @@ func staleBooking(t *testing.T, older bool) {
 			return
 		}
 		sc := e.schedule(v.ID)
-		if ok, err := e.pg.PauseRunSchedule(ctx, v.ID, schedulePausedByOwner, time.Now()); err != nil || !ok {
+		if _, ok, err := e.pg.PauseRunSchedule(ctx, v.ID, schedulePausedByOwner, time.Now()); err != nil || !ok {
 			t.Errorf("pause in the booking: %v, %v", ok, err)
 		}
 		keep := func(cur store.RunSchedule) time.Time { return cur.NextAt }
@@ -194,7 +194,7 @@ func (p *pauseWhenShown) GetRunSchedule(ctx context.Context, id uuid.UUID) (stor
 	if err != nil || !scheduleBookingHeld(sc) || sc.PausedAt != nil {
 		return sc, err
 	}
-	if _, err := p.PG.PauseRunSchedule(ctx, id, schedulePausedByOwner, time.Now()); err != nil {
+	if _, _, err := p.PG.PauseRunSchedule(ctx, id, schedulePausedByOwner, time.Now()); err != nil {
 		return store.RunSchedule{}, err
 	}
 	return p.PG.GetRunSchedule(ctx, id)

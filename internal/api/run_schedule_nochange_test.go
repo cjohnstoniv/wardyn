@@ -8,20 +8,22 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
 )
 
-// racedScheduleStore runs race, a concurrent writer's change, just before the pause it delegates, so the pause finds
-// nothing to change and reports false.
+// racedScheduleStore runs race, a concurrent writer's change, just before the pause it delegates.
 type racedScheduleStore struct {
 	*fakeScheduleStore
 	race func()
 }
 
-func (r racedScheduleStore) PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (bool, error) {
+func (r racedScheduleStore) PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (store.RunSchedule, bool, error) {
 	r.race()
 	return r.fakeScheduleStore.PauseRunSchedule(ctx, id, reason, at)
 }
@@ -38,7 +40,7 @@ func TestRunSchedulePause_NoChangeAnswersTheCurrentRow(t *testing.T) {
 	fake := newFakeScheduleStore()
 	sc := fake.seed(time.Now().Add(time.Hour), false)
 	st := racedScheduleStore{fakeScheduleStore: fake, race: func() {
-		if ok, err := fake.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByAdmin, time.Now()); err != nil || !ok {
+		if _, ok, err := fake.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByAdmin, time.Now()); err != nil || !ok {
 			t.Errorf("the concurrent pause = %v, %v", ok, err)
 		}
 	}}
@@ -52,6 +54,24 @@ func TestRunSchedulePause_NoChangeAnswersTheCurrentRow(t *testing.T) {
 	}
 	if v.Paused == nil || v.Paused.Reason != schedulePausedByAdmin {
 		t.Errorf("the answer's pause = %+v, want the concurrent pause's reason %q", v.Paused, schedulePausedByAdmin)
+	}
+}
+
+// A pause answers the booking a sweep committed after the handler read the schedule, not the run before it.
+func TestRunSchedulePause_AnswersABookingCommittedMeanwhile(t *testing.T) {
+	fake := newFakeScheduleStore()
+	sc := fake.seed(time.Now().Add(time.Hour), false)
+	booked := uuid.New()
+	st := racedScheduleStore{fakeScheduleStore: fake, race: func() {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		row := fake.rows[sc.ID]
+		row.LastDueAt, row.LastRunID, row.LastOutcome = &row.NextAt, &booked, store.RunScheduleBooked
+		fake.rows[sc.ID] = row
+	}}
+	w := pauseScheduleAs(st, "sub-person", sc.ID)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), booked.String()) {
+		t.Fatalf("pause = %d %s, want 200 naming the booked run %s", w.Code, w.Body, booked)
 	}
 }
 

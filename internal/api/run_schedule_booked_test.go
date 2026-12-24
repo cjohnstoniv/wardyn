@@ -58,7 +58,7 @@ func TestRunScheduleSweep_AFreshBookingIsKeptOnceShown(t *testing.T) {
 						}
 					}
 					if then == "paused" {
-						_, _ = st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now)
+						_, _, _ = st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now)
 					} else {
 						st.getErr = errors.New("fake: read failed")
 					}
@@ -227,7 +227,7 @@ func TestRunScheduleSweep_AHeldBookingOnAPausedScheduleIsRecorded(t *testing.T) 
 		t.Fatal("a tick whose record failed answered clean")
 	}
 	st.advanceErr = nil
-	if ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now); err != nil || !ok {
+	if _, ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now); err != nil || !ok {
 		t.Fatalf("pause: %v, %v", ok, err)
 	}
 	next, creates := testSweep(srv, st, now, nil, true)
@@ -330,7 +330,7 @@ func TestRunScheduleSweep_AnUnreadablePausedHoldIsLogged(t *testing.T) {
 		st.advanceErr = errors.New("fake: write failed")
 		_ = sw.run(context.Background())
 		st.advanceErr = nil
-		if ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now); err != nil || !ok {
+		if _, ok, err := st.PauseRunSchedule(context.Background(), sc.ID, schedulePausedByOwner, now); err != nil || !ok {
 			t.Fatalf("pause: %v, %v", ok, err)
 		}
 		held[sc.ID] = runID
