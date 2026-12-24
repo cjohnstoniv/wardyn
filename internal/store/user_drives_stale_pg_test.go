@@ -64,6 +64,55 @@ func TestPG_UserDrive_SeenGrantsRefusesARecountedMove(t *testing.T) {
 	}
 }
 
+// A confirmed move waits for a removal of one of the allocations it counted, then is refused: it never counts an
+// allocation that is on its way out.
+func TestPG_UserDrive_SeenGrantsWaitsForARemovalUnderWay(t *testing.T) {
+	pool := runsPGPool(t)
+	st := store.NewPG(pool)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	d := seedUserDrive(t, st, "test-recount-removal-"+uuid.NewString())
+	g := seedUserDriveGrant(t, st, types.UserDriveGrant{SubjectType: types.CapabilitySubjectUser, Subject: "gone-" + uuid.NewString(), DriveID: d.ID})
+	removal, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removal.Rollback(context.Background()) //nolint:errcheck // a no-op once committed
+	var pid int
+	if err := removal.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := removal.Exec(ctx, `DELETE FROM user_drive_grants WHERE id = $1`, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	moved := d
+	moved.Backend = types.DriveBackendK8sPVC
+	result := make(chan error, 1)
+	go func() {
+		_, err := st.UpsertUserDrive(store.WithUserDriveSeenGrants(ctx, 1, 0), moved, false)
+		result <- err
+	}()
+	for waiting := false; !waiting; {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("the move did not wait for the removal: err = %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if err := removal.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, store.ErrDriveAllocated) {
+		t.Errorf("a move counted over an allocation removed meanwhile: err = %v, want ErrDriveAllocated", err)
+	}
+	if got, err := st.GetUserDrive(ctx, d.ID); err != nil || got.Backend != d.Backend {
+		t.Errorf("backend %q (%v) after the refusal, want %q", got.Backend, err, d.Backend)
+	}
+}
+
 // A write that read no row creates one, and is refused when the id has gained a row since.
 func TestPG_UserDrive_SeenAtOfAnAbsentRow(t *testing.T) {
 	st := store.NewPG(runsPGPool(t))

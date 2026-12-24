@@ -175,7 +175,10 @@ func WithUserDriveSeenGrants(ctx context.Context, all, portals int) context.Cont
 }
 
 // refuseRecountedDriveWrite holds the write to WithUserDriveSeenGrants. It runs under the drive's row lock, which an
-// allocation's insert waits for, so none can be added between this count and the write.
+// allocation's insert waits for, and locks the rows it counts, which a removal or a repoint waits for: the count is the
+// same until the write commits. It waits for a removal already under way and leaves that row out. A writer of allocations
+// locks its own drive before any allocation, so the two cannot wait for each other. Only the counts are held, not whose
+// allocations they are.
 func refuseRecountedDriveWrite(ctx context.Context, q rowQuerier, id uuid.UUID) error {
 	seen, ok := ctx.Value(userDriveSeenGrantsKey{}).([2]int)
 	if !ok {
@@ -183,7 +186,7 @@ func refuseRecountedDriveWrite(ctx context.Context, q rowQuerier, id uuid.UUID) 
 	}
 	var now [2]int
 	if err := q.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE subject_type = '`+string(types.DriveSubjectPortal)+`')
-		FROM user_drive_grants WHERE drive_id = $1`, id).Scan(&now[0], &now[1]); err != nil {
+		FROM (SELECT subject_type FROM user_drive_grants WHERE drive_id = $1 FOR SHARE) held`, id).Scan(&now[0], &now[1]); err != nil {
 		return fmt.Errorf("store: count drive allocations: %w", err)
 	}
 	if now != seen {
