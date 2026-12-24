@@ -274,6 +274,10 @@ func (c *RegistryClient) checkRedirect(req *http.Request, via []*http.Request) e
 		return fmt.Errorf("%w: a redirect to an address that is not https", ErrRefusedTarget)
 	}
 	if req.Context().Value(identityReadKey{}) != nil {
+		if len(via) == 1 && req.Context().Value(blobReadKey{}) != nil && acrBlobHost(via[0].URL, req.URL) {
+			req.Header.Del("Authorization")
+			return nil
+		}
 		return fmt.Errorf("%w: the registry redirected a read made with the workload identity", ErrRefusedTarget)
 	}
 	if req.Context().Value(tokenRequestKey{}) != nil && originOf(req.URL) != originOf(via[len(via)-1].URL) {
@@ -315,8 +319,27 @@ type tokenRequestKey struct{}
 
 // identityReadKey marks a read of the repository a workload identity serves (repositoryTokenSource). Such a read
 // follows no redirect: a same-origin redirect keeps the identity's bearer, and could carry it to another
-// repository.
+// repository. The one exception is a blob read's single hop to the registry's download host (acrBlobHost), made
+// with no Authorization.
 type identityReadKey struct{}
+
+// blobReadKey marks a blob read, whose bytes are checked against the digest asked for.
+type blobReadKey struct{}
+
+// acrBlobHost reports whether dest is a host Azure Container Registry documents for registry's blob downloads: its
+// own dedicated data endpoint (<name>.<region>.data.azurecr.io) or an Azure storage account, on port 443.
+func acrBlobHost(registry, dest *url.URL) bool {
+	if originOf(dest) != "https://"+strings.ToLower(dest.Hostname())+":443" {
+		return false
+	}
+	h := normalizeHost(dest.Hostname())
+	if account, ok := strings.CutSuffix(h, ".blob.core.windows.net"); ok {
+		return alnum(account)
+	}
+	region, ok := strings.CutPrefix(h, strings.TrimSuffix(normalizeHost(registry.Host), acrSuffix)+".")
+	region, ok2 := strings.CutSuffix(region, ".data"+acrSuffix)
+	return ok && ok2 && alnum(region)
+}
 
 func originOf(u *url.URL) string {
 	p := u.Port()
@@ -507,7 +530,7 @@ func (c *RegistryClient) Blob(ctx context.Context, ref Ref, d Descriptor) ([]byt
 	if d.Size < 0 || d.Size > MaxBlobBytes {
 		return nil, fmt.Errorf("%w: blob %s is %d bytes, the bound is %d", ErrTooLarge, d.Digest, d.Size, MaxBlobBytes)
 	}
-	body, _, err := c.fetch(ctx, ref, "blobs/"+d.Digest, nil, "", d.Size)
+	body, _, err := c.fetch(context.WithValue(ctx, blobReadKey{}, true), ref, "blobs/"+d.Digest, nil, "", d.Size)
 	if err != nil {
 		return nil, err
 	}
