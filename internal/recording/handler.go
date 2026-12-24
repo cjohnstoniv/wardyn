@@ -4,9 +4,9 @@
 package recording
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -36,6 +36,17 @@ const receiptFailedMsg = "Wardyn could not record this replay in the audit log, 
 // castHead is the first bytes of an asciicast: its header line's opening. The store keeps no declared format, so a
 // body that does not start with it is served as plain text.
 const castHead = `{"version"`
+
+// opensLikeCast says whether head, the first bytes of a recording, opens an asciicast: castHead, and, when the whole
+// first line is in head, a version 2 header. A plain log can open with JSON that has a version of its own.
+func opensLikeCast(head []byte) bool {
+	if !bytes.HasPrefix(head, []byte(castHead)) {
+		return false
+	}
+	line, _, whole := bytes.Cut(head, []byte{'\n'})
+	var h CastHeader
+	return !whole || (json.Unmarshal(line, &h) == nil && h.Version == 2)
+}
 
 // refusal holds an authorizer's answer so Handler can tell one that answered from one that said nothing, and
 // can write it to the client under a type it chose: a refusal is never served as HTML.
@@ -136,17 +147,22 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 		}
 		defer rc.Close()
 		// The first read and the type come before the receipt: a recording that cannot be read is refused with no
-		// read put on record. The store keeps no declared format, so the type is the upload's own first-bytes rule
-		// (internal/api recordingMaskReader.isCast): only a body that opens like an asciicast is served as one.
-		br := bufio.NewReader(rc)
-		head, err := br.Peek(len(castHead))
-		if err != nil && !errors.Is(err, io.EOF) {
-			slog.ErrorContext(req.Context(), "recording: replay read failed before the first byte", "run", prefix, "error", err)
+		// read put on record. The store keeps no declared format, so only a body that opens like an asciicast is
+		// served as one.
+		head := make([]byte, 4<<10)
+		n, err := io.ReadAtLeast(rc, head, len(castHead)) // no further: a later read that fails cuts the transfer short
+		head = head[:n]
+		body := io.MultiReader(bytes.NewReader(head), rc)
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			body, err = bytes.NewReader(head), nil // all of it; rc is not read again after its end
+		}
+		if err != nil {
+			slog.ErrorContext(req.Context(), "recording: replay read failed at its start", "run", prefix, "error", err)
 			http.Error(w, "recording store error", http.StatusInternalServerError)
 			return
 		}
 		contentType := "text/plain; charset=utf-8"
-		if bytes.HasPrefix(head, []byte(castHead)) {
+		if opensLikeCast(head) {
 			contentType = "application/x-asciicast"
 		}
 		// The receipt goes on record before any header or byte, and only for a recording that opened and could be read.
@@ -168,7 +184,7 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 		var readErr error
 		// The last write's deadline also covers the final flush; the server clears it before the next request.
 		_, _ = io.Copy(deadlineWriter{w: w, rc: http.NewResponseController(w)}, readerFunc(func(p []byte) (int, error) {
-			n, err := br.Read(p)
+			n, err := body.Read(p)
 			if err != nil && !errors.Is(err, io.EOF) {
 				readErr = err
 			}

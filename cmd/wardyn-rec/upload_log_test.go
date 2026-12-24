@@ -317,6 +317,36 @@ func TestUploadLogSoFar_SendsOnlyWhenThereIsMore(t *testing.T) {
 	}
 }
 
+// A log that passes the cap right after an upload that ended at it goes up once more, for the marker that says it is
+// cut, and then no more.
+func TestUploadLogSoFar_SaysTheLogIsCutOnce(t *testing.T) {
+	ps := newPartServer(t)
+	path := filepath.Join(t.TempDir(), "run.log")
+	line := bytes.Repeat([]byte("x"), 1023)
+	body := bytes.Repeat(append(line, '\n'), (maxLogUploadBytes-1024)/1024)
+	body = append(body, bytes.Repeat([]byte("y"), 1024-logMarkerReserve-1)...)
+	if err := os.WriteFile(path, append(body, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sent, err := uploadLogSoFar(path, ps.srv.URL, 0)
+	if err != nil || sent != maxLogUploadBytes-logMarkerReserve {
+		t.Fatalf("at the cap = %d, %v; want the whole log", sent, err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for i := range 2 {
+		if _, err := f.WriteString("more\n"); err != nil {
+			t.Fatal(err)
+		}
+		if sent, err = uploadLogSoFar(path, ps.srv.URL, sent); err != nil || len(ps.uploads()) != 2 {
+			t.Fatalf("past the cap, look %d: %v after %d uploads; want one more upload in all", i+1, err, len(ps.uploads()))
+		}
+	}
+}
+
 // While the agent runs, a log with nothing new goes up again once logRefresh has passed, so retention, which goes by the
 // last write, does not take the recording of a run still going. Mutation: skip every upload that adds nothing, and the
 // second never comes.

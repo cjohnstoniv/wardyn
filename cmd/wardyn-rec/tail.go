@@ -212,7 +212,8 @@ func startLogUploader(log, url string) (finish func() error) {
 }
 
 // uploadLogSoFar uploads the log's whole lines so far, up to the upload cap, and returns how many bytes that was: sent,
-// with nothing uploaded, when that is no more than last time.
+// with nothing uploaded, when that is no more than last time. For a log past the cap it is the cap itself, so the
+// marker that says the log is cut goes up even when the bytes before it are the last upload's.
 func uploadLogSoFar(log, url string, sent int64) (int64, error) {
 	f, err := os.Open(log)
 	if err != nil {
@@ -225,13 +226,16 @@ func uploadLogSoFar(log, url string, sent int64) (int64, error) {
 	}
 	size := info.Size()
 	keep := cutAtLine(f, min(size, int64(maxLogUploadBytes-logMarkerReserve)))
-	if keep <= sent {
-		return sent, nil
-	}
-	if size <= maxLogUploadBytes-logMarkerReserve {
+	mark := keep
+	if size > maxLogUploadBytes-logMarkerReserve {
+		mark = maxLogUploadBytes
+	} else {
 		size = keep // only a line still being written is left out: the marker says log so far, not a cut
 	}
-	return keep, putLogPrefix(f, keep, size, url, 0)
+	if mark <= sent {
+		return sent, nil
+	}
+	return mark, putLogPrefix(f, keep, size, url, 0)
 }
 
 // uploadTransport is a clone of http.DefaultTransport with a bounded DialContext (uploadDialTimeout's doc) and
