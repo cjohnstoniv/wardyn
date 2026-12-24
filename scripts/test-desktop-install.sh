@@ -304,4 +304,24 @@ post="$(sed -n '/^%post$/,/^%preun$/p' "${p}/spec" | grep -v '^[#%]' | sed '/^$/
 [ "${post}" = /usr/local/lib/wardyn/deploy/desktop/install.sh ] || fail "the .rpm %post hides install.sh's status: ${post}"
 echo "test-desktop-install: --rpm PASS"
 
+# ── the .deb takes the stack down on a removal, never on an upgrade ─────────
+# A dpkg-deb that only keeps the prerm; the installer it names is a stub, never the one on this host.
+printf '%s\n' '#!/bin/sh' 'exec "$@"' > "${p}/bin/fakeroot"
+printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != --build ] || { cat \"\$2/DEBIAN/prerm\" > '${p}/prerm'; : > \"\$3\"; }" > "${p}/bin/dpkg-deb"
+printf '%s\n' '#!/bin/sh' "echo \"\$*\" >> '${p}/uninstalls'" > "${p}/stub-install.sh"
+chmod +x "${p}/bin/fakeroot" "${p}/bin/dpkg-deb" "${p}/stub-install.sh"
+for tool in du cut chmod; do [ -e "${p}/bin/${tool}" ] || ln -s "$(command -v "${tool}")" "${p}/bin/${tool}"; done
+rm -f "${p}/no-rpm" "${p}/prerm"
+package || true
+[ -s "${p}/prerm" ] || fail "no .deb prerm was built: $(last "${p}/log" 3)"
+sed "s|/usr/local/lib/wardyn/deploy/desktop/install.sh|${p}/stub-install.sh|g" "${p}/prerm" > "${p}/prerm.test"
+! grep -q /usr/local "${p}/prerm.test" || fail "the prerm still names a path on this host"
+for row in 'upgrade 0.0.1|0' 'failed-upgrade 0.0.1|0' 'remove|1' 'remove in-favour other 1|1' 'deconfigure in-favour other 1|1'; do
+  : > "${p}/uninstalls"
+  # shellcheck disable=SC2086 # the arguments dpkg gives a prerm
+  sh "${p}/prerm.test" ${row%|*} || fail "the .deb prerm failed on: ${row%|*}"
+  [ "$(grep -cx -- --uninstall "${p}/uninstalls" || true)" = "${row#*|}" ] || fail "the .deb prerm on '${row%|*}' ran: $(cat "${p}/uninstalls")"
+done
+echo "test-desktop-install: .deb prerm PASS"
+
 echo "test-desktop-install: self-test PASS"
