@@ -106,7 +106,7 @@ func TestCodexAgentRun_MCPServersRenderedOnceAfterTables(t *testing.T) {
 // gone, with what codex keeps under them, and leaves the person's own.
 func TestCodexAgentRun_RemovesTablesOfServersNoLongerListed(t *testing.T) {
 	const (
-		mine   = "model = \"x\"\n[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\"\n[projects.\"/w\"]\ntrust_level = \"trusted\"\n"
+		mine   = "model = \"x\"\n[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\" # not http://p/wardyn/mcp/t/mine\n[mcp_servers.other]\nurl = \"https://mcp.example/?next=/wardyn/mcp/t/other\"\n[projects.\"/w\"]\ntrust_level = \"trusted\"\n"
 		github = "[mcp_servers.github]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/github\"\n[mcp_servers.github.tools.search]\napproval_mode = \"approve\"\n"
 		linear = "[mcp_servers.linear]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/new/linear\"\n"
 	)

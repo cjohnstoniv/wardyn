@@ -15,6 +15,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -274,9 +276,14 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 	}
 	m.scrubGit(home, s)
 	recorded := m.recordedMCPTables(s)
-	n, err := m.rewrite(home, ".codex/config.toml", func(sec []string) bool { return wardynMCPTable(sec, recorded) })
+	b, _ := readHomeFile(home, codexConfig) // rewrite reads it again and answers its error
+	gone := goneMCPTables(string(b), nil, recorded)
+	n, err := m.rewrite(home, codexConfig, func(sec []string) bool {
+		key, _ := mcpTableKey(sec[0])
+		return gone[key]
+	})
 	s.add(ScrubMCPTables, n)
-	s.fail(".codex/config.toml", err)
+	s.fail(codexConfig, err)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		s.fail(MacMCPTableRecord, os.Remove(m.mcpRecord()))
 	}
@@ -305,7 +312,10 @@ func wardynPlaceholder(b []byte) bool {
 	return false
 }
 
-const awsConfig = ".aws/config"
+const (
+	awsConfig   = ".aws/config"
+	codexConfig = ".codex/config.toml"
+)
 
 // scrubAWSConfig removes Wardyn's [profile wardyn] and [sso-session wardyn] sections from
 // ~/.aws/config and keeps every other section byte for byte; the file goes only when nothing but
@@ -536,22 +546,23 @@ func brokerRoute(header string) bool {
 	return ok && ok2 && (strings.Contains(url, "/wardyn/gh/") || strings.Contains(url, "/wardyn/git/"))
 }
 
-// wardynMCPTable is a Codex [mcp_servers.<name>] table prep wrote: one whose url is a run proxy's MCP
-// broker, or one a run's Init recorded.
-func wardynMCPTable(sec []string, recorded map[string]bool) bool {
-	key, own := mcpTableKey(sec[0])
-	if !own {
-		return false
-	}
-	if recorded[key] {
-		return true
-	}
-	for _, l := range sec[1:] {
-		if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "url" && strings.Contains(v, "/wardyn/mcp/") {
-			return true
+// brokerMCPURL is a table's url line whose value is a run proxy's MCP broker: <proxy>/wardyn/mcp/<token>/<key>,
+// whole. The same text in a comment, a query or a longer path is not one.
+var brokerMCPURL = regexp.MustCompile(`^\s*url\s*=\s*["']https?://[^/"'?#]+/wardyn/mcp/[^/"'?#]+/[^/"'?#]+["']\s*(#.*)?$`)
+
+// goneMCPTables is the keys of the [mcp_servers.<key>] tables in conf that prep wrote and listed does not name:
+// each whose url is a run proxy's MCP broker, or that a run's Init recorded. Their subtables go with them: a
+// subtable alone is a server with no url or command.
+func goneMCPTables(conf string, listed, recorded map[string]bool) map[string]bool {
+	gone := map[string]bool{}
+	dropSections(conf, func(sec []string) bool {
+		key, own := mcpTableKey(sec[0])
+		if own && !listed[key] && (recorded[key] || slices.ContainsFunc(sec[1:], brokerMCPURL.MatchString)) {
+			gone[key] = true
 		}
-	}
-	return false
+		return false
+	})
+	return gone
 }
 
 // RecordMCPTables adds to MacMCPTableRecord the Codex MCP table names a run's env carries: its

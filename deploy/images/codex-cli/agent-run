@@ -133,7 +133,11 @@ codex_set_mcp_servers() {
     [[ -f "$file" ]] || : > "$file"
     tmp="$(mktemp "$file.XXXXXX")"
     CODEX_MCP_KEYS="$keys" awk '
-        BEGIN { n = split(ENVIRON["CODEX_MCP_KEYS"], k, " "); for (i = 1; i <= n; i++) listed[k[i]] = 1 }
+        BEGIN {
+            n = split(ENVIRON["CODEX_MCP_KEYS"], k, " "); for (i = 1; i <= n; i++) listed[k[i]] = 1
+            # The whole url value, <proxy>/wardyn/mcp/<token>/<key>: not the same text in a comment or a longer URL.
+            broker = "^[[:space:]]*url[[:space:]]*=[[:space:]]*[\"\047]https?://[^/\"\047?#]+/wardyn/mcp/[^/\"\047?#]+/[^/\"\047?#]+[\"\047][[:space:]]*(#.*)?$"
+        }
         FNR == 1 { skip = 0; key = ""; own = 0 }
         /^[[:space:]]*\[/ {
             # A header may have quoted keys, spaces and a trailing comment (\047 is a single quote).
@@ -144,7 +148,7 @@ codex_set_mcp_servers() {
             }
             skip = (own && (key in listed)) || (key in gone)
         }
-        NR == FNR { if (own && !(key in listed) && /^[[:space:]]*url[[:space:]]*=.*\/wardyn\/mcp\//) gone[key] = 1; next }
+        NR == FNR { if (own && !(key in listed) && $0 ~ broker) gone[key] = 1; next }
         !skip { print }
     ' "$file" "$file" > "$tmp"
     printf '%s' "$tables" >> "$tmp"

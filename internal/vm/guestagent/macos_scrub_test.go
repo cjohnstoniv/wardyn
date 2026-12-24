@@ -90,25 +90,30 @@ func TestScrubStripsWardynMCPTables(t *testing.T) {
 	if rec := read(t, root, MacMCPTableRecord); strings.Contains(rec, "fake-token") || !strings.Contains(rec, "gh") || !strings.Contains(rec, "local") {
 		t.Fatalf("the record holds %q: want the names alone", rec)
 	}
+	const mine = "[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\" # not http://p/wardyn/mcp/t/mine\n[mcp_servers.mine.tools.search]\napproval_mode = \"approve\"\n"
 	conf := "model = \"m\"\n" +
 		"[mcp_servers.gh]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/fake-token/gh\"\n" +
 		"[mcp_servers.old]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/older-fake/old\"\n" +
 		"[mcp_servers.local]\ncommand = \"npx\"\n" +
-		"[mcp_servers.mine]\ncommand = \"my-server\"\n" +
+		"[mcp_servers.gh.tools.search]\napproval_mode = \"approve\"\n" + mine +
 		"[profiles.work]\nmodel = \"n\"\n"
 	put(t, root, homePath(".codex/config.toml"), conf)
 	if err := os.Chmod(filepath.Join(root, homePath(".codex/config.toml")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := m.Scrub(context.Background(), ScrubAtBoot)
-	want := "model = \"m\"\n[mcp_servers.mine]\ncommand = \"my-server\"\n[profiles.work]\nmodel = \"n\"\n"
-	if got := read(t, root, homePath(".codex/config.toml")); got != want {
+	want := "model = \"m\"\n" + mine + "[profiles.work]\nmodel = \"n\"\n"
+	got := read(t, root, homePath(".codex/config.toml"))
+	if got != want {
 		t.Errorf("config.toml =\n%s\nwant\n%s", got, want)
+	}
+	if got := setMCPServers(got, "", ""); got != want {
+		t.Errorf("the next start without those servers left\n%s\nwant\n%s", got, want)
 	}
 	if fi, _ := os.Stat(filepath.Join(root, homePath(".codex/config.toml"))); fi.Mode().Perm() != 0o600 {
 		t.Errorf("config.toml mode = %v, want the old 0600", fi.Mode().Perm())
 	}
-	if r.Removed[ScrubMCPTables] != 3 || r.Outcome != ScrubDone {
+	if r.Removed[ScrubMCPTables] != 4 || r.Outcome != ScrubDone {
 		t.Errorf("report = %+v", r)
 	}
 	if exists(root, MacMCPTableRecord) {

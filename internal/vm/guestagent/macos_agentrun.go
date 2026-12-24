@@ -803,7 +803,7 @@ func mcpTableKey(line string) (key string, own bool) {
 // URL) and the local servers' tables, each replacing a table of the same key. A table whose url is a run
 // proxy's broker goes, subtables too, when its key is no longer listed.
 func setMCPServers(conf, servers, stdio string) string {
-	listed, gone := map[string]bool{}, map[string]bool{}
+	listed := map[string]bool{}
 	var tables strings.Builder
 	for _, m := range mcpURLEntry.FindAllStringSubmatch(servers, -1) {
 		listed[m[1]] = true
@@ -815,12 +815,7 @@ func setMCPServers(conf, servers, stdio string) string {
 		}
 	}
 	tables.WriteString(stdio)
-	dropSections(conf, func(sec []string) bool {
-		if key, _ := mcpTableKey(sec[0]); !listed[key] && wardynMCPTable(sec, nil) {
-			gone[key] = true
-		}
-		return false
-	})
+	gone := goneMCPTables(conf, listed, nil)
 	kept, n := dropSections(conf, func(sec []string) bool {
 		key, own := mcpTableKey(sec[0])
 		return own && listed[key] || gone[key]
