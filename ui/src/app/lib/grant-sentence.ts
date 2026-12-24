@@ -8,7 +8,7 @@
 export type GrantScope = Record<string, unknown>;
 
 // The GitHub CLI's grant (api: true) carries capabilities instead of permissions; these name a write.
-const WRITE_CAPABILITY = /write|admin|execute|^pr$/;
+const WRITE_CAPABILITY = /write|admin|execute|^pr(_review)?$/;
 
 function capabilities(scope: GrantScope): string[] {
   return Array.isArray(scope.capabilities) ? scope.capabilities.filter((c): c is string => typeof c === "string") : [];
