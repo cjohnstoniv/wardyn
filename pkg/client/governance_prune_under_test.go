@@ -49,7 +49,7 @@ func TestPruneUnderNamesTheRootOnEveryWrite(t *testing.T) {
 	f, c, writes := pruneUnderFake(t)
 	_, platform, _, _ := platformTree(f)
 	doc := client.GovernanceDocument{Units: []client.GovernanceUnit{platform}, Memberships: []client.GovernanceMembership{},
-		Deciders: map[string][]client.DeciderRule{}}
+		Admins: map[string][]client.GovernanceAdminSubject{}, Deciders: map[string][]client.DeciderRule{}}
 	if _, err := c.ApplyGovernanceResultUnder(context.Background(), doc, "platform", true); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestPruneUnderNamesTheRootOnEveryWrite(t *testing.T) {
 	f, c, writes = pruneUnderFake(t)
 	def, platform, _, other := platformTree(f)
 	doc = client.GovernanceDocument{Units: []client.GovernanceUnit{def, platform, other}, Memberships: []client.GovernanceMembership{},
-		Deciders: map[string][]client.DeciderRule{}}
+		Admins: map[string][]client.GovernanceAdminSubject{}, Deciders: map[string][]client.DeciderRule{}}
 	if _, err := c.ApplyGovernanceResult(context.Background(), doc, true); err != nil {
 		t.Fatal(err)
 	}

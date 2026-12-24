@@ -358,8 +358,8 @@ wardyn governance set platform.json --under platform --prune --reason "team lead
 
 The `deciders` section is each unit's own rules by unit name, in the form `wardyn governance deciders set` takes. Rules a unit inherits are not in it.
 
-- A document with no `deciders` key leaves every unit's rules alone, under `--prune` too, so a file written before the section existed never clears a rule.
-- A present section, even `{}`, is authoritative: `set` puts each listed unit's rules, and `--prune` clears the rules of every unit it omits.
+- A document with no `deciders` key leaves every unit's rules alone, under `--prune` too, so a file written before the section existed never clears a rule. The `admins` and `restrictions` keys work the same way: a file without one leaves those unit admins or restrictions alone.
+- A present section, even `{}`, is authoritative: `set` puts each listed unit's rules, and `--prune` clears the rules of every unit it omits. An empty `"admins": {}` or `"restrictions": []` with `--prune` removes them all; `get` prints no `restrictions` key when there are none.
 - Rules are compared in the server's stored form (`240m` equals `4h`), so an unchanged rule is no write.
 - Parents are written before children. When a parent's rule change is held, a child's rule that widens with it waits: the server refuses it as wider than the stored parent, and `set` lists it as deferred. Run `set` again after the parent's change is approved.
 - Elevations (memberships with an end) are granted through requests and are not part of a document: `set` never writes or prunes them.

@@ -163,7 +163,7 @@ func governancePlanCmd(client clientFn) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&prune, "prune", false,
-		"also delete every server-side profile and assignment the file omits (default: leave them alone)")
+		"also delete every server-side profile and assignment the file omits, and what a present admins, deciders or restrictions section omits (default: leave them alone)")
 	cmd.Flags().StringVar(&under, "under", "", "only this unit (a name or an id) and the units below it; refuses document entries outside them, and --prune never reaches past them")
 	return cmd
 }
@@ -239,7 +239,7 @@ func governanceSetCmd(client clientFn) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&prune, "prune", false,
-		"also delete every server-side profile and assignment the file omits (default: leave them alone)")
+		"also delete every server-side profile and assignment the file omits, and what a present admins, deciders or restrictions section omits (default: leave them alone)")
 	cmd.Flags().StringVar(&reason, "reason", "", "why the change is wanted, written on every change `set` holds (at most 500 characters)")
 	cmd.Flags().StringVar(&ticket, "ticket", "", "a ticket reference, written on every change `set` holds (one line, at most 128 characters)")
 	cmd.Flags().StringVar(&under, "under", "", "only this unit (a name or an id) and the units below it; refuses document entries outside them, and --prune never reaches past them")

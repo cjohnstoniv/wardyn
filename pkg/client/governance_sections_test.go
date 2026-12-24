@@ -608,7 +608,7 @@ func TestPlanUnderFiltersSubtree(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Memberships = []client.GovernanceMembership{}
-	doc.Admins, doc.Deciders = nil, map[string][]client.DeciderRule{}
+	doc.Admins, doc.Deciders = map[string][]client.GovernanceAdminSubject{}, map[string][]client.DeciderRule{}
 	plan, err := c.PlanGovernanceUnder(context.Background(), doc, "platform", true)
 	if err != nil {
 		t.Fatal(err)
@@ -782,5 +782,48 @@ func TestGrandchildDeferralNamesHeldRoot(t *testing.T) {
 	got := stepsOf(res.Steps, "deciders")
 	if len(got) != 3 || got[2].Name != "m-grandchild" || !strings.Contains(got[2].Error, "waits for z-parent's held change") {
 		t.Errorf("steps = %+v, want the grandchild's step naming z-parent", got)
+	}
+}
+
+// A document with no admins or restrictions key prunes neither, in a plan or an apply, so a file written before
+// the sections existed never revokes an admin or lifts a restriction. A present empty section is authoritative,
+// and stays present when the document is encoded and read back.
+func TestPruneLeavesAbsentSectionsAlone(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		f, c := newSectionsFake(t)
+		_, platform, _, _ := platformTree(f)
+		f.restrictions = []client.Restriction{{ID: uuid.New(), Name: "no-prod"}}
+		doc := client.GovernanceDocument{Units: []client.GovernanceUnit{platform}}
+		if present {
+			doc.Admins, doc.Restrictions = map[string][]client.GovernanceAdminSubject{}, []client.Restriction{}
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read client.GovernanceDocument
+		if err := json.Unmarshal(raw, &read); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := c.PlanGovernance(context.Background(), read, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		planned := map[string]bool{}
+		for _, s := range plan.Steps {
+			planned[s.Kind] = planned[s.Kind] || s.Op == "delete"
+		}
+		if planned["unit_admin"] != present || planned["restriction"] != present || !planned["membership"] {
+			t.Errorf("sections present %v: planned deletes %v", present, planned)
+		}
+		if _, err := c.ApplyGovernanceResult(context.Background(), read, true); err != nil {
+			t.Fatal(err)
+		}
+		deleted := func(part string) bool {
+			return slices.ContainsFunc(f.paths, func(p string) bool { return strings.HasPrefix(p, "DELETE ") && strings.Contains(p, part) })
+		}
+		if deleted("/admins/") != present || deleted("/restrictions/") != present || !deleted("/memberships/") {
+			t.Errorf("sections present %v: wrote %v", present, f.paths)
+		}
 	}
 }

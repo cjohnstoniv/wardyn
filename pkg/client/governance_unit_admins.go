@@ -62,9 +62,10 @@ type governanceRead struct {
 }
 
 // adminsByUnitName is grants as a document's admins: by unit name (the unit id when no unit of units
-// has it), each list in subject order. Nil for no grant.
+// has it), each list in subject order. Empty for an empty list the server sent, so the document says there
+// are none; nil when it sent no list.
 func adminsByUnitName(units []GovernanceUnit, grants []GovernanceUnitAdmin) map[string][]GovernanceAdminSubject {
-	if len(grants) == 0 {
+	if grants == nil {
 		return nil
 	}
 	names := make(map[uuid.UUID]string, len(units))
@@ -181,8 +182,11 @@ func (c *Client) pruneUnitAdmins(ctx context.Context, plan adminPlan, admins map
 }
 
 // unitAdminsToPrune is the server's grants the document's admins do not name, in unit then subject
-// order.
+// order; none when the document has no admins section.
 func unitAdminsToPrune(plan adminPlan, admins map[string][]GovernanceAdminSubject) []GovernanceUnitAdmin {
+	if admins == nil {
+		return nil
+	}
 	keep := map[string]bool{}
 	for name, subjects := range admins {
 		for _, a := range subjects {

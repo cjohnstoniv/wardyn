@@ -95,14 +95,16 @@ type GovernanceMembershipRequest struct {
 type GovernanceDocument struct {
 	Units       []GovernanceUnit       `json:"units"`
 	Memberships []GovernanceMembership `json:"memberships"`
-	// Restrictions are the deny-only lists that follow people, upserted by name.
-	Restrictions []Restriction `json:"restrictions,omitempty"`
+	// Restrictions are the deny-only lists that follow people, upserted by name. Absent (nil): never pruned.
+	// Present, even empty: --prune also deletes the ones the document omits.
+	Restrictions []Restriction `json:"restrictions,omitzero"`
 	// MaxDepth is the server's maximum unit depth, as GET /governance reports it. An apply never
 	// sends it: the limit is site_config.governance_max_depth.
 	MaxDepth int `json:"max_depth,omitempty"`
 	// Admins is each unit's unit admins, by unit name (GET /governance's unit_admins). An apply
-	// grants the ones the server lacks; --prune also revokes the ones the document omits.
-	Admins map[string][]GovernanceAdminSubject `json:"admins,omitempty"`
+	// grants the ones the server lacks. Absent (nil): never pruned. Present, even empty: --prune also revokes
+	// the ones the document omits.
+	Admins map[string][]GovernanceAdminSubject `json:"admins,omitzero"`
 	// Deciders is each unit's own hold-deciding rules, by unit name (GET /governance's deciders, own rules
 	// only; inherited rules are the unit above's). Absent (nil): not planned and never pruned. Present, even
 	// empty: an apply puts each listed unit's rules; --prune also clears the rules of every unit it omits.
@@ -488,7 +490,8 @@ func governancePruneOrder(profiles []GovernanceUnit) []GovernanceUnit {
 //
 // prune, when true, additionally DELETES every server-side profile or
 // assignment doc does not name (assignments first, since a profile still
-// referenced by a to-be-pruned assignment fails the FK restrict). Without it —
+// referenced by a to-be-pruned assignment fails the FK restrict), and what a present
+// admins, deciders or restrictions section omits. Without it —
 // the default — nothing present server-side but absent from doc is touched,
 // matching drive set's own "nothing the file omits is touched" rule.
 //
