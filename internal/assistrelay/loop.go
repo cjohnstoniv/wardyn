@@ -418,11 +418,22 @@ func (r *Relay) streamTurn(ctx context.Context, text string) (int, bool) {
 	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{
 		"role": "user", "content": []map[string]any{{"type": "text", "text": text}},
 	}})
-	if _, err := r.live.in.Write(append(line, '\n')); err != nil {
-		r.logf("could not write to the harness")
-	}
+	// A harness that exits or stops reading leaves the write blocked, so the turn is watched meanwhile; stopping
+	// the harness closes the pipe, which ends the write.
+	in, wrote := r.live.in, make(chan error, 1)
+	go func() {
+		_, err := in.Write(append(line, '\n'))
+		wrote <- err
+	}()
 	r.fresh = false
 	out := r.watch(ctx, r.live)
+	select {
+	case err := <-wrote:
+		if err != nil {
+			r.logf("could not write to the harness")
+		}
+	default:
+	}
 	if out != turnDone {
 		// The next turn resumes this harness session in a new process; with no session id seen it starts over.
 		if r.live.session != "" {

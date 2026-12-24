@@ -840,6 +840,40 @@ func TestRelayStreamMode(t *testing.T) {
 	}
 }
 
+// TestRelayStreamHarnessThatNeverReads: a stream harness that exits, or stalls past the turn's time, before it
+// reads its stdin ends the turn like any other, however much of the turn is unread.
+func TestRelayStreamHarnessThatNeverReads(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		exits bool
+		want  string
+	}{{"exits", true, kindError}, {"stalls", false, kindNotice}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeWardyn(t)
+			fl := &fakeLauncher{script: func(_ *launch, out io.Writer) {
+				if tc.exits {
+					_ = out.(io.Closer).Close()
+				}
+			}}
+			s1 := uuid.NewString()
+			f.setLive(s1)
+			r, _ := newTestRelay(t, f, fl)
+			r.Stream = true
+			if !tc.exits {
+				r.TurnTime = 50 * time.Millisecond
+			}
+			done := runRelay(t, r)
+			f.turns <- &Turn{Seq: 1, Kind: "user", SessionID: s1, Model: "m", System: "p", Text: strings.Repeat("x", 100<<10)}
+			f.waitFor(t, "the turn's end", func(e []postedEvent, _ []postedCall) bool { return countKind(e, kindTurnEnd) == 1 })
+			if evs, _ := f.snapshot(); countKind(evs, tc.want) != 1 {
+				t.Errorf("events %q, want one %s", kinds(evs), tc.want)
+			}
+			f.turns <- &Turn{Seq: 2, Kind: "end", SessionID: s1}
+			exitCode(t, done)
+		})
+	}
+}
+
 // TestRelayResetRestartsTheIdleClock: a session that begins just before the old one's idle limit is not ended
 // as idle; its own 15 minutes start at its start.
 func TestRelayResetRestartsTheIdleClock(t *testing.T) {
