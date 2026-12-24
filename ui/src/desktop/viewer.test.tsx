@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DESKTOP } from "../app/components/wardyn/copy/desktop";
 import { DesktopViewer, readBoot, WINDOW_OPEN, WINDOW_OPEN_LEGACY_REASON, type Boot, type DesktopSocket } from "./viewer";
@@ -298,6 +298,28 @@ describe("DesktopViewer", () => {
       leave(); // nothing is held any more, so nothing more is sent
       expect(inputs(sockets[0], from)).toHaveLength(4);
     }
+  });
+
+  it("lets go of the Ctrl Windows adds to AltGr before the character, and keeps a Ctrl the person held", () => {
+    const { sockets } = open();
+    sockets[0].serve(HANDSHAKE);
+    const canvas = screen.getByTestId("desktop-canvas");
+    const down = (at: number, init: KeyboardEventInit) => {
+      const e = createEvent.keyDown(canvas, init);
+      Object.defineProperty(e, "timeStamp", { value: at });
+      fireEvent(canvas, e);
+    };
+    const altGrAt = (ms: number) => {
+      const from = sockets[0].sent.length;
+      down(1000, { key: "Control", code: "ControlLeft", location: 1 });
+      down(1000 + ms, { key: "AltGraph", code: "AltRight", location: 2 });
+      down(1500, { key: "@", code: "KeyQ" });
+      const sent = inputs(sockets[0], from);
+      fireEvent.blur(canvas);
+      return sent;
+    };
+    expect(altGrAt(1)).toEqual(["key down ffe3", "key up ffe3", "key down fe03", "key down 40"]);
+    expect(altGrAt(200)).toEqual(["key down ffe3", "key down fe03", "key down 40"]);
   });
 
   it("says a window opened on the Mac, from the new close code or today's 4001 reason, and does not retry", () => {

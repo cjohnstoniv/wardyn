@@ -58,6 +58,8 @@ export const WINDOW_OPEN_LEGACY_REASON = "A window is open on the Mac";
 const UNREACHABLE = 4004;
 // One wheel notch per this many pixels of scroll, so a light trackpad flick is not dozens of lines.
 const WHEEL_NOTCH_PX = 50;
+// Windows sends the Ctrl it adds to AltGr in the same instant; a hand is slower.
+const ALTGR_CTRL_MS = 20;
 
 type Phase = "starting" | "reconnecting" | "connected" | "failed" | "closed" | "expired" | "run_ended" | "watch_ended" | "window_open" | "refused";
 
@@ -78,6 +80,7 @@ function Desktop({ boot, connect, viewOnly }: { boot: Extract<Boot, { state: "op
   const [attempt, setAttempt] = React.useState(0); // Try again's count: a new value dials afresh
   const [focused, setFocused] = React.useState(false);
   const pressed = React.useRef(new Map<string, number>()); // the keysym each held key went down with
+  const ctrlDown = React.useRef({ at: 0 }); // when the left Ctrl last went down
   const wheel = React.useRef({ x: 0, y: 0 }); // scroll pixels not yet sent as a notch
 
   React.useEffect(() => {
@@ -188,7 +191,7 @@ function Desktop({ boot, connect, viewOnly }: { boot: Extract<Boot, { state: "op
     };
   }, [viewOnly]);
 
-  const input = viewOnly || phase !== "connected" ? {} : inputHandlers(canvas, client, pressed.current, wheel.current);
+  const input = viewOnly || phase !== "connected" ? {} : inputHandlers(canvas, client, pressed.current, ctrlDown.current, wheel.current);
   const ended = phase === "closed" || phase === "expired" || phase === "run_ended" || phase === "refused";
   // Optional means a per-view choice, off to start and not stored; required is always on.
   const [markOn, setMarkOn] = React.useState(false);
@@ -344,7 +347,7 @@ function releaseAll(client: React.RefObject<RfbClient | null>, pressed: Map<stri
   pressed.clear();
 }
 
-function inputHandlers(canvas: React.RefObject<HTMLCanvasElement | null>, client: React.RefObject<RfbClient | null>, pressed: Map<string, number>, wheel: { x: number; y: number }) {
+function inputHandlers(canvas: React.RefObject<HTMLCanvasElement | null>, client: React.RefObject<RfbClient | null>, pressed: Map<string, number>, ctrlDown: { at: number }, wheel: { x: number; y: number }) {
   const at = (e: { clientX: number; clientY: number }) => {
     const el = canvas.current;
     if (!el) return [0, 0];
@@ -412,6 +415,13 @@ function inputHandlers(canvas: React.RefObject<HTMLCanvasElement | null>, client
       const sym = keysymOf(e);
       if (sym === undefined) return;
       e.preventDefault();
+      if (e.code === "ControlLeft") ctrlDown.at = e.timeStamp;
+      // Windows reports AltGr as a left Ctrl nobody pressed, then AltGraph: let that Ctrl go, or @ on a German layout is Ctrl+@.
+      const ctrl = pressed.get("ControlLeft");
+      if (e.key === "AltGraph" && ctrl !== undefined && e.timeStamp - ctrlDown.at < ALTGR_CTRL_MS) {
+        pressed.delete("ControlLeft");
+        client.current?.key(ctrl, false);
+      }
       pressed.set(e.code, sym);
       client.current?.key(sym, true);
     },
