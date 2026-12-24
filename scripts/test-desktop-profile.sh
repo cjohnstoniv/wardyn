@@ -532,7 +532,8 @@ done
 echo "test-desktop-profile: published-port resolution PASS"
 
 # ── #4829: site-config.json is applied when there is something to put back ──
-# The docker stub plays the store: `set` copies the file in and prints it, `get` prints it.
+# The docker stub plays the store: `set` copies the file in and prints it, `get` prints it. A store.next is a file
+# MDM delivers while the `set` is running.
 md="$(f1493_fixture '# no port')"
 mkdir -p "${md}/bin"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${md}/bin/curl"
@@ -540,7 +541,11 @@ cat > "${md}/bin/docker" <<'DOCKER_STUB'
 #!/usr/bin/env bash
 store="${WARDYN_MANAGED_DIR}/store"
 case "$*" in
-  *'site-config set '*) echo set >> "${store}.log"; [ ! -e "${store}.refuse" ] || exit 1; cp "${!#}" "${store}"; cat "${store}" ;;
+  *'site-config set '*) echo set >> "${store}.log"; [ ! -e "${store}.refuse" ] || exit 1
+    f="${!#}"; [ "${f}" != - ] || f=/dev/stdin
+    cat "${f}" > "${store}"
+    [ ! -e "${store}.next" ] || mv "${store}.next" "${WARDYN_MANAGED_DIR}/site-config.json"
+    cat "${store}" ;;
   *'site-config get') cat "${store}" ;;
 esac
 DOCKER_STUB
@@ -563,6 +568,10 @@ f4829_ticks 1 "a console edit"
 grep -q 'a.example' "${md}/store" || fail "a console edit outlived the file, which is the authority (#4829)"
 printf '{"scm_hosts":["b.example"]}\n' > "${md}/site-config.json"
 f4829_ticks 1 "a changed file"
+printf '{"scm_hosts":["old.example"]}\n' > "${md}/site-config.json"; printf '{"scm_hosts":["new.example"]}\n' > "${md}/store.next"
+f4829_ticks 2 "a file replaced while the one before it is applied"
+grep -q 'new.example' "${md}/store" || fail "a file delivered during an apply was recorded as applied but never was (#4829)"
+f4829_ticks 0 "that file once applied"
 printf '{"scm_hosts":["c.example"]}\n' > "${md}/site-config.json"; : > "${md}/store.refuse"
 f4829_ticks 2 "a refused file"
 rm "${md}/store.refuse"

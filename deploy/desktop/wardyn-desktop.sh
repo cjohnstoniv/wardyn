@@ -511,17 +511,18 @@ log "wardynd healthy"
 # deliberate, recorded decision (docs/DESKTOP.md); the org authored the file MDM
 # pushed.
 #
-# site-config.applied holds the file last applied and the settings that set printed (secret names, never values).
+# The file is read once, so site-config.applied never records a file that MDM delivered while an older one was being
+# applied. It holds the file last applied and the settings that set printed (secret names, never values).
 # A file that names a logo is applied on every tick: the logo's bytes can change while the file and the settings do not.
 site_config() { compose exec -T wardynd /usr/local/bin/wardyn site-config "$@"; }
 SITE_APPLIED="${MANAGED_DIR}/site-config.applied"
-if [ -f "${SITE_CONFIG}" ]; then
-  if ! grep -q '"logo_path"' "${SITE_CONFIG}" && [ -f "${SITE_APPLIED}" ] && stored="$(site_config get)" \
-    && [ "$(cat "${SITE_APPLIED}")" = "$(cat "${SITE_CONFIG}"; printf '\n%s' "${stored}")" ]; then
+if [ -f "${SITE_CONFIG}" ] && site_file="$(cat "${SITE_CONFIG}")"; then
+  if [[ "${site_file}" != *'"logo_path"'* ]] && [ -f "${SITE_APPLIED}" ] && stored="$(site_config get)" \
+    && [ "$(cat "${SITE_APPLIED}")" = "$(printf '%s\n%s' "${site_file}" "${stored}")" ]; then
     log "${SITE_CONFIG} is in force already"
-  elif stored="$(site_config set "${SITE_CONFIG}")"; then
+  elif stored="$(printf '%s\n' "${site_file}" | site_config set -)"; then
     log "Applied ${SITE_CONFIG}; it replaces console edits of the settings it names"
-    ( umask 077; { cat "${SITE_CONFIG}"; printf '\n%s\n' "${stored}"; } > "${SITE_APPLIED}.new" ) \
+    ( umask 077; printf '%s\n%s\n' "${site_file}" "${stored}" > "${SITE_APPLIED}.new" ) \
       && mv -f "${SITE_APPLIED}.new" "${SITE_APPLIED}" \
       || warn "wardyn-desktop.sh: could not write ${SITE_APPLIED}, so the next run applies the file again"
   else
