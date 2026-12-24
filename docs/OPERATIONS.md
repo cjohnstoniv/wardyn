@@ -2627,9 +2627,9 @@ Moved to [member-mode.md](operations/member-mode.md#exercising-member-mode-as-an
 > [!WARNING]
 > **Read this before you hand someone a shell on this box.** "Loopback-only" bounds the network, not the *host*: every local user reaches `127.0.0.1`, and two of the published ports are not behind any Wardyn identity at all.
 >
-> - **Postgres, `127.0.0.1:${WARDYN_PG_PORT:-5432}`, password `wardyn-dev`** — a literal published in this repository and written into every stack [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml) starts.
+> - **Postgres, `127.0.0.1:${WARDYN_PG_PORT:-5432}`.** On a stack started from a checkout the password is `wardyn-dev`, a literal published in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml). The one-line installer sets a random one, `WARDYN_PG_PASSWORD` in its `0600` `.env`.
 >   - It is Wardyn's whole system of record.
->   - `psql -h 127.0.0.1 -U wardyn wardyn` from the second person's own shell reads and REWRITES every run, every policy decision and the append-only audit log, under no Wardyn role and leaving no Wardyn audit entry.
+>   - With the published password, `psql -h 127.0.0.1 -U wardyn wardyn` from the second person's own shell reads and REWRITES every run, every policy decision and the append-only audit log, under no Wardyn role and leaving no Wardyn audit entry.
 >   - The admin/member split below is enforced by wardynd, so anything that goes around wardynd is not subject to it.
 > - **The devcontainer-build registry, `127.0.0.1:${WARDYN_REGISTRY_PORT:-5010}`, with no authentication** — local users can read or remove a build's image, not replace it (pulled by digest).
 >
@@ -4614,6 +4614,8 @@ services:
   fetches the new release's compose file and bumps the image pins in `.env`
   (`WARDYN_AGENT_IMAGES` is **merged**, so an image you added by hand survives),
   while leaving your age key and your ports alone.
+- A `WARDYN_WARDYND_IMAGE` or `WARDYN_PROXY_IMAGE` on your own registry is kept and named in the output. Mirror the new release and change its tag yourself.
+- The first upgrade that finds no `WARDYN_PG_PASSWORD` in `.env` replaces the published database password with a random one, in the database and in `.env` ([ENV.md](ENV.md#wardyn_pg_password)). A host tool that connects with the old password needs the new one.
 - It refuses outright rather
   than continue if `WARDYN_AGE_KEY` is missing, and it re-mints the admin token
   only when the existing one is empty or a placeholder.
@@ -4637,6 +4639,7 @@ curl -fsS http://127.0.0.1:8080/healthz                  # or your WARDYN_UP_POR
 - Installers already published compare major.minor.patch only, so they do not refuse installing a release candidate over the final release of the same version.
 - A downgrade is a refusal that writes nothing, so restore the dump
   onto the older version instead.
+- An older compose file started by hand on the same volume cannot sign in to the database until its password is `wardyn-dev` again ([ENV.md](ENV.md#wardyn_pg_password)).
 - `wardyn --version` says what CLI you have and `/healthz`'s `version` field
   says what the control plane is serving; check both before moving backwards.
 

@@ -791,6 +791,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-cp-outage-walk.sh
 	./scripts/test-dco.sh
 	./scripts/test-desktop-profile.sh
+	./scripts/test-desktop-envelope-trust.sh
 	./scripts/test-desktop-install.sh
 	./scripts/test-runner-units.sh
 	./scripts/test-runner-pkg.sh

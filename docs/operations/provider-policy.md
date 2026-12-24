@@ -23,7 +23,7 @@ The provider policy is two blocks on `SiteConfig`, not tables of their own:
 
 **On the desktop tier this grid has a winner.**
 
-- `wardyn-desktop.sh` re-applies `/etc/wardyn/site-config.json` on every converge tick,
+- `wardyn-desktop.sh` puts `/etc/wardyn/site-config.json` back on the next converge tick after a stored setting changes,
   - so on the desktop's default topology (`a′`, where the developer is the operator and can open `/admin/providers`) an MDM file that NAMES a provider block overwrites a local console edit within five minutes,
   - and one that omits it leaves the edit standing.
 - See [DESKTOP.md § Posture switches are env vars, never site-config](../DESKTOP.md#posture-switches-are-env-vars-never-site-config).

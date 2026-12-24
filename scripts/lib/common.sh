@@ -263,6 +263,11 @@ wardyn_pick_docker_host() {
   return 0
 }
 
+# The desktop tier's wardynd when nothing names one: the release this tree is, never the moving :latest.
+# scripts/release-commit.sh bumps it.
+# shellcheck disable=SC2034 # read by deploy/desktop/install.sh and wardyn-desktop.sh
+WARDYN_RELEASE_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.12.0
+
 # wardyn_mint_age_key IMAGE FILE — mint the secret-store key with IMAGE into FILE (0600) if nothing is there.
 # Two runs can overlap, and a key that was replaced takes every secret sealed under it along. So the key is
 # written whole beside FILE and linked to that name, which fails on any file or link already there.

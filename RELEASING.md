@@ -336,6 +336,7 @@ crash or a usage limit resumes with the same command:
      - which exist so a pasted pipeline does not execute tip-of-default-branch shell in a secret-bearing job ([docs/CI.md](docs/CI.md) "Pin the wardyn checkout").
    - **[`docs/DESKTOP.md`](docs/DESKTOP.md)'s real-hardware smoke recipe** also pins both image tags by hand (`WARDYN_WARDYND_IMAGE`, `WARDYN_PROXY_IMAGE` — the desktop tier's MDM config has no `$WARDYN_VERSION`
      to interpolate; a past review found this stale for a whole release cycle).
+     `WARDYN_RELEASE_WARDYND_IMAGE` in [`scripts/lib/common.sh`](scripts/lib/common.sh), the image the desktop tier runs when nothing names one, takes the same bump.
    - [`scripts/test-claims-match-code.sh`](scripts/test-claims-match-code.sh) fails if either pin drifts from
      [`internal/version/version.go`](internal/version/version.go).
    - [`scripts/test-install-sh.sh`](scripts/test-install-sh.sh) asserts the two agree with each other, but it

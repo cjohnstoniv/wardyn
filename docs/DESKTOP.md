@@ -286,8 +286,10 @@ Three more the tier inherits rather than introduces:
 
 - The launcher runs as root and refuses to start while `wardyn.env`, `secret.env`, `policy.json` or `site-config.json` is not owned by root or is group- or world-writable.
 - It names the file and its mode; ship the file root-owned at the mode above and re-run.
+- One of them may be a symlink. Then root must own the link, the file, and every directory on the way to both, and no other account may write them.
 - On the member-mode profile (`WARDYN_USER_DESKTOP`), and with sign-in configured (`WARDYN_OIDC_ISSUER`), the launcher also refuses to start until MDM has delivered `secret.env`. The value it checks is `WARDYN_ADMIN_TOKEN`, from the environment `secret.env` sets, else from `wardyn.env`: at least 32 bytes and not the published demo token. `down` still stops the stack.
-  - Put the token in `secret.env`. The launcher also accepts it from `wardyn.env`, which is mode `0644`, so a token there is readable by every local account, the developer included, and the launcher does not warn.
+  - Put the token in `secret.env`. The launcher also accepts it from `wardyn.env`, but then sets that file to `0600` and warns, because an envelope shipped `0644` shows the token to every local account.
+  - With `WARDYN_LOCAL_MODE` off and neither profile, the launcher starts on a missing or demo token and warns on every run. Set one: that token is the only thing between a local account and administrator.
 
 ### `/etc/wardyn/site-config.json`
 
@@ -352,9 +354,9 @@ Three more the tier inherits rather than introduces:
 **On `a′`, MDM overwrites what the developer changed in the console.**
 
 - The developer is the admin on this tier, so they can edit the provider policy at `/admin/providers` —
-  - and `wardyn-desktop.sh` re-applies `/etc/wardyn/site-config.json` on **every converge tick** (every 5 minutes; reapplying the file replaces the settings it manages without appending duplicate entries).
-  - Each successful save is audited as a `site_config.write` event and may replace local console edits.
-- If the MDM file NAMES `workspace_providers` or `agent_providers`, the org's copy wins within five minutes and the console edit is gone with no warning.
+  - and `wardyn-desktop.sh` checks `/etc/wardyn/site-config.json` on **every converge tick** (every 5 minutes) and applies it when the file changed or the stored settings did. A file that names `branding.logo_path` is applied on every tick.
+  - Each apply is audited as a `site_config.write` event and logged by the converge job. `/etc/wardyn/site-config.applied` holds what the last one left.
+- If the MDM file NAMES `workspace_providers` or `agent_providers`, the org's copy wins within five minutes and the console edit is gone; the console does not say so.
 - The file is the authority, which is the point of the tier.
 - If the MDM file omits those keys, the carry-forward leaves the local edit standing indefinitely.
 - Both outcomes are correct; which one an org gets is decided by what its MDM payload contains, so decide that deliberately rather than discovering it from a support ticket.
@@ -375,7 +377,8 @@ Five files, all under [`deploy/desktop/`](../deploy/desktop/):
 
 - Run once per device, as root (an MDM package's postinstall step, or by hand on a test machine).
 - Creates `/etc/wardyn`, mints `age.key` if one doesn't already exist (`wardynd -gen-age-key`, `0600`, never overwritten — see [What the enrolment mint pulls](#what-the-enrolment-mint-pulls), because that one command runs a container image as root).
-- Registers the platform's converge job — [`com.wardyn.daemon.plist`](../deploy/desktop/com.wardyn.daemon.plist) with launchd on macOS, `wardyn.service` + `wardyn.timer` with systemd on Linux — pointed at `wardyn-desktop.sh` wherever the installer bundle sits on disk.
+- Registers the platform's converge job — [`com.wardyn.daemon.plist`](../deploy/desktop/com.wardyn.daemon.plist) with launchd on macOS, `wardyn.service` + `wardyn.timer` with systemd on Linux.
+- That job runs the bundle's `wardyn-desktop.sh`, or a [root-owned copy](#what-the-enrolment-mint-pulls) when another account can write to the bundle.
 - With no Docker daemon or image it exits 1 as incomplete, but registers the converge job, which mints `age.key` once Docker and `wardyn.env` are there. Until then a `.deb` stays unconfigured (`dpkg --configure -a`) and an `.rpm` reports a failed scriptlet.
 - `--uninstall` reverses it (keeping `age.key` and the database); `--uninstall --purge` destroys both.
   - If neither the launcher nor `docker compose -p wardyn-desktop down` can stop the stack, `--uninstall` exits 1 and names the command to run once Docker answers.
@@ -411,37 +414,27 @@ What the plist actually runs. In order, it:
 
 | | |
 |---|---|
-| Default | `ghcr.io/cjohnstoniv/wardynd:latest` |
-| What that tag is | the **continuous, main-tip** half; see [below](#what-that-tag-is). |
-| Verification | none. Nothing in this lane verifies that signature or a digest, and no repo gate covers it: [`scripts/check-image-pins.sh`](../scripts/check-image-pins.sh) reads Dockerfile `FROM`s and `deploy/compose/*.yaml`, so a `docker run` in a shell script is outside it by construction. |
+| Default | `ghcr.io/cjohnstoniv/wardynd:<release>`, the release the bundle belongs to; never `:latest`, which moves with `main` |
+| Verification | none. Release images are signed, but nothing in this lane verifies that signature. `install.sh` warns when the ref has no digest, and [`scripts/check-image-pins.sh`](../scripts/check-image-pins.sh) checks that it still does. |
 | Override | `WARDYN_INSTALL_IMAGE` (also in [ENV.md](ENV.md)) — `sudo WARDYN_INSTALL_IMAGE=ghcr.io/cjohnstoniv/wardynd@sha256:<digest> ./install.sh` |
 
 - **A fleet should pin it**, to the same digest `wardyn.env` already pins for `WARDYN_WARDYND_IMAGE` (or a corporate mirror of it).
-- The stack the device then *runs* is pinned by digest either way.
-- `wardyn.env.example` says so in its own comment, and `wardyn-desktop.sh` reads the pin out of the envelope.
-- So the mutable tag is confined to this one enrolment call.
-- That is still a container running as root on the device,
+- The stack the device then *runs* is what the envelope pins. With no `WARDYN_WARDYND_IMAGE` there, `wardyn-desktop.sh` runs the release it shipped with and warns.
+- The mint is a container running as root on the device,
   - with the master key for its secret store as the output,
   - which is why `install.sh` prints a warning when the ref it is about to run carries no `@sha256:`.
 - Both platforms ship.
 - `install.sh` branches on `uname -s`: the macOS path is unchanged, and the Linux path installs the systemd unit + timer.
 - They are genuinely different files rather than one portable script because the divergence is not cosmetic — `chown root:wheel` is a **hard failure** on Debian and Ubuntu, which have no `wheel` group, under `set -euo pipefail`.
 - **Two shapes the bundle arrives in.**
-  - Run in place from a checkout (a trial install), `install.sh` registers the converge job at that checkout's path.
+  - From a checkout (a trial install), or any bundle another account can write, `install.sh` copies the bundle to a new directory under `/etc/wardyn/bundle`, owned by root, and registers the copy. The job runs those files as root. Re-run `install.sh` after you update the checkout, and once on a trial device enrolled before 0.12.1.
   - For a fleet, [`scripts/build-desktop-package.sh`](../scripts/build-desktop-package.sh) builds a `.deb`/tarball (`--rpm` adds a `.rpm`, built inside a Fedora container — it costs a docker pull, so it is opt-in, not the default) from a **clean git tree**
     - never the working directory,
     - because `deploy/compose/.env` on a maintainer's box carries a live `WARDYN_AGE_KEY` and packaging it would make every device's secret store decryptable by anyone holding the package.
   - Without `dpkg-deb` there is no `.deb`; `--rpm` still builds the `.rpm` or fails.
   - The payload lands at `/usr/local/lib/wardyn/deploy/desktop/` (with [`scripts/lib/common.sh`](../scripts/lib/common.sh) beside it at `/usr/local/lib/wardyn/scripts/lib/`, which is why the `deploy/` level in that path is load-bearing), and the CLI at `/usr/local/bin/wardyn`.
   - Both shapes run the same `install.sh`; only the path it registers differs.
-- **Enrolment runs one container image, as root.**
-  - `install.sh` mints `age.key` by running `wardynd -gen-age-key`, and the image it pulls for that defaults to `ghcr.io/cjohnstoniv/wardynd:latest` — the CONTINUOUS, main-tip tag.
-  - [`.github/workflows/publish-image.yml`](../.github/workflows/publish-image.yml) moves it after CI passes on `main`.
-  - It pushes `:sha-<short>` first, checks that the image reports its commit, signs that digest, and only then points `:latest` at it.
-  - Nothing in this lane verifies that signature, and the tag is not the digest the envelope then pins.
-  - That is the one place on this page where a tag does move under the fleet, and it is bounded to first-device enrolment.
-  - A fleet that will not accept it resolves a digest, verifies **that digest** with the `publish-image.yml` identity ([VERIFY.md](VERIFY.md#the-continuous-lane)), and passes it via **`WARDYN_INSTALL_IMAGE`** ([ENV.md](ENV.md))
-  - or sets it to the release digest already pinned in `wardyn.env`, or to a corporate mirror of it:
+- **To pin the enrolment image**, verify a release digest ([VERIFY.md](VERIFY.md)) and pass it, or a corporate mirror of it:
 
 ```sh
 sudo WARDYN_INSTALL_IMAGE=ghcr.io/cjohnstoniv/wardynd@sha256:<digest> ./install.sh
@@ -456,13 +449,6 @@ sudo WARDYN_INSTALL_IMAGE=ghcr.io/cjohnstoniv/wardynd@sha256:<digest> ./install.
   - `/policies/default` really does serve the managed file,
   - a run naming no policy really does resolve to that ceiling,
   - and a synthesized profile really is clamped to it (see "Tamper posture" above for what "clamped" does and does not mean once the caller is an admin).
-
-#### What that tag is
-
-- the **continuous, main-tip** half of image publishing —
-- [`publish-image.yml`](../.github/workflows/publish-image.yml) pushes it after CI passes on a push to `main`, so it lags `main` by one CI run, and signs it by digest (keyless) after pushing it.
-- The signature identity is in [VERIFY.md](VERIFY.md#the-continuous-lane).
-- `:latest` can move, this lane has no SBOM or provenance, and it is not a release.
 
 ## Model access on m′
 
@@ -530,7 +516,7 @@ curl -fsS -X POST -H "Authorization: Bearer $WARDYN_ADMIN_TOKEN" \
 |---|---|
 | The converge job's image pull | **Fine.** It runs `--pull missing`, so an image already on the box is used as-is. (It used to be `--pull always` under `set -euo pipefail`, which killed the launcher and left the stack **down even though every image was local**.) |
 | OIDC discovery at boot (m′ only) | Fails boot on first enrolment; afterwards starts with sign-in closed and retries. See below. |
-| First-device enrolment (`install.sh`) | **Needs the network, once.** It mints `age.key` by running `wardynd -gen-age-key`, so it needs that image — `ghcr.io/cjohnstoniv/wardynd:latest` unless `WARDYN_INSTALL_IMAGE` names another (see "The install lane"). This is inherent: enrolment cannot complete offline. Pre-seed that exact ref, or enrol on-network. |
+| First-device enrolment (`install.sh`) | **Needs the network, once.** It mints `age.key` by running `wardynd -gen-age-key`, so it needs that image: this release's tag, or `WARDYN_INSTALL_IMAGE` (see "The install lane"). This is inherent: enrolment cannot complete offline. Pre-seed that exact ref, or enrol on-network. |
 | Audit fanout to the SIEM | **Drops past the buffer.** At-most-once beyond 4096 events; see the ceiling above. This is the one that loses evidence rather than recovering. |
 | Hybrid enrolment to the org control plane (m′ only, `WARDYN_ORG_URL` set) | **Needs the network, once.** See [below](#hybrid-enrolment-to-the-org-control-plane). |
 | Audit forwarding to the org control plane, once enrolled | **Buffered, not dropped.** Rows accrue past the durable local cursor and `/healthz`'s `org_federation.lag` (and `wardyn_org_federation_lag`) grows; nothing is lost, because the org path is at-least-once, unlike the SIEM row above. The backlog drains once the organisation is reachable again. |
@@ -638,8 +624,8 @@ sudo launchctl bootout system/com.wardyn.daemon      # macOS
 sudo systemctl disable --now wardyn.timer            # Linux
 
 # ...then the SAME wardyn-desktop.sh the supervisor was pointed at. install.sh
-# registers it at whatever path the bundle sat on when it ran, so use YOUR path:
-sudo /path/to/deploy/desktop/wardyn-desktop.sh down            # in-place bundle
+# registers the bundle it ran from, or its copy under /etc/wardyn/bundle:
+sudo /path/to/deploy/desktop/wardyn-desktop.sh down            # your checkout, or /etc/wardyn/bundle/*
 sudo /usr/local/lib/wardyn/deploy/desktop/wardyn-desktop.sh down  # .deb/.rpm payload
 ```
 

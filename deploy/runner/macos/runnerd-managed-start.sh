@@ -8,12 +8,10 @@
 # agent's KeepAlive does not restart. After `wardyn-runnerd register`, start it with:
 #   launchctl kickstart gui/$(id -u)/com.wardyn.runnerd.managed
 # The organisation and every other setting come from the com.wardyn.runnerd managed preferences.
-# WARDYN_RUNNERD_BIN, _HOME, _PLUTIL and _PREFS are for tests.
+# WARDYN_RUNNERD_BIN and _HOME are for tests.
 set -eu
 bin="${WARDYN_RUNNERD_BIN:-/usr/local/wardyn/bin/wardyn-runnerd}"
 home="${WARDYN_RUNNERD_HOME:-$HOME}"
-plutil="${WARDYN_RUNNERD_PLUTIL:-/usr/bin/plutil}"
-prefs="${WARDYN_RUNNERD_PREFS:-/Library/Managed Preferences}"
 log="$home/Library/Logs/wardyn/runnerd.log"
 mkdir -p "$(dirname "$log")"
 exec >>"$log" 2>&1
@@ -25,11 +23,12 @@ if [ ! -f "$home/Library/Application Support/wardyn/runner/runner.json" ]; then
   echo "wardyn-runnerd: this computer is not registered; run 'wardyn-runnerd register --org <url> --token-file <file>', then launchctl kickstart gui/$(id -u)/com.wardyn.runnerd.managed"
   exit 0
 fi
-# Without an OrgURL in the profile serve would fail and restart every 10 seconds. A blank OrgURL is
-# unset, as serve reads it: the per-user profile falls through to the device-wide one.
-orgurl() { "$plutil" -extract OrgURL raw -o - -- "$1" 2>/dev/null | tr -d '[:space:]'; }
-org=$(orgurl "$prefs/$(id -un)/com.wardyn.runnerd.plist")
-[ -n "$org" ] || org=$(orgurl "$prefs/com.wardyn.runnerd.plist")
+# Without an OrgURL in the profile, or with a profile it cannot read, serve would fail and restart every
+# 10 seconds. The runner reads the profile itself, so both agree on what it says.
+if ! org=$("$bin" managed-org); then
+  echo "wardyn-runnerd: the com.wardyn.runnerd profile cannot be read (above); the managed agent stays idle. Once it is repaired: launchctl kickstart gui/$(id -u)/com.wardyn.runnerd.managed"
+  exit 0
+fi
 if [ -z "$org" ]; then
   echo "wardyn-runnerd: the com.wardyn.runnerd profile sets no OrgURL; the managed agent stays idle"
   exit 0

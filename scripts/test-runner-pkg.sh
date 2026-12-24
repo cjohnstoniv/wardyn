@@ -49,12 +49,11 @@ have_keys="$(plist_get "$MC" '" ".join(sorted(k for k in d["PayloadContent"][0] 
 
 # ---- the launcher ---------------------------------------------------------------------------------
 H="${WORK}/home"; mkdir -p "$H"
-printf '#!/bin/sh\necho "started: $*" >>"$STUB_LOG"\n' >"${WORK}/runnerd"; chmod +x "${WORK}/runnerd"
+# The stub runner answers managed-org from ORG, or fails as it does on a profile it cannot read.
+printf '#!/bin/sh\nif [ "$1" = managed-org ]; then [ "$ORG" != unreadable ] || { echo "plutil cannot read it" >&2; exit 1; }; echo "$ORG"; exit; fi\necho "started: $*" >>"$STUB_LOG"\n' >"${WORK}/runnerd"; chmod +x "${WORK}/runnerd"
 export STUB_LOG="${WORK}/launcher.log"; : >"$STUB_LOG"
-# A stub plutil whose OrgURL is the profile file's content, and that fails on a missing file.
-printf '#!/bin/sh\nfor a; do f="$a"; done\n[ -f "$f" ] && cat "$f"\n' >"${WORK}/plutil"; chmod +x "${WORK}/plutil"
-PREFS="${WORK}/prefs"; mkdir -p "$PREFS"
-launch() { WARDYN_RUNNERD_BIN="${WORK}/runnerd" WARDYN_RUNNERD_HOME="$H" WARDYN_RUNNERD_PLUTIL="${WORK}/plutil" WARDYN_RUNNERD_PREFS="$PREFS" sh "${SRC}/runnerd-managed-start.sh"; }
+export ORG=""
+launch() { WARDYN_RUNNERD_BIN="${WORK}/runnerd" WARDYN_RUNNERD_HOME="$H" sh "${SRC}/runnerd-managed-start.sh"; }
 launch || fail "the launcher failed while unregistered (a nonzero exit restarts it every 10 seconds)"
 [ ! -s "$STUB_LOG" ] || fail "the launcher served an unregistered computer"
 grep -q 'not registered' "$H/Library/Logs/wardyn/runnerd.log" || fail "the launcher did not say why it stayed idle"
@@ -66,10 +65,14 @@ rm "$H/Library/LaunchAgents/com.wardyn.runnerd.plist"
 launch || fail "the launcher failed with no OrgURL (a nonzero exit restarts it every 10 seconds)"
 [ ! -s "$STUB_LOG" ] || fail "the launcher served with no OrgURL in the profile"
 grep -q 'sets no OrgURL' "$H/Library/Logs/wardyn/runnerd.log" || fail "the launcher did not say the profile has no OrgURL"
-mkdir -p "$PREFS/$(id -un)"; : >"$PREFS/$(id -un)/com.wardyn.runnerd.plist"
-echo https://wardyn.example >"$PREFS/com.wardyn.runnerd.plist"
+ORG=unreadable
+launch || fail "the launcher failed on an unreadable profile (a nonzero exit restarts it every 10 seconds)"
+[ ! -s "$STUB_LOG" ] || fail "the launcher served with a profile the runner cannot read"
+grep -q 'plutil cannot read it' "$H/Library/Logs/wardyn/runnerd.log" && grep -q 'profile cannot be read' "$H/Library/Logs/wardyn/runnerd.log" \
+  || fail "the launcher did not say the profile cannot be read"
+ORG=https://wardyn.example
 launch || fail "the launcher failed when registered"
-[ "$(cat "$STUB_LOG")" = "started: serve --log-file $H/Library/Logs/wardyn/runnerd.log" ] || fail "a blank per-user OrgURL hid the device profile's, or serve did not start: $(cat "$STUB_LOG")"
+[ "$(cat "$STUB_LOG")" = "started: serve --log-file $H/Library/Logs/wardyn/runnerd.log" ] || fail "serve did not start: $(cat "$STUB_LOG")"
 
 # ---- pre/postinstall -------------------------------------------------------------------------------
 TB="${WORK}/tbin"; mkdir -p "$TB"

@@ -1444,6 +1444,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Member mode is refused because it relies on the admin token as a **process credential** ([deploy/desktop/wardyn.env.m-prime.example](../deploy/desktop/wardyn.env.m-prime.example))
 - Refusing the no-operator-list override is what makes the "every signed-in human is an admin" role-derivation branch unreachable, which is why `/healthz`'s `sso_only` bit lets the sign-in screen drop that caveat.
 - Publishes `sso_only` on `/healthz`, and forces its sibling `token_login` bit false, so the sign-in screen renders only what can work.
+- The compose stack always sets an admin token, so `true` refuses to start there.
 - See `validateSSOOnlyPosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)) (flag `-sso-only`).
 
 ### `WARDYN_OIDC_ROLE_MAP`
@@ -3305,6 +3306,7 @@ Other changes:
 | `WARDYN_VAULT_TOKEN_DIR` | string | (unset; required by the overlay) | the host directory a Vault Agent sink (or CSI driver) writes `token` into, mounted read-only at `/run/wardyn-vault` by [`deploy/compose/docker-compose.vault.yaml`](../deploy/compose/docker-compose.vault.yaml), the store-mode overlay, and by [`deploy/compose/docker-compose.transit.yaml`](../deploy/compose/docker-compose.transit.yaml), the Transit key-service overlay; wardynd reads `/run/wardyn-vault/token` as `WARDYN_VAULT_TOKEN_FILE` |
 | `WARDYN_UP_PORT` | int | `8080` | host port the control plane/UI publishes on (loopback-only). `0` = OS-assigned ephemeral port, which is what [`scripts/ci-run.sh`](../scripts/ci-run.sh) uses (it reaches wardynd inside the container, not over the host port) |
 | `WARDYN_PG_PORT` | int | `5432` | host port the compose Postgres publishes on (loopback-only, so a host-mode wardynd can reach the same database). `0` = OS-assigned ephemeral port — used by CI, which reaches Postgres in-network by service name and never needs a predictable host port |
+| `WARDYN_PG_PASSWORD` 🔒 | string | `wardyn-dev`; a one-line install: random | password of the compose Postgres, URL-safe characters only. A data volume keeps the password it was created with, so changing this alone stops wardynd. [Details](#wardyn_pg_password) |
 | `WARDYN_DEX_PORT` | int | `5556` | host port the compose Dex publishes on (loopback-only; Dex runs only under the `sso` profile). `0` = OS-assigned ephemeral port, so concurrent jobs on one host don't collide |
 | `WARDYN_REGISTRY_PORT` | int | `5010` | host port the compose devcontainer-build registry sidecar publishes on (loopback-only). `0` = OS-assigned ephemeral port; [`scripts/ci-run.sh`](../scripts/ci-run.sh) and [`scripts/test-concurrent.sh`](../scripts/test-concurrent.sh) already default it to `0`. [Details](#wardyn_registry_port) |
 | `WARDYN_SSH_PORT` | int | `2222` | host port the compose wardynd service publishes for the SSH gateway (loopback-only; see [docs/SSH.md](SSH.md)). The mapping is always present, but is inert until `WARDYN_SSH_LISTEN` is ALSO set, which actually turns the gateway on. [Details](#wardyn_ssh_port) |
@@ -3322,6 +3324,13 @@ Other changes:
 | `WARDYN_WORKSPACES_ROOT` | string (path) | (unset = no host path exposed) | compose only — bind-mounts this host directory READ-ONLY at the *same path* inside the `wardynd` container so `local_dir` workspace onboarding ([`internal/api/workspaces.go`](../internal/api/workspaces.go)) can see host source. Point it at the narrowest project directory, **never** your home directory. [Details](#wardyn_workspaces_root) |
 | `WARDYN_USER_DRIVE_HOST_ROOT` | string (path) | (unset = nothing mounted) | compose only, and **not the ceiling** — the ceiling is `WARDYN_USER_DRIVE_HOST_ROOTS` above. This bind-mounts one host tree READ-ONLY at the *same path*, because the drive's ceiling check fails closed on a path it cannot stat. [Details](#wardyn_user_drive_host_root) |
 | `WARDYN_MANAGED_DIR` | string (path) | (unset = nothing mounted) | compose only — bind-mounts this host directory READ-ONLY at the fixed path `/etc/wardyn` inside the `wardynd` container, for the desktop tier's MDM payload or a corporate CA bundle. [Details](#wardyn_managed_dir) |
+
+### `WARDYN_PG_PASSWORD`
+
+- `install.sh` sets a random one in the running database, then writes it to `~/.wardyn/.env`. It does this on a fresh install and on the first upgrade that finds none there.
+- A run that stops in between leaves the value in `~/.wardyn/.env.pg-password` (`0600`), and the next run finishes the change with it. A second run in the same install root is refused while one is working.
+- Every other compose stack keeps the published `wardyn-dev`: a checkout, whose [`scripts/run-host.sh`](../scripts/run-host.sh) uses it too, and the desktop tier, which does not publish the Postgres port.
+- To change it by hand, run `docker exec wardyn-postgres psql -U wardyn -c "ALTER ROLE wardyn PASSWORD '<new>'"`, set the same value in `.env`, then `docker compose up -d`.
 
 ### `WARDYN_REGISTRY_PORT`
 
@@ -3433,7 +3442,7 @@ Other changes:
 | `WARDYN_PORT` | int | `8080` | `install.sh` only: the loopback host port the one-line install publishes the console on. It is written once, as `WARDYN_UP_PORT` in `.env`; an upgrade re-run deliberately does **not** rewrite the ports, so change the port in `.env` rather than here |
 | `WARDYN_BUILD_CLAUDE_IMAGE` | string | (unset = ask on the terminal; no terminal = skip) | `install.sh` only: `yes` or `no` answers its closing offer to build the Claude Code image ([details](operations/build-images.md#claude-sign-in-image)) |
 | `WARDYN_DEFAULT_POLICY_AUTO` | string | (unset) | **not operator-settable — an internal marker, not a knob.** [`scripts/up.sh`](../scripts/up.sh) writes the policy path it auto-picked into `deploy/compose/.env` next to `WARDYN_DEFAULT_POLICY`; `0` once an explicit override or a hand edit is seen. [Details](#wardyn_default_policy_auto) |
-| `WARDYN_INSTALL_IMAGE` | string | `ghcr.io/cjohnstoniv/wardynd:latest` | [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`. Set it to a pinned digest or a corporate mirror ref. [Details](#wardyn_install_image) |
+| `WARDYN_INSTALL_IMAGE` | string | this release's `ghcr.io/cjohnstoniv/wardynd` tag | [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`. Set it to a pinned digest or a corporate mirror ref. [Details](#wardyn_install_image) |
 
 ### `WARDYN_KATA_VERSION`
 
@@ -3456,7 +3465,7 @@ Other changes:
 
 - [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`.
 - Set it to a pinned digest or a corporate mirror ref.
-- The desktop tier's compose stack itself still resolves its own image from `WARDYN_WARDYND_IMAGE` in the managed `wardyn.env` (`wardyn-desktop.sh` defaults that one too — see [docs/DESKTOP.md](DESKTOP.md)).
+- The desktop tier's compose stack itself still resolves its own image from `WARDYN_WARDYND_IMAGE` in the managed `wardyn.env` (`wardyn-desktop.sh` defaults that one to the same release tag; see [docs/DESKTOP.md](DESKTOP.md)).
 
 ### Agent image scripts (shell-only, `deploy/images/**`)
 

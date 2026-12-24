@@ -127,7 +127,8 @@ var envDocAllow = map[string]bool{
 // with that section.
 var envDocShellOnly = map[string]bool{
 	"WARDYN_NS": true, "WARDYN_UP_PORT": true, "WARDYN_PG_PORT": true, "WARDYN_DEX_PORT": true,
-	"WARDYN_CI_PROJECT": true, "WARDYN_REGISTRY_PORT": true, "WARDYN_SSH_PORT": true,
+	"WARDYN_PG_PASSWORD": true,
+	"WARDYN_CI_PROJECT":  true, "WARDYN_REGISTRY_PORT": true, "WARDYN_SSH_PORT": true,
 	// The compose host-port mapping for the UI-sandbox gateway — WARDYN_SSH_PORT's
 	// sibling, and a mapping only: what enables the gateway is
 	// WARDYN_UI_SANDBOX_LISTEN, which Go does read.
