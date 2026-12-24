@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 
@@ -54,8 +55,10 @@ func (d *Driver) destroyMacVM(ctx context.Context, v *vmRun, entryID string, gra
 	if k != nil && graceful {
 		scrub = keptStopScrub(ctx, v)
 	}
-	if _, err := c.Ledger.Update(entryID, func(e *admission.Entry) { e.State = admission.StateStopping }); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Warn("docker: mark a macOS VM stopping in the ledger", slog.String("err", err.Error()))
+	if c.Ledger != nil {
+		if _, err := c.Ledger.Update(entryID, func(e *admission.Entry) { e.State = admission.StateStopping }); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Warn("docker: mark a macOS VM stopping in the ledger", slog.String("err", err.Error()))
+		}
 	}
 	stopped := false
 	sctx, cancel := context.WithTimeout(ctx, macvm.DefaultStopTimeout+macHelperExitWait)
@@ -64,7 +67,13 @@ func (d *Driver) destroyMacVM(ctx context.Context, v *vmRun, entryID string, gra
 		_ = cc.Close()
 	}
 	cancel()
-	if e, ok := c.entry(entryID); ok && !d.waitMacVMHelperExit(ctx, c, e) {
+	e, held, err := c.entry(entryID)
+	if err != nil { // no pid to watch, so the helper may still run: the run directory stays for the next try
+		d.recordMacOSVMDisk(v.runID, runner.MacOSVMDiskKept, runner.MacOSVMDiskHelperAlive)
+		log.Error("docker: a macOS VM's ledger entry could not be read, so its helper is not known to have exited", slog.String("err", err.Error()))
+		return
+	}
+	if held && !d.waitMacVMHelperExit(ctx, c, e) {
 		log.Warn("docker: the macOS VM helper did not exit; killing it")
 		d.endMacVMHelper(v, syscall.SIGKILL)
 		if !d.waitMacVMHelperExit(ctx, c, e) {
@@ -94,8 +103,7 @@ func (d *Driver) destroyMacVM(ctx context.Context, v *vmRun, entryID string, gra
 		d.recordMacOSVMDisk(v.runID, runner.MacOSVMDiskRemoved, "")
 	}
 	c.sweepSockResidue()
-	var err error
-	if e, ok := c.entry(entryID); stopped || ok && e.HelperPID == 0 {
+	if e, ok, _ := c.entry(entryID); stopped || ok && e.HelperPID == 0 {
 		err = c.Ledger.Release(entryID, admission.Destroyed{Stopped: true, RunDir: v.dir})
 	} else {
 		err = c.Ledger.ReclaimOwn(entryID, v.dir)
@@ -110,19 +118,23 @@ func (d *Driver) destroyMacVM(ctx context.Context, v *vmRun, entryID string, gra
 var errMacVMHelperAlive = errors.New("docker: the macOS VM helper is still running after the stop and a kill, so the VM is not known to have stopped")
 
 // macVMStopUnconfirmed is the answer of a stop that destroyMacVM has had its turn at: a helper it did not
-// see exit (destroyMacVM then keeps the run directory and the ledger entry) means the VM is not known to
-// have stopped, so the stop is not answered as done, and the next call destroys the VM again. It is nil
-// for a run that is not a macOS VM, or whose VM is gone.
+// see exit (destroyMacVM then keeps the run directory and the ledger entry), or a ledger that cannot say,
+// means the VM is not known to have stopped, so the stop is not answered as done, and the next call destroys
+// the VM again. It is nil for a run that is not a macOS VM, or whose VM is gone. The helper is looked up by
+// the run, not by its run.json, so one whose file cannot be read is still found.
 func (d *Driver) macVMStopUnconfirmed(runID uuid.UUID) error {
 	c := d.macVMConfig()
 	if c == nil {
 		return nil
 	}
-	cfg, err := readMacRun(c.runDir(runID), runID)
-	if err != nil {
+	if _, err := os.Lstat(c.runDir(runID)); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if e, ok := c.entry(cfg.LedgerEntry); ok && c.helperAlive(e) {
+	es, err := c.entries()
+	if err != nil {
+		return &runner.TeardownUnconfirmedError{Err: fmt.Errorf("docker: the macOS VM of run %s is not known to have stopped: %w", runID, err)}
+	}
+	if slices.ContainsFunc(es, func(e admission.Entry) bool { return e.RunID == runID.String() && c.helperAlive(e) }) {
 		return &runner.TeardownUnconfirmedError{Err: fmt.Errorf("%w (run %s)", errMacVMHelperAlive, runID)}
 	}
 	return nil

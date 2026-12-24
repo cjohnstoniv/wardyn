@@ -129,7 +129,7 @@ func (d *Driver) macReserved(v *vmRun) (runner.SandboxUsage, bool) {
 	if err != nil {
 		return runner.SandboxUsage{}, false
 	}
-	e, ok := c.entry(cfg.LedgerEntry)
+	e, ok, _ := c.entry(cfg.LedgerEntry)
 	if !ok || e.GuestCPUs <= 0 {
 		return runner.SandboxUsage{}, false
 	}

@@ -946,6 +946,7 @@ func (d *dockerSink) extras(sub *docker.Driver, ev *evidenceForwarder) runtimeEx
 func enableMacOSVM(ctx context.Context, sub *docker.Driver, runnerID, stateDir string, on bool, set macOSVMSettings) *macOSVMs {
 	if !on {
 		dropInspectionCA(set)
+		endOnlyMacVMs(ctx, sub, runnerID)
 		return nil
 	}
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
@@ -992,6 +993,9 @@ func enableMacOSVM(ctx context.Context, sub *docker.Driver, runnerID, stateDir s
 			}
 			slog.InfoContext(ctx, "macOS VM sandboxes are on", "dir", root, "identity", string(cfg.Identity))
 		}
+	}
+	if m.ledger == nil {
+		endOnlyMacVMs(ctx, sub, runnerID)
 	}
 	m.reapOrphanHelpers(ctx)
 	m.checkSession(ctx)

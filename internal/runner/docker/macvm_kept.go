@@ -712,7 +712,7 @@ func (c *MacVMConfig) keptRunsByMachine() map[string]string {
 		if err != nil || cfg.Kept == nil {
 			continue
 		}
-		if e, ok := c.entry(cfg.LedgerEntry); ok && !c.vmGone(e) {
+		if e, ok, _ := c.entry(cfg.LedgerEntry); ok && !c.vmGone(e) {
 			out[cfg.Kept.ID] = cfg.RunID
 		}
 	}

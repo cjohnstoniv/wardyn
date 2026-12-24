@@ -1282,6 +1282,41 @@ func TestVMVerbsRefusedWhenVMsWentOff(t *testing.T) {
 	}
 }
 
+// Both lease ends of a VM made while Linux VM sandboxes were on remove its network relay and file shares once they
+// are off, and answer a sidecar that would not go, so the end is asked again.
+func TestVMEndWithVMsOffRemovesItsSidecars(t *testing.T) {
+	for name, end := range map[string]func(d *Driver, ref string) error{
+		"end":    func(d *Driver, ref string) error { return d.EndSandbox(context.Background(), ref) },
+		"end at": func(d *Driver, ref string) error { return d.EndSandboxAt(context.Background(), ref, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newVMRig(t)
+			spec := vmSpec()
+			spec.Mounts = []runner.Mount{{Source: t.TempDir(), Target: "/home/agent/work"}}
+			sb, err := r.d.CreateSandbox(context.Background(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := newTestDriver(r.f) // restarted with Linux VM sandboxes off: no EnableVM
+			r.f.failRemove = map[string]int{vmnetName(spec.RunID): 1}
+			if err := end(d, sb.Ref); err == nil || !strings.Contains(err.Error(), vmnetName(spec.RunID)) {
+				t.Fatalf("an end whose relay would not go = %v, want its removal error", err)
+			}
+			if err := end(d, sb.Ref); err != nil {
+				t.Fatalf("the end asked again = %v", err)
+			}
+			for _, sidecar := range []string{vmnetName(spec.RunID), vmfsName(spec.RunID, 0)} {
+				if c := r.container(t, sidecar); !c.removed {
+					t.Errorf("the end left %s", sidecar)
+				}
+			}
+			if c := r.container(t, sb.Ref); c.removed || c.state.Running {
+				t.Errorf("the VM after its end: removed %v, state %+v; want stopped and kept", c.removed, c.state)
+			}
+		})
+	}
+}
+
 // An end cut short (the runner stopping, a cancelled pass) can leave the guest asked to power down, the
 // proxy running and the producer unsettled. The next EndVM finishes it: the proxy is removed, the
 // producer settled, the stopped VM kept, and an end of a VM already ended answers nothing wrong.

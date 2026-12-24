@@ -292,12 +292,8 @@ func (d *Driver) EndSandboxAt(ctx context.Context, ref string, gen int) (endErr 
 		return err
 	}
 	wipeErr := d.wipeAWSCaches(ctx, ref)
-	if v := d.vmFor(ctx, ref); v != nil {
-		d.vmPowerdown(ctx, v, ref)
-		defer func() {
-			endErr = endAnswer(endErr, errors.Join(d.removeVMSidecars(ctx, v.runID), d.macVMStopUnconfirmed(v.runID)))
-		}()
-	}
+	left := d.endVMGuest(ctx, ref)
+	defer func() { endErr = endAnswer(endErr, left()) }()
 	timeout := int(stopTimeout.Seconds())
 	if _, err := d.cli.ContainerStop(ctx, ref, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: stop agent: %w", err)

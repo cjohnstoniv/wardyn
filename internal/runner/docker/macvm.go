@@ -68,6 +68,10 @@ type MacVMConfig struct {
 	// into each run's run.json for the helper ("" is the package default).
 	Ledger    *admission.Ledger
 	LedgerDir string
+	// EndOnly is a runner that offers no macOS VM (turned off, or a start-up check failed) but still finds,
+	// reports and ends the ones it started before: every start is refused. Its Ledger is nil when the ledger
+	// could not be opened, and an end then answers that the VM is not known to have stopped.
+	EndOnly bool
 	// Host reads the Mac's process table, so a helper is known gone by its pid and start time.
 	Host     admission.Host
 	RunnerID string
@@ -114,7 +118,7 @@ func (c *MacVMConfig) changed() {
 // EnableMacVM turns macOS VM sandboxes on; a nil config turns them off.
 func (d *Driver) EnableMacVM(c *MacVMConfig) error {
 	if c != nil {
-		if c.Ledger == nil || c.Host == nil || c.Helper == "" || c.Layout.Root == "" || c.RunnerID == "" {
+		if c.Host == nil || c.Layout.Root == "" || c.RunnerID == "" || !c.EndOnly && (c.Ledger == nil || c.Helper == "") {
 			return errors.New("docker: macOS VMs need a ledger, a host, the helper, a VM directory and the runner id")
 		}
 		// The sockets live in the socket directory, not the run directory: the guard is its length.
@@ -155,7 +159,8 @@ func (d *Driver) macVMConfig() *MacVMConfig { return d.macCfg.Load() }
 var _ runner.KindCoverer = (*Driver)(nil)
 
 // CoversKind is runner.KindCoverer: containers and Linux VMs are inspected as containers, and macOS
-// VMs only while they are on (macVMConfig); with them off, Status would read every one as absent.
+// VMs only with a config to find them by (macVMConfig, one that only ends them included); without one,
+// Status would read every one as absent.
 func (d *Driver) CoversKind(kind types.MachineKind) bool {
 	switch kind.Normalize() {
 	case "", types.MachineLinuxVM:
@@ -246,7 +251,7 @@ func newMacVMRun(c *MacVMConfig, runID uuid.UUID, dir string) *vmRun {
 }
 
 // macVMLookup finds a macOS VM by its run directory, as a runner restart leaves it: the ref names the run,
-// and the directory's run.json names the same run. Nil when macOS VMs are off or the ref is no such run.
+// and the directory's run.json names the same run. Nil with no macOS VM config, or when the ref is no such run.
 func (d *Driver) macVMLookup(ref string) *vmRun {
 	c := d.macVMConfig()
 	if c == nil {
@@ -309,7 +314,7 @@ func macVMLowDisk(freeGB string) string {
 func (d *Driver) refuseMacVMSpec(spec runner.SandboxSpec) (macvm.Manifest, error) {
 	c := d.macVMConfig()
 	switch {
-	case c == nil:
+	case c == nil || c.EndOnly:
 		return macvm.Manifest{}, errors.New("docker: this runner does not offer macOS VM sandboxes")
 	case hasNonShareDrive(nonDiskDrives(spec.Drives)):
 		// A share drive is a shared folder (macShares) and a disk drive a disk (macDiskDrives); no other is opened.

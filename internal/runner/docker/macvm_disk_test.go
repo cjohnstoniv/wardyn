@@ -9,13 +9,18 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/macvm"
+	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // createMac creates a macOS VM sandbox on r.
@@ -257,6 +262,76 @@ func TestMacVMStopWithTheHelperAliveIsNotDone(t *testing.T) {
 			}
 			if _, err := os.Lstat(r.c.runDir(spec.RunID)); !os.IsNotExist(err) {
 				t.Fatalf("run directory left once the helper exited: %v", err)
+			}
+		})
+	}
+}
+
+// A runner restarted with macOS VMs off still finds a VM started before, and its end stops it. The end is
+// answered as done only then: with no ledger to say the helper is gone, or with a run.json that cannot be read
+// while the helper lives, it is unconfirmed and the run directory stays. A start is refused throughout.
+func TestMacVMEndAfterARestartWithMacVMsOff(t *testing.T) {
+	for name, stop := range map[string]func(d *Driver, ref string) error{
+		"end":    func(d *Driver, ref string) error { return d.EndSandbox(context.Background(), ref) },
+		"end at": func(d *Driver, ref string) error { return d.EndSandboxAt(context.Background(), ref, 1) },
+		"stop":   func(d *Driver, ref string) error { return d.StopSandbox(context.Background(), ref) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMacRig(t)
+			sb, spec := createMac(t, r)
+			restart := func(l *admission.Ledger) *Driver {
+				d := newWithClient(r.f, Config{ProxyImage: "wardyn-proxy:dev"})
+				if err := d.EnableMacVM(&MacVMConfig{Layout: r.c.Layout, Ledger: l, Host: r.host, RunnerID: r.c.RunnerID,
+					SockRoot: r.c.SockRoot, sockFstat: r.c.sockFstat, sweepSock: r.c.sweepSock, EndOnly: true}); err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+			answer := func(d *Driver) error {
+				return runner.KeptDespiteAWSCacheWipe(context.Background(), sb.Ref, stop(d, sb.Ref))
+			}
+			unconfirmed := (*runner.TeardownUnconfirmedError)(nil)
+
+			d := restart(r.c.Ledger)
+			if st, err := d.Status(context.Background(), sb.Ref); err != nil || st.State != types.RunRunning {
+				t.Fatalf("status after the restart = %+v, %v; want running", st, err)
+			}
+			if _, err := d.CreateSandbox(context.Background(), macSpec()); err == nil || !strings.Contains(err.Error(), "does not offer macOS VM") {
+				t.Fatalf("a start with macOS VMs off = %v, want refused", err)
+			}
+			conf := filepath.Join(r.c.runDir(spec.RunID), macvm.RunConfigFile)
+			good, err := os.ReadFile(conf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(conf, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := answer(d); !errors.As(err, &unconfirmed) {
+				t.Fatalf("with run.json unreadable and the helper alive = %v, want unconfirmed", err)
+			}
+			if err := os.WriteFile(conf, good, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := answer(restart(nil)); !errors.As(err, &unconfirmed) {
+				t.Fatalf("with no ledger = %v, want unconfirmed", err)
+			}
+			if _, err := os.Lstat(conf); err != nil {
+				t.Fatalf("the run directory went with the VM not known to have stopped: %v", err)
+			}
+			if err := answer(restart(r.c.Ledger)); err != nil {
+				t.Fatalf("with the ledger back = %v, want the run ended", err)
+			}
+			if _, err := os.Lstat(r.c.runDir(spec.RunID)); !os.IsNotExist(err) {
+				t.Fatalf("run directory left after the end: %v", err)
+			}
+			if held := r.held(t); len(held) != 0 {
+				t.Fatalf("entries left after the end: %+v", held)
+			}
+			r.f.fakeDocker.mu.Lock()
+			defer r.f.fakeDocker.mu.Unlock()
+			if c := r.f.containers[vmnetName(spec.RunID)]; c == nil || !c.removed {
+				t.Fatalf("the VM's network relay after the end: %+v, want removed", c)
 			}
 		})
 	}

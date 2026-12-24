@@ -57,6 +57,7 @@
 - With FileVault on, automatic login is off. After a restart, the Mac offers no macOS VMs until someone logs in.
 - A logout ends that login's runner and its VMs with the session. A restart ends every VM, and the runs end as sandbox lost.
 - A package upgrade does not stop a running VM. The new runner adopts it, or ends it cleanly with a reason if it cannot speak the helper's protocol.
+- Turning macOS VMs off, or a start-up check that fails, refuses new VMs only. The restarted runner still reports and ends the VMs it started before. While it can't read the ledger, it does not report an end as done: the end is asked again until the ledger shows that the VM's helper is gone.
 
 ## The shared ledger
 
