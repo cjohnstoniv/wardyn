@@ -209,6 +209,19 @@ grep -q 'test/apie2e' <<<"$("${sel}" --packages api)" || fail "api set lost test
 for p in internal/store internal/db internal/secretstore internal/broker internal/recording cmd/wardynd internal/notify internal/livebus; do
   grep -qF "./${p}/..." <<<"$("${sel}" --packages store)" || fail "store set lost ${p}"
 done
+# Every slice of a shard's list has a row in the workflow's matrix: a missing i/n would drop its tests from CI.
+slices_missing() { # <workflow> <make target>
+  local parts n
+  parts="$(sed -n "s|.*run: make $2 PG_PART=\([0-9]*/[0-9]*\) .*|\1|p" "$1" | sort -u)"
+  n="${parts##*/}"
+  [ -n "${n}" ] && [ "${parts}" = "$(for i in $(seq "${n}"); do echo "${i}/${n}"; done)" ] || echo "$2 in $1 runs slices: ${parts:-none}"
+}
+wf="${REPO_ROOT}/.github/workflows"
+miss="$(slices_missing "${wf}/ci.yml" test-report-pg-api; slices_missing "${wf}/ci.yml" test-report-pg-store; slices_missing "${wf}/lane-check.yml" test-report-pg-store)"
+[ -z "${miss}" ] || fail "${miss}"
+grep -v 'PG_PART=2/2' "${wf}/ci.yml" > "${tmp}/ci-short.yml"
+[ -n "$(slices_missing "${tmp}/ci-short.yml" test-report-pg-store)" ] || fail "a matrix without slice 2/2 was not caught"
+ok "every PG slice has a matrix row in ci.yml and lane-check.yml"
 "${sel}" --packages nope >/dev/null 2>&1 && fail "--packages accepted an unknown set"
 ok "selector: --packages names the api and store shard lists, refuses others"
 

@@ -53,7 +53,7 @@ The agent script defaults to `/tmp/wardyn`; deployment behavior is unchanged.
 | `macos` (not required) | – | pending | pending | 30 |
 | `macos-xcode-27` (not required) | – | pending | pending | 10 |
 | `ui-e2e` (1/2, 2/2 matrix) | 1 | 7.0 | 7.0 | 25 |
-| `test-pg-shard` (api-1, api-2, api-3, store, race-store, race-api) | – | pending | pending | 60 |
+| `test-pg-shard` (api-1, api-2, api-3, store-1, store-2, race-store, race-api) | – | pending | pending | 60 |
 | `test-pg` (aggregator) | – | pending | pending | 10 |
 | `ui` | 60 | 4.5 | 4.8 | 20 |
 | `conformance` | 60 | 4.2 | 4.7 | 45 |
@@ -121,7 +121,7 @@ gh run list -R cjohnstoniv/wardyn --workflow ci.yml --status completed --limit 6
 - [`scripts/test-repo-guards.sh`](../scripts/test-repo-guards.sh) guard 18 keeps the skip set in step with `notify-new-lanes`. A skipped job reports `skipped`, so that job stays quiet.
 - A dispatched nightly has one concurrency group per ref and scope, so a second dispatch cancels the first. A scheduled run has its own group and is never cancelled. A call from another workflow gets a group of its own.
 - On a same-repo `train/*` or `prep/*` pull request, `train-suites` dispatches the nightly (`scope=candidate`; `publish=true` only when the head commit has the line Candidate: v<version> matching its own version, otherwise false) on the head and waits. It names its dispatch in the run title (`[ci-<run>-<attempt>]`) and waits on that run only; `train-gate` needs that run green. A call of the nightly would fail on a fork's read-only token, so `train-suites` dispatches it; the one job that does call a workflow is `mixed-version`, below.
-- [`lane-check.yml`](../.github/workflows/lane-check.yml) runs go (lint), both go (unit) parts, both Postgres shards and `make test-scripts` on a dispatched `lane/*` branch. Its steps are copies of `ci.yml`'s (guard 35). It needs its file on `main` and on the branch.
+- [`lane-check.yml`](../.github/workflows/lane-check.yml) runs go (lint), both go (unit) parts, the store and race Postgres shards and `make test-scripts` on a dispatched `lane/*` branch. Its steps are copies of `ci.yml`'s (guard 35). It needs its file on `main` and on the branch.
 - On the same heads, `mixed-version` calls [`mixed-version.yml`](../.github/workflows/mixed-version.yml): the published 0.10.1 wardynd runs as an old replica beside this tree's in one kind cluster, and the issuer-portal activation barrier is checked. `train-gate` needs it. A call runs from the head, before its file is on `main`.
 - The nightly restores the `go-<suite>-` caches `ci.yml` saves and saves none. Only `publish` on (the default) stages and attests images.
 - [`overlay-proofs.yml`](../.github/workflows/overlay-proofs.yml) runs [`scripts/overlay-proof.sh`](../scripts/overlay-proof.sh) revert proofs; each must exit 1 with its named FAIL. Never dispatch it while a train attempt 1 is queued.

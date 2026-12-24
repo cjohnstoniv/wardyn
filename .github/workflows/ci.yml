@@ -3069,7 +3069,7 @@ jobs:
   # before (a HIGH finding) — only the nightly `integration-pg` job exercised
   # it. Mirrors that job's postgres service (postgres:17, matching compose/prod).
   #
-  # Six shards, each with its OWN Postgres service, so the ~12-minute suite and
+  # Seven shards, each with its OWN Postgres service, so the ~12-minute suite and
   # the ~5-minute race proofs stop queueing behind each other. -p 1 stays inside
   # each shard: its packages still share ONE database whose singleton state
   # (site_config) internal/api and test/apie2e both mutate. The shard package
@@ -3079,8 +3079,9 @@ jobs:
   #           slices (the two-shard split reached the 40m go test -timeout) balanced by the recorded seconds in test/pg-test-weights.tsv (make
   #           test-report-pg-api; scripts/pg-test-select.sh picks them, the go unit run proves the pick misses none). Each slice
   #           also runs every skip-floor probe. The ~4400 other tests run in `go`.
-  #   store — the Postgres-gated tests of store, db, secretstore, broker, recording,
-  #           cmd/wardynd, notify, livebus (make test-report-pg-store; same selector and guard)
+  #   store-1, store-2 — the Postgres-gated tests of store, db, secretstore, broker, recording,
+  #           cmd/wardynd, notify, livebus (make test-report-pg-store; same selector and guard), two slices:
+  #           one shard took 47 to 60 minutes, internal/store alone up to 35 of its 40m -timeout (#4761)
   #   race-store, race-api — `make test-race-pg-store` and `make test-race-pg-api`, the two halves of
   #           `make test-race-pg` (the -race -p 1 passes). The store half imports no internal/api, so it
   #           takes no api prebuild and runs beside the api half.
@@ -3121,9 +3122,13 @@ jobs:
             run: make test-report-pg-api PG_PART=3/3 PG_REPORT=pg-api-3
             superuser: "1"
             prebuild: plain
-          - shard: store
-            suite: pg-store
-            run: make test-report-pg-store PG_REPORT=pg-store
+          - shard: store-1
+            suite: pg-store-1
+            run: make test-report-pg-store PG_PART=1/2 PG_REPORT=pg-store-1
+            superuser: "1"
+          - shard: store-2
+            suite: pg-store-2
+            run: make test-report-pg-store PG_PART=2/2 PG_REPORT=pg-store-2
             superuser: "1"
           # The `race` job above strips the DSN (Makefile: `WARDYN_TEST_PG= go test
           # -race ./...`), so the WARDYN_TEST_PG-gated tests are SKIPPED there — and

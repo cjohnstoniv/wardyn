@@ -318,7 +318,7 @@ test-report-pg: ## Postgres-gated suite with reports (needs WARDYN_TEST_PG)
 
 # The api shards: only the tests that skip without the DSN (scripts/pg-test-select.sh),
 # not the ~4400 others the `go` unit job already runs under -race. PG_PART=i/n runs the
-# i-th of n slices (ci.yml runs 1/2 and 2/2); every testfloor.Mark(t, "pg") probe is in
+# i-th of n slices (ci.yml's matrix lists them); every testfloor.Mark(t, "pg") probe is in
 # every slice, so each slice's skip floor still has to see them pass. The unit run guards
 # the selection (test-report.sh).
 PG_PART ?= 1/1
@@ -327,10 +327,10 @@ test-report-pg-api: ## An api slice of test-report-pg: just the Postgres-gated t
 	$(MAKE) test-report-pg PG_REPORT='$(PG_REPORT)' PG_PKGS='$(shell ./scripts/pg-test-select.sh --packages)' PG_RUN='$(shell ./scripts/pg-test-select.sh --part $(PG_PART))'
 
 # The store shard, selected the same way: just the DSN-gated tests of the store, db, broker,
-# cmd/wardynd, ... packages (the unit run guards this selection too).
+# cmd/wardynd, ... packages, sliced by PG_PART too (the unit run guards this selection as well).
 test-report-pg-store: PG_REPORT ?= pg-store
-test-report-pg-store: ## The store slice of test-report-pg: just the Postgres-gated tests of the store-side packages
-	$(MAKE) test-report-pg PG_REPORT='$(PG_REPORT)' PG_PKGS='$(shell ./scripts/pg-test-select.sh --packages store)' PG_RUN='$(shell ./scripts/pg-test-select.sh --part 1/1 $(shell ./scripts/pg-test-select.sh --packages store))'
+test-report-pg-store: ## A store slice of test-report-pg: just the Postgres-gated tests of the store-side packages
+	$(MAKE) test-report-pg PG_REPORT='$(PG_REPORT)' PG_PKGS='$(shell ./scripts/pg-test-select.sh --packages store)' PG_RUN='$(shell ./scripts/pg-test-select.sh --part $(PG_PART) $(shell ./scripts/pg-test-select.sh --packages store))'
 
 # The whole tree under -tags docker, so the container-hardening driver
 # (internal/runner/docker), internal/envbuild and the wardynd wiring that calls

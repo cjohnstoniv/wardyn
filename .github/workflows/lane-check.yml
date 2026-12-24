@@ -402,9 +402,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: store
-            suite: pg-store
-            run: make test-report-pg-store PG_REPORT=pg-store
+          - shard: store-1
+            suite: pg-store-1
+            run: make test-report-pg-store PG_PART=1/2 PG_REPORT=pg-store-1
+            superuser: "1"
+          - shard: store-2
+            suite: pg-store-2
+            run: make test-report-pg-store PG_PART=2/2 PG_REPORT=pg-store-2
             superuser: "1"
           # The `race` job above strips the DSN (Makefile: `WARDYN_TEST_PG= go test
           # -race ./...`), so the WARDYN_TEST_PG-gated tests are SKIPPED there — and
