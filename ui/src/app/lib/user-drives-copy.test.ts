@@ -74,8 +74,8 @@ const EXCLUDED = [...PLURALISED, ...SIZE_HELPERS];
 const RENDERABLE = [...doc.keys()].filter((k) => !EXCLUDED.includes(k));
 
 describe("user-drives-copy — §7.2-§7.8 parsed out of the prompt doc", () => {
-  it("finds all 194 frozen keys in the doc", () => {
-    expect(doc.size).toBe(194);
+  it("finds all 196 frozen keys in the doc", () => {
+    expect(doc.size).toBe(196);
   });
 
   it("covers every doc key, and freezes no key the doc doesn't", () => {
@@ -143,7 +143,7 @@ describe("user-drives-copy — the reuse and no-shadow rules §5 spells out", ()
   // §5 #11: "The drives module exports no name governance-copy.ts already
   // exports." GOVERNANCE, MEMBER, POSITIONING and DIRECTORY are
   // governance-copy.ts's own frozen namespaces; PERM / ACCESS_STATE / PEOPLE
-  // / PREVIEW are passthrough re-exports of permissions-copy.ts /
+  // are passthrough re-exports of permissions-copy.ts /
   // people-access-copy.ts and are identical whichever module re-exports
   // them, so a name shared THERE isn't a shadow — this checks the four
   // namespaces governance-copy.ts itself originates.
@@ -550,7 +550,7 @@ describe("user-drives-prompt §7.7 — the member refusals match the Go source",
 
 // §7.3 documents the preview as a five-row <dl> while POST /drives/preview
 // answers seven fields. The console renders no `warning`, so PREVIEW_OBJECT_HINT
-// itself says to paste the sign-in subject first.
+// itself says which line the sign-in subject goes on.
 // For the one request shape the endpoint's own `warning` names — an address
 // pasted first against a `hash`/`sub` drive — that name is well-formed and names
 // an object no run will ever mount, and docs/OPERATIONS.md sends an operator to

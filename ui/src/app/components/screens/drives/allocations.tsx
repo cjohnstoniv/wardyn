@@ -44,7 +44,7 @@ import {
 } from "../../../lib/api/drives";
 import { absoluteTime, getErrorMessage, relativeTime } from "../../../lib/format";
 import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
-import { DRIVES, PEOPLE, PERM, PREVIEW } from "../../../lib/user-drives-copy";
+import { DRIVES, PEOPLE, PERM } from "../../../lib/user-drives-copy";
 import type { CapabilitySubjectType } from "../../../lib/types";
 import {
   AlertDialog,
@@ -623,10 +623,8 @@ function DrivePreview() {
       <h2 className="text-sm font-medium text-foreground">{DRIVES.PREVIEW_TITLE}</h2>
       <p className="mt-1 max-w-[82ch] text-body text-muted-foreground">{DRIVES.PREVIEW_LEAD}</p>
       <div className="mt-4 grid gap-4 md:grid-cols-[1fr_auto]">
-        {/* The People step's own field and hint, verbatim: the preview takes the
-            claims a token would carry and has no label of its own (§7.3). */}
         <div className="grid gap-4">
-          <Field label={PREVIEW.FIELD_CLAIMS} htmlFor="drive-preview-claims" hint={PREVIEW.FIELD_CLAIMS_HINT}>
+          <Field label={DRIVES.PREVIEW_CLAIMS} htmlFor="drive-preview-claims" hint={DRIVES.PREVIEW_CLAIMS_HINT}>
             <Textarea
               id="drive-preview-claims"
               value={claims}
