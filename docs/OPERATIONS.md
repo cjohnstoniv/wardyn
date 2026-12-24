@@ -2363,9 +2363,11 @@ at tier 0. With `routes` set, the first route that matches an approval chooses i
   - Every tier's rows are written when the approval is raised, due `after` past its request time, and a tier is sent
     only while the approval is still pending.
   - If it was decided first, the row is cancelled unsent.
-  - A config change after a raise does not alter rows already scheduled.
-  - Boot logs a warning for a tier whose `after` is at or beyond `WARDYN_APPROVAL_EXPIRY_AFTER`, because the approval
-    expires before that tier can send.
+  - A config change after a raise does not move scheduled rows, but `notify` is read from the current route's tier of
+    the same number. If that tier is gone or dropped the channel, the row gets no `recipients[]` (`smtp` with no `to`:
+    `no_recipient`). A removed channel's rows record `unknown_channel`.
+  - Boot warns of an `after` at or beyond `WARDYN_APPROVAL_EXPIRY_AFTER`, unless expiry is off. Expiry is a sweep
+    every `WARDYN_APPROVAL_EXPIRY_INTERVAL`, so such a tier sends only if due before that sweep.
 - `notify` fills `recipients[]` (`{role, email}`) in the body: `run_owner` is the run owner's address,
   `profile_contact` is the leaf profile's contact email after the same re-validation the console applies.
   `unit_admins` is each person with a user-subject unit-admin grant on the run's unit or above. A group grant is never expanded, and no one outside that chain is read.
@@ -2416,8 +2418,9 @@ per run per hour (per replica).
     `GET /api/v1/approval-notify/status` (security tier):
     - per channel its `id`, `type`, the destination **host** only (parsed from the URL, never a path, query or
       userinfo), `last_success_at`, the last error class and time, and `failed_last_hour` (rows dead in the last hour).
+      No `last_success_at` means no delivery in 30 days.
   - `GET /api/v1/setup/status` adds a non-blocking `approval_notify` row, present only when the setting is on: `warn`
-    when any row went dead in the last hour, otherwise `ok`.
+    when any row went dead in the last hour, on a removed channel too, otherwise `ok`.
   - The card's "Send test" button calls `POST /api/v1/approval-notify/channels/{id}/test` (security tier, the tier of
     the status read) and shows at once whether the endpoint took the message:
     - The path id is the only input. No body is read, so no URL, host, recipient or text can be supplied and a

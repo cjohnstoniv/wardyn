@@ -259,8 +259,9 @@ func (c *Config) validateRoute(i int) error {
 	return nil
 }
 
-// ExpiryWarnings lists the tiers whose after is at or beyond the approval expiry: the approval will
-// have expired first, so that tier never sends. A non-positive expiry means approvals never expire.
+// ExpiryWarnings lists the tiers whose after is at or beyond the approval expiry. Expiry is applied by a
+// periodic sweep, so such a tier sends only if the approval is still pending when it comes due. A
+// non-positive expiry means approvals never expire.
 func (c *Config) ExpiryWarnings(expiry time.Duration) []string {
 	if expiry <= 0 {
 		return nil
@@ -269,7 +270,7 @@ func (c *Config) ExpiryWarnings(expiry time.Duration) []string {
 	for i, r := range c.Routes {
 		for j, t := range r.Tiers {
 			if t.after >= expiry {
-				out = append(out, fmt.Sprintf("route #%d tier #%d: after is at or beyond WARDYN_APPROVAL_EXPIRY_AFTER, so the approval expires before it sends", i+1, j+1))
+				out = append(out, fmt.Sprintf("route #%d tier #%d: after is at or beyond WARDYN_APPROVAL_EXPIRY_AFTER, so it sends only if no expiry sweep has expired the approval first", i+1, j+1))
 			}
 		}
 	}

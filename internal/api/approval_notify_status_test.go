@@ -326,4 +326,10 @@ func TestSetupStatus_ApprovalNotifyRow(t *testing.T) {
 		c.Fix != "See Settings → Approval notifications for each channel's last error." {
 		t.Errorf("after dead rows: %+v present=%v, want a non-blocking warn with %q", c, ok, want)
 	}
+
+	n.stats = []types.ApprovalNotifyChannelStat{{Channel: "removed", FailedLastHour: 1}}
+	c, ok = find(t, n)
+	if !ok || c.Status != "warn" || !strings.HasPrefix(c.Detail, "1 approval notifications failed") || !strings.Contains(c.Fix, "no longer configured") {
+		t.Errorf("dead row on a removed channel: %+v present=%v, want a warn that counts it", c, ok)
+	}
 }
