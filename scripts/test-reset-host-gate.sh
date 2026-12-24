@@ -101,7 +101,10 @@ run_other() {
     readlink() { [ -n "${cwd}" ] && echo "${cwd}"; }
     lsof() { return 1; }
     make() { echo "make $*" >> "${calllog}"; }
-    docker() { echo "docker $*" >> "${calllog}"; }
+    docker() {
+      echo "docker $*" >> "${calllog}"
+      case "$*" in "volume inspect "*) ! grep -q ' down -v' "${calllog}"; return ;; esac
+    }
     # shellcheck source=/dev/null
     . "${FUNCS}"
     cmd_up() { echo "cmd_up" >> "${calllog}"; }
@@ -117,6 +120,7 @@ run_other() {
     grep -q 'no live PID' "${out}" || fail "${name}: a stale pidfile counted as a daemon: $(cat "${out}")"
   else
     [ -e "${run}/host-wardynd.pid" ] && [ -e "${run}/host-wardynd.log" ] || fail "${name}: the live daemon's pidfile or log is gone"
+    [ "${want}" != named ] || grep -q 'same compose Postgres' "${out}" || fail "${name}: the output does not say the running daemon's database is wiped too: $(cat "${out}")"
     [ -z "${cwd}" ] || grep -qF "another checkout (${cwd})" "${out}" || fail "${name}: the output does not say whose daemon it is: $(cat "${out}")"
   fi
   if [ "${want}" = refused ]; then
@@ -133,5 +137,79 @@ run_other "reset-names-another-checkouts-daemon"      cmd_reset     ./bin/wardyn
 run_other "reset-all-refuses-another-checkouts-daemon" cmd_reset_all ./bin/wardynd "${WORK}/other-repo" refused
 run_other "reset-all-refuses-a-daemon-it-cannot-place" cmd_reset_all ./bin/wardynd "" refused
 run_other "reset-all-clears-a-stale-pidfile"          cmd_reset_all "sleep 300" "${WORK}/other-repo" clean
+
+# run_late NAME CMD WHEN: a host-mode wardynd of this checkout starts while the question waits (WHEN=asked) or while
+# compose tears the stack down (WHEN=down). Nothing may be removed in the first case; its pidfile stays in both.
+run_late() {
+  local name="$1" cmd="$2" when="$3" rc=0
+  local calllog="${WORK}/calls-${name}" out="${WORK}/out-${name}" run="${WORK}/home-${name}/.wardyn"
+  : > "${calllog}"
+  mkdir -p "${run}"
+  (
+    set -euo pipefail
+    HOME="${WORK}/home-${name}"
+    kill() { return 0; }
+    ps() { echo "${WORK}/fake-repo/bin/wardynd"; }
+    make() { echo "make $*" >> "${calllog}"; }
+    docker() {
+      echo "docker $*" >> "${calllog}"
+      case "$*" in
+        "volume inspect "*) ! grep -q ' down -v' "${calllog}"; return ;;
+        *" down -v"*) [ "${when}" != down ] || echo 999999 > "${run}/host-wardynd.pid" ;;
+      esac
+    }
+    # shellcheck source=/dev/null
+    . "${FUNCS}"
+    _confirm() { [ "${when}" != asked ] || echo 999999 > "${run}/host-wardynd.pid"; }
+    cmd_up() { echo "cmd_up" >> "${calllog}"; }
+    REPO_ROOT="${WORK}/fake-repo"
+    "${cmd}" < /dev/null
+  ) > "${out}" 2>&1 || rc=$?
+  [ "${rc}" != 0 ] || fail "${name}: it went on: $(cat "${out}")"
+  [ -e "${run}/host-wardynd.pid" ] || fail "${name}: the new daemon's pidfile is gone"
+  if [ "${when}" = asked ] && grep -qE ' down |^docker (rm|rmi|network rm)|cmd_up' "${calllog}"; then
+    fail "${name}: something was removed: $(cat "${calllog}")"
+  fi
+  if grep -q 'Clean\.' "${out}"; then fail "${name}: it says Clean: $(cat "${out}")"; fi
+  echo "ok  ${name}"
+}
+run_late "reset-all-stops-when-a-daemon-started-meanwhile" cmd_reset_all asked
+run_late "reset-stops-when-a-daemon-started-meanwhile"     cmd_reset     asked
+run_late "reset-all-keeps-a-daemon-that-started-later"     cmd_reset_all down
+
+# run_failed NAME PATTERN KEPT_VOLUME WANT: docker calls matching PATTERN fail, and the volumes stay when KEPT_VOLUME
+# is 1. Everything else is still cleaned up, WANT is named at the end, and the exit is not 0.
+run_failed() {
+  local name="$1" pattern="$2" kept="$3" want="$4" rc=0
+  local calllog="${WORK}/calls-${name}" out="${WORK}/out-${name}" run="${WORK}/home-${name}/.wardyn"
+  : > "${calllog}"
+  mkdir -p "${run}"; echo log > "${run}/host-wardynd.log"
+  (
+    set -euo pipefail
+    HOME="${WORK}/home-${name}"
+    docker() {
+      echo "docker $*" >> "${calllog}"
+      case "$*" in
+        "volume inspect "*) [ "${kept}" = 1 ] || ! grep -q ' down -v' "${calllog}"; return ;;
+        "ps -a "*) echo c-own ;;
+      esac
+      ! grep -qE -- "${pattern}" <<<"$*"
+    }
+    # shellcheck source=/dev/null
+    . "${FUNCS}"
+    export WARDYN_FORCE_RESET=1
+    cmd_reset_all --purge-images < /dev/null
+  ) > "${out}" 2>&1 || rc=$?
+  [ "${rc}" != 0 ] || fail "${name}: reset-all exited 0: $(cat "${out}")"
+  grep -qF -- "${want}" <<<"$(sed -n '/INCOMPLETE/,$p' "${out}")" || fail "${name}: the failed step is not named at the end: $(cat "${out}")"
+  if grep -q 'Clean\.' "${out}"; then fail "${name}: it says Clean: $(cat "${out}")"; fi
+  [ ! -e "${run}/host-wardynd.log" ] || fail "${name}: the cleanup stopped at the failed step"
+  echo "ok  ${name}"
+}
+run_failed "a-failed-compose-down-is-reported"   ' down -v'      1 "compose down failed"
+run_failed "a-volume-left-behind-is-reported"    'nothing-fails' 1 "_postgres_data is still there"
+run_failed "a-sandbox-left-behind-is-reported"   '^rm -f c-own'  0 "sandbox containers"
+run_failed "a-test-postgres-left-is-reported"    '^rm -f -v'     0 "wardyn-test-pg"
+run_failed "an-image-left-behind-is-reported"    '^rmi '         0 "wardyn/wardynd:local"
 
 echo "PASS scripts/test-reset-host-gate.sh"

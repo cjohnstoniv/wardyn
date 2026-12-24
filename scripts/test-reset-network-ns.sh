@@ -43,7 +43,10 @@ run_case() {
     # "object exists" (exit 0) so both the inspect branch and the removal
     # branch are TAKEN — a stub that reported "absent" would skip the very
     # lines under test.
-    docker() { echo "docker $*" >> "${calllog}"; }
+    docker() {
+      echo "docker $*" >> "${calllog}"
+      case "$*" in "volume inspect "*) ! grep -q ' down -v' "${calllog}"; return ;; esac
+    }
     make() { echo "make $*" >> "${calllog}"; }
 
     # shellcheck source=/dev/null
