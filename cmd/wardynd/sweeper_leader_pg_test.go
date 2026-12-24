@@ -86,15 +86,17 @@ func TestLeaderGo_RecordingSweepRunsOnOneReplica(t *testing.T) {
 }
 
 // TestLeaderGo_NilLeaderRunsEverywhere: with no leader the sweeper runs on the
-// context it was given, as every sweeper did before there was an election.
+// context it was given, as every sweeper did before there was an election. done
+// is open while it runs, past the end of ctx too, and closed once it returned.
 func TestLeaderGo_NilLeaderRunsEverywhere(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
-	ran := make(chan struct{})
-	leaderGo(ctx, nil, "x", func(c context.Context) {
+	ran, release := make(chan struct{}), make(chan struct{})
+	done := leaderGo(ctx, nil, "x", func(c context.Context) {
 		if c != ctx {
 			t.Error("a nil leader must pass the caller's context through")
 		}
 		close(ran)
+		<-release
 	})
 	select {
 	case <-ran:
@@ -102,4 +104,15 @@ func TestLeaderGo_NilLeaderRunsEverywhere(t *testing.T) {
 		t.Fatal("the sweeper never started")
 	}
 	stop()
+	select {
+	case <-done:
+		t.Fatal("done is closed while the sweeper still runs")
+	default:
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("done is not closed after the sweeper returned")
+	}
 }

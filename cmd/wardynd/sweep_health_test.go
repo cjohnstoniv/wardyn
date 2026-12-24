@@ -390,7 +390,7 @@ func TestRecordingSweepTickAuditsAfterTheTermEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	rec := &ctxRecorder{}
-	if err := recordingSweepTick(ctx, deletingSweep(3), rec, time.Hour, new(int)); err != nil {
+	if err := recordingSweepTick(ctx, deletingSweep(3), rec, time.Hour, new([]deletionRow)); err != nil {
 		t.Fatal(err)
 	}
 	if len(rec.got) != 1 || rec.got[0].Action != "recording.retention.sweep" {
@@ -411,12 +411,13 @@ func (r *answeringRecorder) Record(_ context.Context, ev types.AuditEvent) error
 	return err
 }
 
-// TestRecordingSweepTickCarriesAnUnwrittenCount: deletions whose row was not kept are in the next row, on a
-// tick that deletes nothing too; a stored or spooled row's are not counted again.
+// TestRecordingSweepTickCarriesAnUnwrittenCount: a row that was not kept is tried again as it was, id and time
+// included, on a tick that deletes nothing too, and later deletions get a row of their own; a stored or spooled
+// row is not written again.
 func TestRecordingSweepTickCarriesAnUnwrittenCount(t *testing.T) {
 	down := errors.New("store down")
-	rec := &answeringRecorder{errs: []error{down, down, fmt.Errorf("%w: %w", audit.ErrSpooled, down), nil}}
-	owed := 0
+	rec := &answeringRecorder{errs: []error{down, down, fmt.Errorf("%w: %w", audit.ErrSpooled, down), nil, nil}}
+	var owed []deletionRow
 	for _, n := range []int{3, 2, 0, 4, 0} { // the last tick owes nothing and writes no row
 		if err := recordingSweepTick(t.Context(), deletingSweep(n), rec, time.Hour, &owed); err != nil {
 			t.Fatal(err)
@@ -430,8 +431,13 @@ func TestRecordingSweepTickCarriesAnUnwrittenCount(t *testing.T) {
 		}
 		counts = append(counts, d.Deleted)
 	}
-	if want := []int{3, 5, 5, 4}; !slices.Equal(counts, want) || owed != 0 {
-		t.Fatalf("deleted counts = %v, owed %d, want %v and 0", counts, owed, want)
+	if want := []int{3, 3, 3, 2, 4}; !slices.Equal(counts, want) || len(owed) != 0 {
+		t.Fatalf("deleted counts = %v, %d rows owed, want %v and 0", counts, len(owed), want)
+	}
+	for _, ev := range rec.got[1:3] {
+		if ev.ID != rec.got[0].ID || !ev.Time.Equal(rec.got[0].Time) {
+			t.Errorf("a retried row has id %s and time %s, want %s and %s", ev.ID, ev.Time, rec.got[0].ID, rec.got[0].Time)
+		}
 	}
 }
 
@@ -486,4 +492,16 @@ func (r *termRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
 	r.bounded = r.bounded && ctx.Err() == nil
 	r.data = string(ev.Data)
 	return r.last
+}
+
+// A stop waits for the recording sweeper, which writes its last rows after its context ended (WaitBackground).
+func TestAStopWaitsForTheRecordingSweeper(t *testing.T) {
+	src, err := os.ReadFile("boot_serve.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), `swept := leaderGo(rootCtx, leader, "recording.sweeper",`) ||
+		!strings.Contains(string(src), `srv.GoBackground(func() { <-swept })`) {
+		t.Error("boot_serve.go does not have the stop wait for the recording sweeper")
+	}
 }

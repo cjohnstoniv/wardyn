@@ -219,9 +219,10 @@ func startBackgroundWorkers(rootCtx context.Context, f *bootFlags, srv *api.Serv
 
 	if rs, ok := recStore.(recordingSweepable); ok && *f.recordingRetention > 0 {
 		after := time.Duration(*f.recordingRetention) * 24 * time.Hour
-		leaderGo(rootCtx, leader, "recording.sweeper", func(ctx context.Context) {
+		swept := leaderGo(rootCtx, leader, "recording.sweeper", func(ctx context.Context) {
 			runRecordingSweeper(ctx, rs, maskedRec, recordingSweepInterval, after, ticks)
 		})
+		srv.GoBackground(func() { <-swept }) // a stop waits for the rows of the last deletions
 		slog.Info("wardynd: recording retention sweeper started", slog.Duration("after", after))
 	}
 	if pool != nil {

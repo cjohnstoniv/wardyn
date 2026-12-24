@@ -991,7 +991,7 @@ commands are the ones in "Back them up" and "Restore them", and in
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
     - A maintenance command run beside `wardynd` appends to the same file under a file lock, so the drain keeps its rows. A filesystem with no file locks does not give that.
-    - A process that stops while it holds that lock holds up each append beside it for at most 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. A drain pass drops nothing and tries again at the next tick.
+    - A process that stops while it holds that lock makes each append beside it try the lock for 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. Before that, an append waits for a drain pass of its own process, up to 15 seconds. Disk reads and writes add to both. A drain pass drops nothing and tries again at the next tick.
   - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
     run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
     upstream fault hint and its audit sink copy move at its row's first database append: the proxy's direct retry or
@@ -1092,13 +1092,14 @@ commands are the ones in "Back them up" and "Restore them", and in
     delete `<spool>.consumed` (the cursor names byte offsets, which the edit moved; replay then restarts from the
     beginning, at least once) and start it again. Never edit either file while wardynd runs: its lock cannot cover
     your edit.
-  - Second, one drain pass is deadline-bounded (15s, half the tick, and at most 5s more to retire what landed).
-  - The spool lock is held across the store call, so a call that never returns would otherwise stall every request
-    whose own audit write falls back to the spool.
+  - Second, one drain pass is deadline-bounded: its store calls and its waits for the file lock end after 15s, half the
+    tick. The disk copies and syncs that retire what landed have no limit.
+  - A lock inside `wardynd` is held across the store call, so a call that never returns would otherwise stall every
+    request whose own audit write falls back to the spool. The file lock is not held then, so a maintenance command can append.
   - It is reachable without any Wardyn bug since the chain trigger began taking the serializing lock: an external
     session that inserted into `audit_events` and left its transaction open holds it.
-  - A pass that times out replays nothing, counts nothing against any line (a store that never answered has rejected
-    nothing), and retries on the next tick.
+  - A pass that times out keeps what landed before that, counts nothing against any line (a store that never answered
+    has rejected nothing), and retries the rest on the next tick.
 
 - **The synchronous side is bounded too, at 5 seconds** (`db.AuditChainLockTimeout`).
   - Since `0056` the chain trigger takes that lock on *every* insert into `audit_events`, so one transaction that
@@ -1155,7 +1156,7 @@ commands are the ones in "Back them up" and "Restore them", and in
 - **Scraping `/metrics` is not one of the things that lock stalls**.
   - The spool gauges are served from counters, not from a read of the spool file, so a scrape answers in constant time
     while a pass is stuck on a blocked store.
-  - Rows a maintenance command appended are in `wardyn_audit_spool_lines` from this replica's next append or drain pass, normally within 30 seconds.
+  - Rows a maintenance command appended are in `wardyn_audit_spool_lines` from this replica's next append or drain pass, normally within 30 seconds. While the spool file cannot be read, the count can be wrong, but it is not 0 while events wait, and `wardynd` logs `audit spool lines could not be counted`.
   - It has to — those gauges are how you see the outage, and a scrape that waited on the drain lost the whole
     response, `wardyn_store_up` included, once per tick for as long as the condition lasted.
 
