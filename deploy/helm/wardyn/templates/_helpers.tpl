@@ -155,6 +155,20 @@ set. deployment.yaml refuses an extraEnv entry that sets it through valueFrom.
 {{- end -}}
 
 {{/*
+wardyn.nativeTLS — "true" when wardynd serves TLS on its public listener, which it does when WARDYN_TLS_CERT and
+WARDYN_TLS_KEY are both non-empty; the probes and the ServiceMonitor then use HTTPS, since a plaintext request is
+answered 400. $tlsEff is env, then extraEnv (last wins), with an entry set only by a non-empty value or a valueFrom: a
+name-only extraEnv entry is an empty variable in the pod and reads as unset. Behind a terminating ingress
+(WARDYN_TLS_TERMINATED) the listener stays plain HTTP.
+*/}}
+{{- define "wardyn.nativeTLS" -}}
+{{- $tlsEff := dict -}}
+{{- range $k, $v := .Values.env }}{{ $_ := set $tlsEff $k (toString $v) }}{{ end -}}
+{{- range .Values.extraEnv }}{{ if hasKey . "valueFrom" }}{{ $_ := set $tlsEff (.name | toString) "<valueFrom>" }}{{ else }}{{ $_ := set $tlsEff (.name | toString) (toString (.value | default "")) }}{{ end }}{{ end -}}
+{{- if and (get $tlsEff "WARDYN_TLS_CERT") (get $tlsEff "WARDYN_TLS_KEY") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 Non-empty when SOME authentication is wired. Without one, internal/api/http.go
 adminAuth 401s every API route ("admin token not configured; public API
 disabled") while /healthz keeps reporting Ready — a pod that looks healthy and
