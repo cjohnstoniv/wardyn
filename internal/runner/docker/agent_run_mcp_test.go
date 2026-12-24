@@ -102,6 +102,33 @@ func TestCodexAgentRun_MCPServersRenderedOnceAfterTables(t *testing.T) {
 	}
 }
 
+// A start whose server list is shorter, or empty, removes the tables an earlier start wrote for the servers that are
+// gone, with what codex keeps under them, and leaves the person's own.
+func TestCodexAgentRun_RemovesTablesOfServersNoLongerListed(t *testing.T) {
+	const (
+		mine   = "model = \"x\"\n[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\"\n[projects.\"/w\"]\ntrust_level = \"trusted\"\n"
+		github = "[mcp_servers.github]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/github\"\n[mcp_servers.github.tools.search]\napproval_mode = \"approve\"\n"
+		linear = "[mcp_servers.linear]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/new/linear\"\n"
+	)
+	for name, tc := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"one left":  {[]string{`WARDYN_MCP_SERVERS_JSON={"linear":"http://wardyn-proxy:3128/wardyn/mcp/new/linear"}`}, mine + linear},
+		"none left": {nil, mine},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, binDir, codexLog := cxFakeCodex(t)
+			cfgPath := filepath.Join(home, ".codex", "config.toml")
+			cxWrite(t, cfgPath, mine+github)
+			cxRunTask(t, home, binDir, codexLog, tc.env...)
+			if got, want := ccRead(t, cfgPath), tc.want; got != want {
+				t.Fatalf("config.toml:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
 // TestCodexAgentRun_IgnoresMCPStdioTOML: an MCP server that starts from a command never runs inside the agent's
 // sandbox, so agent-run writes no table from WARDYN_MCP_STDIO_TOML, alone or beside the broker's servers.
 func TestCodexAgentRun_IgnoresMCPStdioTOML(t *testing.T) {

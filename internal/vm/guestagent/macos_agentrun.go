@@ -717,11 +717,9 @@ var (
 )
 
 // setMCPServers is codex_set_mcp_servers: one [mcp_servers.<key>] table per remote server (key to broker
-// URL) and the local servers' tables, each replacing a table of the same key.
+// URL) and the local servers' tables, each replacing a table of the same key. A table whose url is a run
+// proxy's broker goes, subtables too, when its key is no longer listed.
 func setMCPServers(conf, servers, stdio string) string {
-	if servers == "" && stdio == "" {
-		return conf
-	}
 	drop := map[string]bool{}
 	var tables strings.Builder
 	for _, m := range mcpURLEntry.FindAllStringSubmatch(servers, -1) {
@@ -734,18 +732,23 @@ func setMCPServers(conf, servers, stdio string) string {
 		}
 	}
 	tables.WriteString(stdio)
-	var out []string
-	skip := false
-	for _, l := range splitLines(conf) {
-		if t := strings.Join(strings.Fields(l), ""); strings.HasPrefix(strings.TrimSpace(l), "[") {
-			skip = drop[t]
+	var gone []string // "[mcp_servers.<key>." of each table dropped as no longer listed
+	header := func(sec []string) string { return strings.Join(strings.Fields(sec[0]), "") }
+	dropSections(conf, func(sec []string) bool {
+		if h := header(sec); !drop[h] && wardynMCPTable(sec, nil) {
+			drop[h] = true
+			gone = append(gone, strings.TrimSuffix(h, "]")+".")
 		}
-		if !skip {
-			out = append(out, l)
-		}
+		return false
+	})
+	kept, n := dropSections(conf, func(sec []string) bool {
+		h := header(sec)
+		return drop[h] || slices.ContainsFunc(gone, func(p string) bool { return strings.HasPrefix(h, p) })
+	})
+	if n == 0 && tables.Len() == 0 {
+		return conf
 	}
-	kept := strings.Join(out, "\n")
-	if kept != "" {
+	if kept != "" && !strings.HasSuffix(kept, "\n") {
 		kept += "\n"
 	}
 	return kept + tables.String()

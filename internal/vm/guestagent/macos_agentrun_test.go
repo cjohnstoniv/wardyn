@@ -207,7 +207,8 @@ func TestAgentRunCodexConfig(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("openai_base_url = \"old\"\n[mcp_servers.linear]\nurl = \"old\"\n[other]\nx = 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("openai_base_url = \"old\"\n[mcp_servers.linear]\nurl = \"old\"\n[other]\nx = 1\n"+
+		"[mcp_servers.gone]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/gone\"\n[mcp_servers.gone.tools.search]\napproval_mode = \"approve\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := r.a.Main([]string{"t"}); code != 0 {
@@ -220,6 +221,17 @@ func TestAgentRunCodexConfig(t *testing.T) {
 	}
 	if !r.ranArgv("/usr/local/bin/codex", "login", "--with-api-key") {
 		t.Errorf("no login: %q", r.ran)
+	}
+}
+
+// With no server listed, only the tables an earlier start wrote go; a config without one keeps its bytes.
+func TestSetMCPServersWithNoneListed(t *testing.T) {
+	const mine = "model = \"x\"\n[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\"\n"
+	if got := setMCPServers(mine+"[mcp_servers.gone]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/gone\"\n", "", ""); got != mine {
+		t.Errorf("got\n%s\nwant\n%s", got, mine)
+	}
+	if got := setMCPServers("x = 1", "", ""); got != "x = 1" {
+		t.Errorf("an untouched config became %q", got)
 	}
 }
 
