@@ -242,8 +242,7 @@ func (s *Server) loseRunAs(ctx context.Context, loser store.RunLoser, leaser sto
 	}
 	run.LostAt, run.LostReason = &at, reason
 	s.cancelRunApprovals(ctx, run.ID)
-	s.revokeRunBroker(ctx, run.ID)
-	s.leaseEnded.Store(run.ID, struct{}{})
+	s.revokeKeptRunBroker(ctx, run.ID)
 	data, outcome := map[string]any{"reason": string(reason)}, "success"
 	if v.outage {
 		data["cause"] = lapseCauseOutage

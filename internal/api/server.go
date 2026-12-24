@@ -488,11 +488,11 @@ type Config struct {
 	// HostResolver is how the model-provider write boundary resolves an azure_foundry endpoint host for its
 	// private-address advisory. Nil: the system resolver, bounded to three seconds.
 	HostResolver func(host string) ([]net.IP, error)
-	// AuditCoalesceWindow folds IDENTICAL consecutive auth.fail audit rows —
-	// same boundary, reason, path and peer — into the first row plus one summary
+	// AuditCoalesceWindow folds IDENTICAL auth.fail audit rows — same boundary,
+	// reason and path, whatever is refused between them — into the first row plus one summary
 	// row carrying count/first_seen/last_seen (env WARDYN_AUDIT_COALESCE_WINDOW,
 	// default 5m at the boot flag; 0 or unset = off, one row per refusal exactly
-	// as before). It is a maximum GAP between two consecutive identical rows, not
+	// as before). It is a maximum GAP between two identical rows, not
 	// a cap on a streak's duration: the flood this exists for was one row a
 	// minute forever from a single retrying sidecar, which the 1/sec rate limiter
 	// never trips and which still evicted every real security event out of the

@@ -60,7 +60,7 @@ func TestEventSink_RefreshesTokenOn401(t *testing.T) {
 		mu.Lock()
 		got200++
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 
@@ -114,19 +114,26 @@ func TestEventSink_RefreshesTokenOn401(t *testing.T) {
 	}
 }
 
-// TestEventSink_RetriesOn502KeepsBatch pins that a non-2xx status (including
-// a transient 502) does not permanently drop the batch — that would silently
+// TestEventSink_RetriesTransientStatusKeepsBatch pins that a status that asks for
+// a retry (a transient 502, a 408, a 429) does not permanently drop the batch — that would silently
 // lose kernel events on a stream billed as tamper-proof. A 502 means "retry
 // the batch": assert the batch is kept and delivered once the transient
 // failure clears, not dropped after the first bad status.
-func TestEventSink_RetriesOn502KeepsBatch(t *testing.T) {
+func TestEventSink_RetriesTransientStatusKeepsBatch(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusRequestTimeout, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) { testRetriesTransientStatus(t, status) })
+	}
+}
+
+func testRetriesTransientStatus(t *testing.T, status int) {
+	t.Helper()
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
-			w.WriteHeader(http.StatusBadGateway)
+			w.WriteHeader(status)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 
@@ -147,13 +154,13 @@ func TestEventSink_RetriesOn502KeepsBatch(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if sink.postedCount() < 1 {
-		t.Fatalf("batch dropped on transient 502 instead of retried: posted=%d dropped=%d calls=%d", sink.postedCount(), sink.droppedCount(), calls.Load())
+		t.Fatalf("batch dropped on a transient refusal instead of retried: posted=%d dropped=%d calls=%d", sink.postedCount(), sink.droppedCount(), calls.Load())
 	}
 	if sink.droppedCount() != 0 {
 		t.Errorf("batch should not be counted as dropped after a successful retry: dropped=%d", sink.droppedCount())
 	}
 	if calls.Load() < 2 {
-		t.Errorf("expected at least 2 attempts (502 then 200), got %d", calls.Load())
+		t.Errorf("expected at least 2 attempts (the refusal, then 202), got %d", calls.Load())
 	}
 }
 
@@ -169,7 +176,7 @@ func TestEventSink_StaticTokenStillWorks(t *testing.T) {
 			return
 		}
 		got200.Add(1)
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 
@@ -235,6 +242,24 @@ func TestEventSink_Persistent401Drops(t *testing.T) {
 	}
 }
 
+// Only the control plane's 202 is a delivery: any other 2xx is retried, then counted as dropped.
+func TestEventSink_OtherSuccessCodesAreNotDeliveries(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		var calls atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(status)
+		}))
+		sink := newEventSink(srv.URL, "tok", 1, 1, time.Hour, srv.Client())
+		sink.post([]types.AuditEvent{{Action: "kernel.process.exec"}})
+		if sink.postedCount() != 0 || sink.droppedCount() != 1 || calls.Load() != maxPostAttempts {
+			t.Errorf("%d: posted=%d dropped=%d calls=%d, want 0, 1 and %d", status, sink.postedCount(), sink.droppedCount(), calls.Load(), maxPostAttempts)
+		}
+		sink.close(context.Background())
+		srv.Close()
+	}
+}
+
 // TestEventSink_ConcurrentEmitDuringCloseNoPanic pins the groundtruth latch: if
 // emit() read `closed` and then sent on s.ch as two separate steps, close()
 // closing the channel in that gap would make emit send on a closed channel ->
@@ -242,7 +267,7 @@ func TestEventSink_Persistent401Drops(t *testing.T) {
 // the send. Run under -race; reaching the end without a panic is the assertion.
 func TestEventSink_ConcurrentEmitDuringCloseNoPanic(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(srv.Close)
 	src := func() (string, error) { return "tok", nil }
@@ -302,7 +327,7 @@ func TestEventSink_LostHeartbeatRaisesOnlyDroppedTotal(t *testing.T) {
 	})
 	mapper := &gatedMapper{inner: groundtruth.NewMapper(nil)}
 	beat := func() {
-		sink.emit(heartbeatFor("node-a", sink.droppedCount(), sink.observedCount(), mapper.droppedUnmappedCount(), sink.observedByKindSnapshot()))
+		sink.emit(heartbeatFor("node-a", sink, mapper.droppedUnmappedCount()))
 	}
 
 	beat()

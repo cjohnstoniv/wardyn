@@ -509,7 +509,7 @@ func (s *Server) auditAuthFailedAs(r *http.Request, actor, reason string) {
 	// nothing about a slow, permanent drip — the field report's flood was one row
 	// a minute from a single retrying sidecar, which a 1/sec limiter never trips,
 	// and it still evicted every real security event out of the console's
-	// 1000-row window in minutes. This folds a run of IDENTICAL consecutive
+	// 1000-row window in minutes. This folds a run of IDENTICAL
 	// refusals into their first row plus one summary row carrying the count.
 	// Before the limiter, so the count is the true number of refusals rather than
 	// the number that happened to survive rate-limiting.
@@ -517,8 +517,8 @@ func (s *Server) auditAuthFailedAs(r *http.Request, actor, reason string) {
 	// The closing streak's summary goes out FIRST, so the row order in the trail
 	// matches the order the refusals happened in (and so a test reading "the last
 	// row" still reads this request's row, not the previous streak's summary) —
-	// and it pays the limiter below exactly like a first row does, because a
-	// streak closes on every KEY CHANGE and a client that alternates two paths
+	// and it pays the limiter below exactly like a first row does, because a new
+	// key closes a streak when the table is full and a client that rotates paths
 	// would otherwise mint one unmetered row per two requests
 	// (recordAuthFailedSummary).
 	s.recordAuthFailedSummary(s.cfg.BaseCtx, summary)

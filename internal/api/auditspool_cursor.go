@@ -123,33 +123,11 @@ func seedSpoolCursor(cursorPath, spoolPath string, size int64) int64 {
 	return n
 }
 
-// countSpoolLinesFrom counts the UN-REPLAYED lines: those after the cursor. The
-// gauge means "events still to replay", so seeding it from the whole file would
-// report a backlog that is already in the store. Streamed, not read whole: boot
-// runs this before the drain starts, over a spool that grows without bound while
-// the store is down, so holding it in memory could stop every restart.
-func countSpoolLinesFrom(path string, from int64) int64 {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	if from > 0 && from <= spoolFileSize(path) {
-		if _, err := f.Seek(from, io.SeekStart); err != nil {
-			return 0
-		}
-	}
-	return countSpoolLinesIn(f)
-}
-
-// countSpoolLines counts the JSONL lines in path, 0 for a missing or unreadable
-// one.
-func countSpoolLines(path string) int64 { return countSpoolLinesFrom(path, 0) }
-
 // countSpoolLinesIn counts the lines r yields, through one fixed buffer. Same
 // line semantics as Drain: a trailing newline is a terminator, and a torn tail
 // with no newline is still a line. Nothing but whitespace counts 0, and so does
-// a failed read.
+// a failed read. Streamed, not read whole: boot runs this before the drain starts,
+// over a spool that grows without bound while the store is down.
 func countSpoolLinesIn(r io.Reader) int64 {
 	buf := make([]byte, spoolCopyChunk)
 	var newlines, trailing int64

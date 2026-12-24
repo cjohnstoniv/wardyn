@@ -213,29 +213,63 @@ type recordingSweepable interface {
 func runRecordingSweeper(ctx context.Context, s recordingSweepable, rec audit.Recorder, interval, after time.Duration, ticks *sweephealth.Tracker) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	owed := 0
+	defer func() { finishRecordingSweeps(ctx, rec, after, &owed) }()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			_ = ticks.Tick(ctx, sweephealth.RecordingRetention, func(ctx context.Context) error {
-				return recordingSweepTick(ctx, s, rec, after)
+				return recordingSweepTick(ctx, s, rec, after, &owed)
 			})
 		}
 	}
 }
 
-// recordingSweepTick is one retention sweep, returning the sweep's error.
-func recordingSweepTick(ctx context.Context, s recordingSweepable, rec audit.Recorder, after time.Duration) error {
+// recordingSweepTick is one retention sweep, returning the sweep's error. owed is how many deletions no row
+// counts yet: a row that is neither stored nor spooled leaves its count there, and the next row includes it.
+// ponytail: kept in memory, so a crash, or a term that ends with no row to be had (finishRecordingSweeps), loses it;
+// a stored receipt like the run sweep's needs a table.
+func recordingSweepTick(ctx context.Context, s recordingSweepable, rec audit.Recorder, after time.Duration, owed *int) error {
 	n, err := s.Sweep(after)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: recording sweep error", slog.Any("err", err))
 	}
-	if n == 0 {
+	*owed += n
+	if *owed == 0 {
 		return err
 	}
-	slog.InfoContext(ctx, "wardynd: recording sweep deleted expired recordings", slog.Int("deleted", n))
-	data, _ := json.Marshal(map[string]any{"deleted": n, "retention_sec": int64(after.Seconds())})
+	if n > 0 {
+		slog.InfoContext(ctx, "wardynd: recording sweep deleted expired recordings", slog.Int("deleted", n))
+	}
+	// The recordings are already gone, so the row is written on a context that outlives the leader term.
+	recordRecordingDeletions(context.WithoutCancel(ctx), rec, after, owed)
+	return err
+}
+
+// recordingSweepLastTry bounds finishRecordingSweeps' write: well inside the 30 seconds the election waits for a
+// sweep to stop.
+const recordingSweepLastTry = 5 * time.Second
+
+// finishRecordingSweeps ends a sweeper's term. A count still owed gets one last try at a row, since the next leader
+// starts its own at zero; when that fails too, the count is lost to the audit trail and the log says how many.
+func finishRecordingSweeps(ctx context.Context, rec audit.Recorder, after time.Duration, owed *int) {
+	if *owed == 0 {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordingSweepLastTry)
+	defer cancel()
+	recordRecordingDeletions(rctx, rec, after, owed)
+	if *owed > 0 {
+		slog.ErrorContext(ctx, "wardynd: RECORDING DELETIONS NOT IN THE AUDIT LOG: this replica's sweep ended before their row could be stored or spooled",
+			slog.Int("deleted", *owed), slog.Duration("retention", after))
+	}
+}
+
+// recordRecordingDeletions writes the row for the owed deletions, and clears owed once it is stored or spooled.
+func recordRecordingDeletions(ctx context.Context, rec audit.Recorder, after time.Duration, owed *int) {
+	data, _ := json.Marshal(map[string]any{"deleted": *owed, "retention_sec": int64(after.Seconds())})
 	ev := types.AuditEvent{
 		ID:        uuid.New(),
 		Time:      time.Now().UTC(),
@@ -246,10 +280,11 @@ func recordingSweepTick(ctx context.Context, s recordingSweepable, rec audit.Rec
 		Outcome:   "success",
 		Data:      json.RawMessage(data),
 	}
-	// The recordings are already gone, so the row is written on a context that outlives the leader term.
-	rctx := context.WithoutCancel(ctx)
-	if rerr := rec.Record(rctx, ev); rerr != nil {
-		audit.LogWriteFailure(rctx, ev, rerr)
+	err := rec.Record(ctx, ev)
+	if err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
 	}
-	return err
+	if err == nil || errors.Is(err, audit.ErrSpooled) {
+		*owed = 0
+	}
 }

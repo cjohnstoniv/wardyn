@@ -979,7 +979,8 @@ commands are the ones in "Back them up" and "Restore them", and in
   - An empty environment value is ignored, so `WARDYN_AUDIT_SPOOL=` keeps the default path. Only the flag `-audit-spool=`
     (empty) disables the spool. With no spool a failed write is logged only (`AUDIT WRITE FAILED`).
   - A spool that cannot be opened at boot is also absent: one WARN, `audit spool unavailable (failed audit writes will
-    be logged only)`, and wardynd carries on.
+    be logged only)`, and wardynd carries on. With `WARDYN_AUDIT_STRICT` on, wardynd refuses to start instead and names
+    the path; `-audit-spool=` (empty) is how to run strict audit without a spool.
   - When the append itself fails (a full disk, a failed write or fsync), wardynd logs
     `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)` at ERROR with the action. That event is not durably kept (a failed
     fsync can still leave its line on disk): alert on that line.
@@ -989,6 +990,8 @@ commands are the ones in "Back them up" and "Restore them", and in
     intent row cannot first be written to the store. It does not make event capture complete.
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
+    - A maintenance command run beside `wardynd` appends to the same file under a file lock, so the drain keeps its rows. A filesystem with no file locks does not give that.
+    - A process that stops while it holds that lock holds up each append beside it for at most 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. A drain pass drops nothing and tries again at the next tick.
   - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
     run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
     upstream fault hint and its audit sink copy move at its row's first database append: the proxy's direct retry or
@@ -1089,7 +1092,7 @@ commands are the ones in "Back them up" and "Restore them", and in
     delete `<spool>.consumed` (the cursor names byte offsets, which the edit moved; replay then restarts from the
     beginning, at least once) and start it again. Never edit either file while wardynd runs: its lock cannot cover
     your edit.
-  - Second, one drain pass is deadline-bounded (15s, half the tick).
+  - Second, one drain pass is deadline-bounded (15s, half the tick, and at most 5s more to retire what landed).
   - The spool lock is held across the store call, so a call that never returns would otherwise stall every request
     whose own audit write falls back to the spool.
   - It is reachable without any Wardyn bug since the chain trigger began taking the serializing lock: an external
@@ -1152,6 +1155,7 @@ commands are the ones in "Back them up" and "Restore them", and in
 - **Scraping `/metrics` is not one of the things that lock stalls**.
   - The spool gauges are served from counters, not from a read of the spool file, so a scrape answers in constant time
     while a pass is stuck on a blocked store.
+  - Rows a maintenance command appended are in `wardyn_audit_spool_lines` from this replica's next append or drain pass, normally within 30 seconds.
   - It has to — those gauges are how you see the outage, and a scrape that waited on the drain lost the whole
     response, `wardyn_store_up` included, once per tick for as long as the condition lasted.
 
@@ -1377,11 +1381,12 @@ curl -H "authorization: Bearer $WARDYN_ADMIN_TOKEN" \
 
 ### Signed checkpoints and receipts
 
-A rewrite by someone who holds the database can be re-chained, so the chain alone proves nothing against them. A checkpoint is a signature over the newest rows' hashes, made with a key the database cannot read, so a re-chained tail no longer matches what was signed.
+A rewrite by someone who holds the database can be re-chained, so the chain alone proves nothing against them. A checkpoint is a signature over the newest rows' hashes, made with a key the database cannot read, so rows re-chained under a checkpoint that is still stored no longer match it. If the newest checkpoints are deleted too, only their off-box copies show it.
 
 - **The key.** The boot key `wardyn-audit-receipt-key` (Ed25519) is made on first start, held in `secrets` and sealed by the age key like the other boot keys. A row that cannot be decrypted or parsed is never replaced with a new key.
 - **The interval.** Every `WARDYN_AUDIT_CHECKPOINT_INTERVAL` (default `1m`) one replica signs up to 10,000 new chained rows, more than one checkpoint in a tick when there are more. Nothing is signed while nothing new was logged. `0` turns signing off; 1s to 9s refuses to boot.
-- **Each checkpoint** is logged as `audit.checkpoint.create` and the whole signed statement goes to every audit sink. A SIEM that keeps it holds a head hash and a signature Wardyn cannot later disown. The statement chains to the previous one through `prev`, so a removed checkpoint shows.
+- **Each checkpoint** is logged as `audit.checkpoint.create` and the whole signed statement goes to every audit sink. A SIEM that keeps it holds a head hash and a signature Wardyn cannot later disown. The statement chains to the previous one through `prev`, so a checkpoint removed from between two others shows.
+- **What needs the off-box copy.** Someone who can delete checkpoints can remove the newest ones, re-chain the rows they covered, and have wardynd sign the rewritten rows. The on-box checks and every later receipt then pass. Compare the `audit.checkpoint.create` statements your sink kept with the stored ones: an earlier statement that is missing, or a different one over the same rows, is the evidence.
 - **The latch.** The signer reads the newest stored checkpoint before each one. If a row in the range fails its hash link (`chain_break`), or the newest checkpoint is not signed by a key this install holds (`foreign_row`), it stops signing until `wardynd` restarts and logs one ERROR line. It writes no audit row, since the log is the thing in doubt. Watch the metrics under [Monitoring](operations/monitoring.md).
 - **After `-retire-previous`.** A checkpoint signed by the retired key that is already the newest at the signer's first read after start is chained to. One that appears later raises `foreign_row` and starts a new genesis at the chain head, without latching.
 - **A restart before the first checkpoint** moves the start: the first checkpoint begins after the chain head the signer read at its first tick.

@@ -127,9 +127,10 @@ func (s *Server) leaseRun(ctx context.Context, leaser store.RunLeaser, run types
 		// Re-assert the stop every pass: a crash between the claim and the
 		// stop would otherwise leave a kept run with its proxy and broker
 		// credentials up. The broker revoke writes a row per credential, so it
-		// runs once per process; a crash shows up as a restart.
-		if _, done := s.leaseEnded.LoadOrStore(run.ID, struct{}{}); !done {
-			s.revokeRunBroker(ctx, run.ID)
+		// succeeds once per process (a crash shows up as a restart), and a failed
+		// one is tried again only leaseRevokeTries times in all.
+		if n, seen := s.leaseEnded.Load(run.ID); !seen || (n != 0 && n.(int) < leaseRevokeTries) {
+			s.revokeKeptRunBroker(ctx, run.ID)
 		}
 		cut := s.lostCutOf(ctx, run.ID, *run.LostAt) // read under the run's lock, before the stop it confirms
 		if ended {
@@ -285,9 +286,8 @@ func (s *Server) endRun(ctx context.Context, leaser store.RunLeaser, run types.A
 			// too would revoke the broker credentials twice (a row per
 			// credential) on every substrate whose SandboxEnder answers it.
 			s.cancelRunApprovals(ctx, run.ID)
-			s.revokeRunBroker(ctx, run.ID)
+			s.revokeKeptRunBroker(ctx, run.ID)
 			s.endRunMCPSandboxes(ctx, run.ID, mcpEndEnded) // the run is kept: its MCP servers go with their secrets
-			s.leaseEnded.Store(run.ID, struct{}{})
 			outcome := "success"
 			if err != nil {
 				data["end_error"], data["containment"], outcome = err.Error(), "unresolved", "failure"
@@ -476,15 +476,34 @@ func (s *Server) stopKeptRun(ctx context.Context, leaser store.RunLeaser, run ty
 // revokeRunBroker is revokeRunCascade's broker half alone, for the end: a kept
 // run keeps its run identity so a revive can mint a fresh token under it. Its
 // Azure DevOps personal access tokens go too; a revive's resolve creates one.
-func (s *Server) revokeRunBroker(ctx context.Context, runID uuid.UUID) {
+// It reports whether the broker revoked; a token left live has its own sweep.
+func (s *Server) revokeRunBroker(ctx context.Context, runID uuid.UUID) bool {
 	s.revokeRunPATs(ctx, runID, adoPATRevokeRunEnd)
 	if s.cfg.Broker == nil {
-		return
+		return true
 	}
 	if err := s.cfg.Broker.RevokeRun(ctx, runID); err != nil {
 		s.recordAudit(ctx, s.auditEvent(&runID, types.ActorSystem, "wardynd", "run.revoke",
 			runID.String(), "failure", mustJSON(map[string]any{"broker_error": auditStep(ctx, auditStepRevokeBroker, err, slog.String("run_id", runID.String()))})))
+		return false
 	}
+	return true
+}
+
+// leaseRevokeTries bounds a kept run's failing broker revoke, one try a lease
+// pass: each writes a run.revoke failure row and may write a row per credential.
+const leaseRevokeTries = 5
+
+// revokeKeptRunBroker is revokeRunBroker for a run just kept, or kept with its
+// last revoke failed, and notes the outcome in leaseEnded for the next pass.
+func (s *Server) revokeKeptRunBroker(ctx context.Context, runID uuid.UUID) {
+	failed := 0
+	if !s.revokeRunBroker(ctx, runID) {
+		n, _ := s.leaseEnded.Load(runID)
+		failed, _ = n.(int)
+		failed++
+	}
+	s.leaseEnded.Store(runID, failed)
 }
 
 // warnRunEnding emits run.ending_soon once per threshold per end. A pass that

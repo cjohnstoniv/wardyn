@@ -159,6 +159,9 @@ type eventSink struct {
 	dropped  atomic.Uint64
 	posted   atomic.Uint64
 	observed atomic.Uint64
+	// skipped counts the export bytes the tail did not read: what the file already held at the first open,
+	// and what a rotation or an unreadable spot left behind.
+	skipped atomic.Uint64
 	// Per-kind counts expose a missing event class; kindMu guards the map.
 	kindMu         sync.Mutex
 	observedByKind map[string]uint64
@@ -342,7 +345,7 @@ type groundtruthBatch struct {
 	Events []types.AuditEvent `json:"events"`
 }
 
-// maxPostAttempts bounds the retry loop for transport errors / 5xx responses
+// maxPostAttempts bounds the retry loop for transport errors / 408, 429 and 5xx responses
 // (e.g. the control plane's 502 means "retry the batch") so a downed control
 // plane cannot retry forever; mirrors the shape of the 401-refresh-retry below
 // — a small, bounded number of attempts, never unlimited.
@@ -373,9 +376,16 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 		}
 
 		switch {
-		case status == 0 || status >= 500:
-			// Transport error or server error: KEEP the batch and retry with
-			// bounded exponential backoff — this stream is billed as
+		case status == http.StatusAccepted:
+			s.posted.Add(uint64(len(batch)))
+			if s.onAccepted != nil {
+				s.onAccepted(batch)
+			}
+			return
+		case status < 300 || status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests:
+			// Transport error (0), server error, a 408 or 429 (which ask for a retry), or a 2xx other than the 202 that is the control plane's
+			// commit: a 200 or 204 from anything on the way does not prove delivery. KEEP the batch and
+			// retry with bounded exponential backoff — this stream is billed as
 			// tamper-proof, so a transient outage must not silently lose events.
 			if attempt == maxPostAttempts {
 				s.dropped.Add(uint64(len(batch)))
@@ -399,8 +409,8 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 			)
 			time.Sleep(backoff)
 			backoff *= 2
-		case status >= 300:
-			// Client error (4xx): non-retryable, the batch itself is rejected.
+		default:
+			// Redirect or any other client error (3xx, 4xx): non-retryable, the batch itself is rejected.
 			s.dropped.Add(uint64(len(batch)))
 			if s.onDropped != nil {
 				s.onDropped(batch)
@@ -409,14 +419,6 @@ func (s *eventSink) post(batch []types.AuditEvent) {
 				slog.Int("events", len(batch)),
 				slog.Int("status", status),
 			)
-			return
-		default:
-			s.posted.Add(uint64(len(batch)))
-			// Any 2xx counts as posted. Only a 202 is the control plane's commit, so only a 202 counts for the guest
-			// ready file: a 200 or 204 from anything on the way does not prove the route is delivering.
-			if s.onAccepted != nil && status == http.StatusAccepted {
-				s.onAccepted(batch)
-			}
 			return
 		}
 	}

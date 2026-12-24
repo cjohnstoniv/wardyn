@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/filelock"
 )
 
 // drainTick is one StartDrain tick: it drains until idle or deferred and reports the outcome. A deferred tick logs
@@ -24,7 +25,11 @@ func (a *AuditSpool) drainTick(ctx context.Context, rec audit.Recorder, batch in
 		if errors.As(err, &errno) {
 			attrs = append(attrs, slog.String("errno", errno.Error()))
 		}
-		slog.WarnContext(ctx, "wardynd: audit spool drain deferred (store still failing)", attrs...)
+		msg := "wardynd: audit spool drain deferred (store still failing)"
+		if errors.Is(err, filelock.ErrLocked) {
+			msg = "wardynd: audit spool drain deferred (another process holds the spool's file lock)"
+		}
+		slog.WarnContext(ctx, msg, attrs...)
 	}
 	if total > 0 {
 		slog.InfoContext(ctx, "wardynd: drained audit spool into durable store", slog.Int("events", total))

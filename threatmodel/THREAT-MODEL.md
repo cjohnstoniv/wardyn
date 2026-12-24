@@ -1320,6 +1320,7 @@ ADMIN pre-authorized** —
     - Every minute wardynd signs the newest rows' hashes with a key no database role can reach (`wardyn-audit-receipt-key`), and each checkpoint goes to the audit sinks.
     - `wardyn audit receipt` and `wardyn audit verify` give and check, offline, a receipt that an event is in the log unaltered.
     - A database owner who rewrites a checkpointed row fails the signed digest. One who rewrites a row before its checkpoint is signed is signed as rewritten, so the off-box copy is still the control.
+    - One who deletes the newest checkpoints and re-chains the rows they covered has those rows signed again. On-box checks and later receipts pass. Only the statements a sink kept show it.
     - A thief of the key forges checkpoints. `-rotate-audit-receipt-key -retire-previous` makes receipts under the stolen key fail `key_retired`. Rows between a late forged checkpoint from a retired key and the new genesis are not covered by a receipt.
 - **A break is evidence to investigate, not proof on its own — and a false one is
   reachable with no tampering at all.**
@@ -4048,7 +4049,7 @@ has four-eyes.**
 
 ### Coalesced `auth.fail` rows: the peer address is not the bound
 
-- Since 0.7.2 the control plane folds IDENTICAL consecutive `auth.fail` audit rows — same refusing boundary, same `reason`, same request path — into the first row plus one **new** summary row carrying `count`/`peers`/`first_seen`/`last_seen` (`WARDYN_AUDIT_COALESCE_WINDOW`, default `5m`, `0` = off).
+- Since 0.7.2 the control plane folds IDENTICAL `auth.fail` audit rows — same refusing boundary, same `reason`, same request path, whatever is refused between them — into the first row plus one **new** summary row carrying `count`/`peers`/`first_seen`/`last_seen` (`WARDYN_AUDIT_COALESCE_WINDOW`, default `5m`, `0` = off).
 - The peer is NOT in the key.
   - Until 0.8 it was, and a caller that rotated its source address (or its ephemeral port, before that) opened a new streak and wrote a new row on every request, up to the rate limit.
 - The summary carries the opening peer as `SourceIP`, `peers`, the number of distinct peer IPs folded (saturating at 100, so the set a streak holds is bounded), `peer_ips`, those addresses (capped at 100), and `peers_truncated`.
@@ -4062,9 +4063,9 @@ has four-eyes.**
 
 What bounds that is the window, the count and the rate limiter, not the key:
 
-- a streak closes after `WARDYN_AUDIT_COALESCE_WINDOW` of silence AND at 1000 rows, so one summary row can never stand for unbounded volume;
+- a streak closes after `WARDYN_AUDIT_COALESCE_WINDOW` of silence AND at 1000 rows, and at most 32 are open at once (a new key closes the quietest), so one summary row can never stand for unbounded volume;
 - **the summary emit is charged to the same `auth.fail` rate limiter a first row pays**,
-  - so the fold cannot be turned into an unmetered audit-write primitive by a client that flips the key every other request (a refused summary is dropped, and counted);
+  - so the fold cannot be turned into an unmetered audit-write primitive by a client that changes the key every other request (a refused summary is dropped, and counted);
 - and every folded row is still counted in `wardyn_auth_failed_suppressed_total` — the series OPERATIONS.md already tells an operator to alert on instead of the audit row count.
 
 The residual, stated plainly: with the default window, a sustained same-reason burst from behind an

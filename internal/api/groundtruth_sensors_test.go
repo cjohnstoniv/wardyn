@@ -326,7 +326,7 @@ func TestGroundtruthHeartbeatLeftAsSent(t *testing.T) {
 	if err := cfg.MaskRegistry.AddGlobal(0, "", "a-credential", now, []byte("node-alpha-0001")); err != nil {
 		t.Fatalf("register a process-wide value: %v", err)
 	}
-	postBatch(t, h, New(cfg), groundtruth.HeartbeatEventForNode("node-alpha-0001", 3, 7, 2, map[string]uint64{groundtruth.ActionProcessExec: 7}))
+	postBatch(t, h, New(cfg), groundtruth.HeartbeatEventForNode("node-alpha-0001", 3, 7, 2, 0, map[string]uint64{groundtruth.ActionProcessExec: 7}))
 	if len(st.upserts) != 1 || st.upserts[0].Node != "node-alpha-0001" || st.upserts[0].ObservedTotal != 7 {
 		t.Fatalf("upserts = %+v, want one row for node-alpha-0001 with observed 7", st.upserts)
 	}
@@ -339,7 +339,7 @@ func TestGroundtruthHeartbeatUpsertsNodeSensor(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	st := &nodeSensorStore{}
 	srv := nodeSensorServer(h, st, now)
-	k8s := groundtruth.HeartbeatEventForNode("node-a", 3, 7, 2, map[string]uint64{groundtruth.ActionProcessExec: 7})
+	k8s := groundtruth.HeartbeatEventForNode("node-a", 3, 7, 2, 0, map[string]uint64{groundtruth.ActionProcessExec: 7})
 	k8s.Time = now.Add(time.Hour) // a supplied time is ignored
 	postBatch(t, h, srv, k8s, groundtruth.HeartbeatEventWithDropped(0, 1, 0, nil))
 
@@ -365,7 +365,7 @@ func TestGroundtruthHeartbeatNodeNameIsBounded(t *testing.T) {
 	srv := nodeSensorServer(h, st, now)
 	ok := strings.Repeat("a", 253)
 	long := strings.Repeat("a", 254)
-	postBatch(t, h, srv, groundtruth.HeartbeatEventForNode(ok, 0, 1, 0, nil), groundtruth.HeartbeatEventForNode(long, 0, 1, 0, nil))
+	postBatch(t, h, srv, groundtruth.HeartbeatEventForNode(ok, 0, 1, 0, 0, nil), groundtruth.HeartbeatEventForNode(long, 0, 1, 0, 0, nil))
 	if len(st.upserts) != 1 || st.upserts[0].Node != ok {
 		t.Fatalf("upserts = %+v, want only the 253-byte node", st.upserts)
 	}

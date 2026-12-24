@@ -626,6 +626,7 @@ func TestAuditSpoolAppendCountsALineWhoseSyncFailed(t *testing.T) {
 	defer pr.Close()
 	defer pw.Close()
 	sp.f = pw
+	sp.path += ".absent" // with no file at the path, Append keeps the pipe rather than open the file that replaced it
 	if err := sp.Append(newTestEvent("credential.mint")); err == nil {
 		t.Fatal("Append: want the Sync error, got nil")
 	}

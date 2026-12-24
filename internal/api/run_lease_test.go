@@ -541,6 +541,34 @@ func TestRunLease_AFailedEndIsRevokedOnReassert(t *testing.T) {
 	}
 }
 
+// TestRunLease_AFailedBrokerRevokeIsRetried: a kept run whose broker revoke
+// failed is tried again on the next passes until it lands, and no more than
+// leaseRevokeTries times when it never does.
+func TestRunLease_AFailedBrokerRevokeIsRetried(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		fail, want int
+	}{
+		{"lands on the third try", 2, 3},
+		{"never lands", 100, leaseRevokeTries},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLeaseFixture(t, -time.Minute)
+			brk := newFlakyBroker(tc.fail)
+			f.srv.cfg.Broker = brk
+			for range leaseRevokeTries + 3 {
+				f.sweep(t)
+			}
+			if got := brk.callsFor(f.run.ID); got != tc.want {
+				t.Errorf("broker revokes = %d, want %d", got, tc.want)
+			}
+			if got := len(f.audit.eventsFor(f.run.ID, "run.revoke")); got != min(tc.fail, tc.want) {
+				t.Errorf("run.revoke failure rows = %d, want %d", got, min(tc.fail, tc.want))
+			}
+		})
+	}
+}
+
 // TestRunLease_TornDownAtTheEndWhenItCannotBeKept: no grace, or a runner that
 // cannot keep a stopped sandbox (Kubernetes), stops the run at its end.
 func TestRunLease_TornDownAtTheEndWhenItCannotBeKept(t *testing.T) {

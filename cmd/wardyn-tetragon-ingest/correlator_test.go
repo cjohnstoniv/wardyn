@@ -167,7 +167,7 @@ func TestUnmappedHostEventNotForwardedByDefault(t *testing.T) {
 		mu.Lock()
 		bodies = append(bodies, string(b))
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 	sink := newEventSink(srv.URL, "tok", 64, 8, 20*time.Millisecond, srv.Client())

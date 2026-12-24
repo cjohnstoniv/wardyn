@@ -195,11 +195,11 @@ type Server struct {
 	authFailedLimiter authFailedLimiter
 	// sshKeyLimiters rate-bounds the ssh.authenticate refusal rows that name a registered key, per key.
 	sshKeyLimiters sshKeyLimiters
-	// authFailedStreak is the open run of identical consecutive auth.fail rows
-	// the coalescer is folding (see coalesceAuthFailed, http.go). Process-local
+	// authFailedStreaks are the open runs of identical auth.fail rows the
+	// coalescer is folding, by key (see coalesceAuthFailed, http.go). Process-local
 	// like the bounds above. Zero value is ready to use.
 	authFailedStreakMu sync.Mutex
-	authFailedStreak   *authFailedStreak
+	authFailedStreaks  map[authFailedKey]*authFailedStreak
 	// identityExpiredSeen is the per-run once-guard behind run.identity.expire
 	// (claimIdentityExpired, http.go): a run whose identity has expired keeps
 	// calling /internal/* and 401ing, so the row has to be emitted once per run

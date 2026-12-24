@@ -430,6 +430,40 @@ func TestPG_RevokeRun_SealReadErrorWritesNoRows(t *testing.T) {
 	}
 }
 
+// A queue that fails says so on the held token's row: unknown, not the read's queued. The next pass, once the queue
+// works, records what it stored.
+func TestPG_RevokeRun_QueueErrorIsNotAuditedAsQueued(t *testing.T) {
+	f := newSealFixture(t, true)
+	got, err := f.b.MintForGrant(t.Context(), callerFor(f.runID), f.grantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A read-only session reads the seals and refuses the queue's update.
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	readOnly, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(readOnly.Close)
+	b := New(NewPgxStore(f.pool), nil, poolAudit{f.pool}, nil, f.gh).WithTokenSeal(NewTokenSeal(readOnly, f.keys))
+	if err := b.RevokeRun(t.Context(), f.runID); err == nil || !strings.Contains(err.Error(), "queue github token revokes") {
+		t.Fatalf("RevokeRun with a failing queue = %v", err)
+	}
+	if rows := auditRows(t, f.pool, f.runID, "credential.revoke"); len(rows) != 1 || rows[0]["target_revoke"] != targetRevokeUnknown {
+		t.Fatalf("credential.revoke rows = %v, want one with target_revoke unknown", rows)
+	}
+	if r := f.row(t, got.JTI); r.due || r.outcome != "" {
+		t.Fatalf("seal row = %+v, want held and not due", r)
+	}
+	if err := f.b.RevokeRun(t.Context(), f.runID); err != nil {
+		t.Fatal(err)
+	}
+	if rows := auditRows(t, f.pool, f.runID, "credential.revoke"); len(rows) != 2 || rows[1]["target_revoke"] != targetRevokeQueued {
+		t.Fatalf("credential.revoke rows = %v, want the second pass's queued", rows)
+	}
+}
+
 // The in-mint prune never waits on a row another transaction holds.
 func TestPG_TokenSeal_PruneSkipsLockedRows(t *testing.T) {
 	f := newSealFixture(t, true)

@@ -145,7 +145,8 @@ Every `authz.denied` reason, including the ones that answer `404` like a missing
 - `run_id` NULL does not mark a dry run, because a launch refused before its run row exists carries it too.
   - Every row written while serving the preflight request carries **`dry_run: true`** instead, stamped from the request context by `audit.DryRunRecorder` ([`internal/audit/dryrun.go`](../../internal/audit/dryrun.go)) so no door's detail can set or clear it; a launch row never carries it.
   - Review re-resolves on every edit, so a member editing against a closed door would otherwise write a row per keystroke.
-  - `audit.DenialCoalescer` ([`internal/audit/coalesce.go`](../../internal/audit/coalesce.go)) writes the first refusal for an actor, target and `reason` in full and counts identical repeats for ten minutes, then appends one **`preflight.denial.coalesce`** row (`count` including the first row, `suppressed`, `first_at`, `last_at`).
+  - `audit.DenialCoalescer` ([`internal/audit/coalesce.go`](../../internal/audit/coalesce.go)) writes the first refusal for an actor, target and `reason` in full and counts the repeats for ten minutes, then appends one **`preflight.denial.coalesce`** row (`count` including the first row, `suppressed`, `first_at`, `last_at`).
+  - A repeat may name something else, such as another model provider: the summary lists up to ten such details in `other_details`, and sets `details_truncated` when one is left out.
   - Nothing already written is changed, a window with no repeat writes no summary, and a launch refusal is never coalesced.
   - The windows live in the replica that served the request, so a multi-replica deployment writes one summary per replica, and open windows are flushed on graceful shutdown.
   - Rows written before 0.8.6 carry no marker (`handlePreflightRun`, [`internal/api/preflight.go`](../../internal/api/preflight.go)).

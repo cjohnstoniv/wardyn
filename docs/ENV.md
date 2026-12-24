@@ -247,7 +247,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_HOST_PROXY_B64` | string (base64 JSON) | (unset) | host-side proxy detection, captured by [`scripts/up.sh`](../scripts/up.sh) on the host and consumed by the Getting-started "Host proxy" step. **Diagnostics only.** [Details](#wardyn_host_proxy_b64) |
 | `WARDYN_AUDIT_SINKS` 🔒 | string (JSON) | (unset) | audit sink config file/webhook/syslog/otlp (flag `-audit-sinks`). A webhook or otlp `bearer_token` requires an `https://` url — boot fails rather than replay the SIEM credential in cleartext on every POST. Schema: [Audit sinks](#audit-sinks-wardyn_audit_sinks) below |
 | `WARDYN_APPROVAL_NOTIFY` 🔒 | string (JSON) | (unset) | approval notification config (flag `-approval-notify`): channels that are told when an approval is waiting. Unset or empty means off. Any bad value refuses boot, naming the channel `id` and the rule. [Details](#wardyn_approval_notify) |
-| `WARDYN_AUDIT_SPOOL` | string | `./data/audit-spool.jsonl` | append-only JSONL fallback for failed audit writes (flag `-audit-spool`); a sibling `<path>.quarantine` appears if the store permanently refuses a spooled line |
+| `WARDYN_AUDIT_SPOOL` | string | `./data/audit-spool.jsonl` | append-only JSONL fallback for failed audit writes (flag `-audit-spool`). One that cannot be opened is a WARN at boot, or a refused boot with `WARDYN_AUDIT_STRICT` on. A sibling `<path>.quarantine` appears if the store permanently refuses a spooled line |
 | `WARDYN_AUDIT_SEAL` | string | `off` | `off`, `fields` or `full` (flag `-audit-seal`). With `fields`, personal fields reach every audit sink only as ciphertext; with `full`, a person in `actor` or `target` is a subject, shown while their key exists and `[erased]` after. [Details](#wardyn_audit_seal) |
 | `WARDYN_AUDIT_STRICT` | bool | `false` | strict audit (flag `-audit-strict`): a covered policy, governance, approval or grant change is refused `503 audit_unavailable` if its audit intent row cannot be written first. The handler's own detailed row can still spool. [Details](OPERATIONS.md#the-audit-log-cant-quietly-rot) |
 | `WARDYN_AUDIT_SOURCE` | string | (unset) | optional static string stamped as an extra top-level `"source"` field on every event a configured sink serializes, never written to Postgres (flag `-audit-source`). [Details](#wardyn_audit_source) |
@@ -322,7 +322,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_ORPHAN_SWEEP_HOLD` | duration | (unset: off) | After a database restore, keeps a server Docker sandbox that has no run row, stopped with no network, for this long before the orphan sweep removes it; at most `24h` (flag `-orphan-sweep-hold`). [Details](#wardyn_orphan_sweep_hold) |
 | `WARDYN_APPROVAL_EXPIRY_INTERVAL` | duration | `10m` | Sweep interval for stale approvals; 0 disables, which removes the only thing that bounds a PENDING request with no run-scoped wait/end (flag `-approval-expiry-interval`). [Details](#wardyn_approval_expiry_interval) |
 | `WARDYN_AUTOSTOP_INTERVAL` | duration | `1m` | lifecycle reaper scan interval; 0 disables (flag `-autostop-interval`) |
-| `WARDYN_AUDIT_COALESCE_WINDOW` | duration | `5m` | Fold identical consecutive `auth.fail` audit rows into the first row plus one new summary row; `0` disables the folding (flag `-audit-coalesce-window`). [Details](#wardyn_audit_coalesce_window) |
+| `WARDYN_AUDIT_COALESCE_WINDOW` | duration | `5m` | Fold identical `auth.fail` audit rows into the first row plus one new summary row; `0` disables the folding (flag `-audit-coalesce-window`). [Details](#wardyn_audit_coalesce_window) |
 | `WARDYN_AUDIT_CHECKPOINT_INTERVAL` | duration | `1m` | How often wardynd signs a checkpoint over new audit rows with the boot key `wardyn-audit-receipt-key`, made on first start. `0` turns signing off; 1s to 9s is refused at boot (flag `-audit-checkpoint-interval`) |
 | `WARDYN_AUDIT_REQUIRE_HYBRID` | bool | `false` | Sign no Ed25519-only audit checkpoint (`wardyn-audit-checkpoint/2`). Signing waits while no hybrid checkpoint can be written. Refused at boot in FIPS mode (flag `-audit-require-hybrid`; [details](#wardyn_audit_require_hybrid)) |
 | `WARDYN_SCAN_AI_ADVISOR` | bool | `false` | opt-in advisory AI workspace-scan fallback (flag `-scan-ai-advisor`); the resident `claude` CLI runs with no tools or MCP servers, so it must accept `--tools` and `--strict-mcp-config` |
@@ -1632,16 +1632,17 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_AUDIT_COALESCE_WINDOW`
 
-- Fold IDENTICAL consecutive `auth.fail` audit rows
+- Fold IDENTICAL `auth.fail` audit rows, whatever other refusals come between them
 - Same refusing boundary, same `reason`, same path (the peer is deliberately NOT in the key: a caller that rotates its source address would otherwise write one row per request)
 - Into the FIRST row plus one **new** summary row carrying `count`, `peers` (distinct peer IPs, port stripped, saturating at 100), `peer_ips` (those addresses, capped at 100) and `peers_truncated`, `first_seen` and `last_seen`.
 - Never an update of the first row: `audit_events` is append-only and hash-chained, so a summary is always another append.
-- **This is the maximum GAP between two consecutive identical rows, not a cap on how long a streak may run**
+- **This is the maximum GAP between two identical rows, not a cap on how long a streak may run**
 - The flood it exists for was one row a minute, forever, from a single sidecar retrying a renew the control plane would never grant, which the `auth.fail` rate limiter (1/sec, burst 5) never trips
 - And which still evicted every real security event out of the console's 1000-row window in minutes.
 - A streak is also closed at 1000 rows, so one summary row can never stand for unbounded volume, and folded rows are counted in `wardyn_auth_failed_suppressed_total` exactly like rate-limited ones.
 - **The summary row pays the `auth.fail` rate limiter too**, exactly like a first row
-- A streak closes on every key change, so an unmetered summary emit would hand a client alternating two paths one free audit row per two requests
+- At most 32 streaks are open at once; a new key past that closes the quietest
+- An unmetered summary emit would hand a client rotating through more paths than that one free audit row per two requests
 - A summary the limiter refuses is dropped and counted in that same series.
 - The same window folds the hybrid device routes' `device.enrol` and `device.audit.ingest` failure rows ([`docs/AUDIT-ACTIONS.md`](AUDIT-ACTIONS.md), Devices).
 - `0` disables the folding entirely (one row per refusal, pre-0.7.2 behaviour).
@@ -2731,6 +2732,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Defaults for the fields not shown: `file` rotates at `max_bytes` 100 MiB keeping `keep` 5.
 - `webhook` also takes `flush_interval` (`5s`), `buffer_size` (`4096`), `max_retries` (`3`), `retry_base_delay` (`200ms`) and `timeout` (`15s`, per HTTP request, must be positive and at most `15s`, the flush the shutdown grace is sized on).
+- A best-effort `webhook` batch is tried `max_retries` times, waiting at least the collector's `Retry-After` (at most 5 minutes). One refused with a 3xx or a 4xx other than 408 or 429 is shed at once. Both count in `wardyn_audit_sink_drops_total{sink="webhook"}`.
 - A `webhook` `url` may carry credentials (`https://user:pass@host/...`). Credentials in the URL are sent in clear over http; use https.
 - See [`internal/audit/sinks/webhook.go`](../internal/audit/sinks/webhook.go).
 - The compose stack ships the `file` sink pointed at `/data/audit/audit.log`.
