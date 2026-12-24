@@ -625,7 +625,7 @@ is not the deployment described above.**
 | | GitHub's endpoint takes no audience or resource indicator, so this credential is not audience-bound (the RFC 8707 discipline in Wardyn is the per-run IDENTITY token's, `internal/identity`, which is a different credential). | |
 | | Kill-switch cascade on run end **[shipped]**; bot-branch-only push confinement **[shipped, default-on]** ([`internal/egress/proxy/git_broker.go`](../internal/egress/proxy/git_broker.go)). Endpoint deny, lane exclusivity and the `VerifyRefRuleset` gate: asset #4. Token-side confinement is read-verifiable and gateable, never created by Wardyn. | |
 | Confused-deputy against the token broker | Callers authenticated by their run's identity token; egress allowlist and injection-rule registration are separate capabilities. | B4 |
-| Insider hiding behind agent identity | The run identity token carries `sub` (the person), `act` (the run's SPIFFE ID) and `sponsor`; the agent never replaces the human in the chain — it is added to it. An audit row names one actor and its run (`run_id`), so who is behind an agent's row is that run's `created_by` ([ARCHITECTURE.md](../ARCHITECTURE.md#security-invariants), item 4). A run's commits name that creator as author and the run as committer by default; code in the sandbox can change both. | AU, ID |
+| Insider hiding behind agent identity | The run identity token carries `sub` (the person), `act` (the run's SPIFFE ID) and `sponsor`; the agent never replaces the human in the chain — it is added to it. An audit row names one actor and its run (`run_id`), so who is behind an agent's row is that run's `created_by` ([ARCHITECTURE.md](../ARCHITECTURE.md#security-invariants), item 4). A run's commits name that creator as author and the run as committer by default; code in the sandbox can change both. An outside service is not covered: with a person's own credential (an Azure DevOps credential in any `token_mode`, a Claude sign-in token, a pasted token) it records the person as the actor, and cannot tell the agent's actions from theirs. A GitHub App installation token names the app instead. | AU, ID |
 | Insider exceeding own access via agent | Minted credentials are scoped to the task, not the human's full access; the agent never inherits developer credentials. | B5, ID |
 | | PARTIAL: that ceiling is set by policy/site-config, and rewriting either is an OPERATOR act — policy CRUD and `PUT /site-config` sit behind `requireOperator`, so with `WARDYN_OIDC_OPERATOR_EMAILS` set a signed-in viewer cannot raise their own ceiling. | |
 | | Above that line nothing separates duties — residual #14. | |
@@ -3992,9 +3992,9 @@ has four-eyes.**
 2. **Local mode cannot enforce it.** Local mode authenticates nobody, so the proposer and the
    approver are both client-supplied. With the switch on every covered write and every approve or
    reject is refused `503`, and boot warns.
-3. **The database is not four-eyed.** A database writer can change the target tables directly. The
-   audit chain then shows a target row with no `propose`/`approve` pair beside it: detection, not
-   prevention.
+3. **The database is not four-eyed.** A database writer can change the target tables directly. That
+   writes no audit row, so the audit chain cannot show it: only the database's own audit logging can.
+   A target row with no `propose`/`approve` pair is a write that was not held, or the admin token's.
 4. **Two authorised humans who collude defeat it,** as with any four-eyes control. Two principals with
    one mailbox are not two humans (the comparison is principal and email), but two people are.
 5. **Each change is reviewed alone.** Two separately approved changes can compose into a widening

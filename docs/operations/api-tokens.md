@@ -293,6 +293,7 @@ a new login ends the last.
   - A deactivated or purged identity is refused too (`409`, `identity_deactivated`).
   - The unbind clears only the row's principal. It keeps `authority_epoch`, `deactivated_at` and the SCIM linkage, and it cuts the released `sub`'s sessions.
   - **The old `sub` must hold nothing first.** After the re-bind a suspension reaches only the new `sub`, so the unbind is refused (`409`, `identity_principal_in_use`) while the old `sub` still holds an API token, an SSH key, a claimed runner, an unspent runner registration token or an unfinished run, is named by a capability deny or restriction member, sponsors or co-sponsors a service identity, or is named by a pending invitation. Revoke or end them, move a deny or restriction member to the person's email (which the re-bind keeps), then unbind.
+  - An unclaimed runner does not count. It gets no run and relays nothing, only its owner can claim it, and it lapses 24 hours after it registered.
   - Its stored credentials, workspaces and drive stay under the old principal, which the person no longer signs in as: expect to re-create them.
   - It writes an `identity.unbind` audit row naming the principal it released and the admin who did it. The next sign-in's bind is not audited; it shows as the identity's new principal on People.
 - `POST /people` answers `409` rather than create an ambiguous identity.
@@ -759,6 +760,7 @@ actor_token_type=urn:ietf:params:oauth:token-type:access_token     (required wit
 **Reaching the provider.**
 
 - Wardyn fetches discovery and keys itself: proxy environment variables never pick the destination, and the fetch goes direct unless the registration has no internal issuer address and the issuer's host is on `WARDYN_DAEMON_PROXY_ALWAYS`. It refuses redirects and caps each answer at 1 MiB.
+- The direct fetch does not read `WARDYN_TRUSTED_CA_FILE`. It trusts the server's system roots, plus `WARDYN_PORTAL_INTERNAL_ISSUER_CA_FILE` on a listed internal address. A network that inspects TLS there fails the fetch, so exempt the issuer's host from inspection.
 - It resolves the host and dials the address it checked. Loopback, link-local, metadata and other reserved addresses are refused for every host.
 - Any host may resolve to a public address. The extra private ranges (RFC 1918, unique-local and CGNAT, no other private space) and the extra CA from `WARDYN_PORTAL_INTERNAL_ISSUER_CA_FILE` apply only to the host and port a registration selects with `internal_issuer` that is also listed in `WARDYN_PORTAL_INTERNAL_ISSUER_HOSTS`. Listing a public issuer's host alone grants neither. An `internal_issuer` that is not listed is refused with `address_refused`, and nothing is resolved. Nothing skips verification.
 - Once a discovery or key fetch fails, or breaks a rule above, the issuer fails closed: exchanges answer 503 `temporarily_unavailable`; the audit reason is `portal_issuer_unavailable` and its `cause` is `issuer_unreachable`, `keys_unreachable`, `keys_cooldown`, `keys_off_origin`, `issuer_mismatch`, `address_refused`, `unreachable` or `request_canceled`. A key fetch that breaks a rule drops the keys it brought.

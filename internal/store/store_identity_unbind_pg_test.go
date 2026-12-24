@@ -204,7 +204,8 @@ func TestPG_IdentityGuard_RefusesAWriteQueuedBehindAnUnbind(t *testing.T) {
 }
 
 // TestPG_UnbindIdentity_RefusesWhileItHoldsRunners: a claimed runner and an unspent registration token are
-// held through the principal the unbind would release, so each refuses it until it is revoked or spent.
+// held through the principal the unbind would release, so each refuses it until it is revoked or spent. An
+// unclaimed runner can do nothing yet, so it is not counted and does not hold the unbind back.
 func TestPG_UnbindIdentity_RefusesWhileItHoldsRunners(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()
@@ -223,6 +224,9 @@ func TestPG_UnbindIdentity_RefusesWhileItHoldsRunners(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, tok := mintToken(t, st, "sub-rn", now, now.Add(time.Hour))
+	if _, err := st.CreateRunner(ctx, newRunner("sub-rn")); err != nil { // stays unclaimed
+		t.Fatal(err)
+	}
 
 	var inUse *store.PrincipalInUseError
 	if err := st.UnbindIdentity(ctx, row.ID, "sub-rn"); !errors.As(err, &inUse) || inUse.Runners != 1 || inUse.RunnerTokens != 1 {

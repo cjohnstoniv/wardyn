@@ -103,6 +103,7 @@ Not checked: an MDM device certificate, Apple Managed Device Attestation, or a T
 `runners.machine_kind_denials` (super admin, `PUT /api/v1/runners/settings`, API only) lists pairs of a trust class and a machine kind (`container`, `linux_vm`, `macos_vm`) that a new local run on a registered runner may not use.
 
 - The list only denies. It never admits what a built-in rule refuses.
+- Writing site config on a rolled-back release that does not know the list clears it. Set it again after upgrading again.
 - It is judged for a new run at create, at the queue's start and at dispatch, never at revive.
 - A pool places the run on a class that admits it. Denied everywhere, the answer is `placement_denied`.
 - With a list set, a runner of no known trust class takes no new run.

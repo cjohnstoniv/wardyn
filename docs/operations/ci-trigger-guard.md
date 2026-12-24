@@ -45,6 +45,14 @@ Wardyn reads no pipeline trigger and edits no pipeline, policy or service connec
 | **Require a pull request before merging** | Turn it on in a ruleset on the target branch | [Available rules for rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) |
 | **Dismiss stale pull request approvals when new commits are pushed** | Turn it on | the same page |
 | **Require approval of the most recent reviewable push** | Turn it on | the same page |
+| `workflow_run` follow-on jobs | Run them only for a `workflow_run.event` you trust, a `head_repository.full_name` equal to `github.repository` and a `head_branch` outside `wardyn/`. Never check out the triggering head where secrets are held | [Events that trigger workflows](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#workflow_run) |
+| `pull_request_target` | Do not use it, or never check out the pull request's head in it | [Events that trigger workflows](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request_target) |
+| Vercel preview builds | Skip `wardyn/**` branches with the project's **Ignored Build Step**. Keep secrets out of the Preview environment and require approval for fork previews | [Ignored Build Step](https://vercel.com/docs/project-configuration/project-settings#ignored-build-step) |
+| Netlify branch deploys and Deploy Previews | Leave `wardyn/**` out of the branch deploy settings. Keep secrets out of preview contexts and require approval for untrusted deploys | [Deploys overview](https://docs.netlify.com/site-deploys/overview/) |
+
+- A `workflow_run` job runs in the base repository with its secrets, even when a pull request run started it. So does a `pull_request_target` job, with the base repository's token.
+- A preview platform builds outside GitHub Actions, so `branches-ignore` does not stop it. A run's branch is not a fork, so fork approval does not cover it.
+- Where a platform reads its settings from the repository (`vercel.json`, `netlify.toml`), add that file to `push_rules.deny_paths`.
 
 ## The Wardyn recipe
 
@@ -113,6 +121,7 @@ These hold on brokered lanes. They do not hold for an `ssh_key` grant or a resid
 - What the forge triggers on any push or pull request Wardyn lets through. In tier 1 that includes every push to `wardyn/<run-id>/…`, so the trigger exclusions above are load-bearing.
 - On GitHub, a run granted `pr_write` can open a pull request that starts `pull_request` workflows. The repository's workflow settings guard that, not Wardyn. GitHub's approval for fork pull request workflows is for forks; a run's pull request comes from a branch of the same repository.
 - That a pipeline's scripts, Makefiles, package scripts and tests are safe once a person lets them through. No path list can name them all.
+- That install-time code, such as package scripts and Python build backends, does no harm. It runs in any build that installs the run's dependencies, a preview build included.
 - The pipeline identity's own rights.
 - In tier 1, validation re-running when a later push to an open pull request's branch goes through. Tier 2 holds that push.
 - A push a person makes outside Wardyn.

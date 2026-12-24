@@ -108,6 +108,8 @@ A model run is credentialed by the model provider it chose (`enforceRunModelProv
 
 ### The provider kinds
 
+With a person's own credential, the outside service records the person as the actor, not the run. It cannot tell the agent's actions from the person's own; only Wardyn's audit log can.
+
 - **API key** (`anthropic_api_key`, `openai_api_key`): each person stores their own key for the provider. The proxy adds it to the outgoing request, as `x-api-key` for `anthropic_api_key` and as `Authorization: Bearer` for `openai_api_key`; **never resident**.
 - **Claude subscription** (`anthropic_subscription`): each person signs in to the provider from Getting started.
   - A short-lived sign-in sandbox runs `claude setup-token`. The captured token is stored age-encrypted in that person's own namespace and injected proxy-side as `Authorization: Bearer`.
