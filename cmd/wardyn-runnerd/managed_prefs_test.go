@@ -4,8 +4,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -177,5 +179,39 @@ func TestManagedProxyImageIsAPin(t *testing.T) {
 	withManagedPrefs(t, "darwin", map[string]string{})
 	if proxyImagePinned(image, "", given(), func(string) string { return "" }) {
 		t.Error("with no profile value and no flag, a release-tagged image was a pin")
+	}
+}
+
+// The pkg's launcher reads managed-org's answer: the URL, nothing for a profile that sets none, and a failure for one
+// that cannot be read, which must not fall through to the device-wide profile.
+func TestManagedOrgCommand(t *testing.T) {
+	oldOS, oldExtract := prefsOS, prefsExtract
+	t.Cleanup(func() { prefsOS, prefsExtract = oldOS, oldExtract })
+	prefsOS = "darwin"
+	t.Setenv("DOCKER_CONTEXT", "no-such-context") // it needs no engine
+	for _, c := range []struct {
+		name, person, device string
+		personErr            error
+		want                 string
+		fails                bool
+	}{
+		{name: "the person's profile wins", person: "https://a.example", device: "https://b.example", want: "https://a.example\n"},
+		{name: "a blank one falls through", device: "https://b.example", want: "https://b.example\n"},
+		{name: "none set"},
+		{name: "an unreadable one does not", personErr: errors.New("plutil cannot read it"), device: "https://b.example", fails: true},
+	} {
+		prefsExtract = func(file, _ string) (string, error) {
+			if filepath.Dir(file) == prefsRoot {
+				return c.device, nil
+			}
+			return c.person, c.personErr
+		}
+		cmd := rootCommand()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"managed-org"})
+		if err := cmd.Execute(); (err != nil) != c.fails || out.String() != c.want {
+			t.Errorf("%s: printed %q, error %v; want %q, failure %v", c.name, out.String(), err, c.want, c.fails)
+		}
 	}
 }

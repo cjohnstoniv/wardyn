@@ -33,7 +33,9 @@
 # The lock sits outside the world-writable entries directory so no login can unlink it; the helper walks to
 # it from / and refuses anything else (internal/macvm/admission).
 #
-# WARDYN_PKG_ROOT and WARDYN_PKG_PATH are for the tests; the installer never sets them. The first prefixes the paths
+# WARDYN_PKG_ROOT and WARDYN_PKG_PATH are for the tests, which run this script with no arguments. The macOS Installer
+# always passes some (the package's path first), and then both are ignored, so nothing in the installer's environment
+# redirects what this root script reads and writes. The first prefixes the paths
 # this script reads and writes. The absolute targets of the two /usr/local/bin links, and the managed agent's plist path
 # in the launchctl call, are not prefixed, and that call is skipped on macOS when a root is set.
 # scripts/test-pkg-postinstall.sh (off macOS) and the hosted macos job in ci.yml (a temp root, real BSD tools) use it.
@@ -42,6 +44,7 @@
 set -eu
 host="$(/usr/bin/uname -s)"
 [ "$host" != Darwin ] || WARDYN_PKG_PATH=""
+if [ "$#" -gt 0 ]; then WARDYN_PKG_ROOT="" WARDYN_PKG_PATH=""; fi
 # The installer's own PATH, set here so a caller's PATH never picks the tools this root script runs.
 PATH="${WARDYN_PKG_PATH:+$WARDYN_PKG_PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH

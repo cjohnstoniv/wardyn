@@ -223,4 +223,11 @@ run planted-link
 [ -z "$(ls -A "$R/elsewhere")" ] && [ "$(readlink "$R/usr/local/bin/wardyn")" = /usr/local/wardyn/bin/wardyn ] || fail "postinstall followed a planted link to a directory"
 [ -z "$(ls -A "$R/usr/local/bin/wardyn-runnerd")" ] && grep -q 'wardyn-runnerd is a directory' "${WORK}/out" || fail "postinstall wrote into a real directory at a PATH name"
 
+# 12. Run as the Installer runs it, with arguments, the script takes neither override from its environment. Only its
+# lines up to the root are run: the rest would write to this machine's own paths.
+grep -q '^R=' "$POST" || fail "the line that sets the root moved"
+seen() { { sed '/^R=/q' "$POST"; echo 'echo "root=[$R] path=[$PATH]"'; } | WARDYN_PKG_ROOT=/planted WARDYN_PKG_PATH=/planted sh -s -- "$@"; }
+[ "$(seen)" = 'root=[/planted] path=[/planted:/usr/bin:/bin:/usr/sbin:/sbin]' ] || fail "the test overrides are not honoured without arguments: $(seen)"
+[ "$(seen /tmp/x.pkg / / /)" = 'root=[] path=[/usr/bin:/bin:/usr/sbin:/sbin]' ] || fail "an installer run took a path from its environment: $(seen /tmp/x.pkg / / /)"
+
 echo "test-pkg-postinstall: ok"
