@@ -138,17 +138,17 @@ func TestGapCovStartSCIMPurgeSweeperOnlyWhenSCIMIsOn(t *testing.T) {
 }
 
 type scimLeftovers struct {
-	people   []store.PrincipalIdentity
-	leavers  []store.PendingLeaver
-	removals []store.PendingGroupRemoval
-	err      error
-	issuer   string
-	tenant   string
+	scheduled int
+	leavers   []store.PendingLeaver
+	removals  []store.PendingGroupRemoval
+	err       error
+	issuer    string
+	tenant    string
 }
 
-func (s *scimLeftovers) ListDeactivatedIdentities(_ context.Context, issuer, tenant string, _ int) ([]store.PrincipalIdentity, error) {
+func (s *scimLeftovers) CountScheduledPurges(_ context.Context, issuer, tenant string) (int, error) {
 	s.issuer, s.tenant = issuer, tenant
-	return s.people, s.err
+	return s.scheduled, s.err
 }
 
 func (s *scimLeftovers) PendingLeavers(context.Context, string, string, time.Duration, int) ([]store.PendingLeaver, error) {
@@ -162,7 +162,6 @@ func (s *scimLeftovers) PendingGroupRemovals(context.Context, string, string, ti
 // SCIM switched off with leaver work pending is warned about at boot; with SCIM on, or nothing pending, it is not.
 func TestWarnSCIMOffWithLeavers(t *testing.T) {
 	const pending = "still have work pending"
-	due := time.Now()
 	issuer, none, token := "https://login.microsoftonline.com/t1/v2.0", "", "scim-token-of-sufficient-length-0123456789"
 	for _, tt := range []struct {
 		name  string
@@ -170,10 +169,10 @@ func TestWarnSCIMOffWithLeavers(t *testing.T) {
 		st    scimLeftovers
 		want  string
 	}{
-		{name: "waiting for a purge", token: &none, st: scimLeftovers{people: []store.PrincipalIdentity{{PurgeAfter: &due}, {}}}, want: "waiting_for_purge=1"},
+		{name: "waiting for a purge", token: &none, st: scimLeftovers{scheduled: 1}, want: "waiting_for_purge=1"},
 		{name: "unfinished leaver", token: &none, st: scimLeftovers{leavers: make([]store.PendingLeaver, 1)}, want: pending},
 		{name: "unfinished group removal", token: &none, st: scimLeftovers{removals: make([]store.PendingGroupRemoval, 1)}, want: pending},
-		{name: "a deactivation with no purge date", token: &none, st: scimLeftovers{people: make([]store.PrincipalIdentity, 1)}},
+		{name: "nothing pending", token: &none},
 		{name: "SCIM on", token: &token, st: scimLeftovers{leavers: make([]store.PendingLeaver, 1)}},
 		{name: "unreadable", token: &none, st: scimLeftovers{err: errors.New("down")}, want: "could not read"},
 	} {

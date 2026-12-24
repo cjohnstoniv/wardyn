@@ -58,14 +58,14 @@ func startSCIMPurgeSweeper(ctx context.Context, f *bootFlags, leader *db.Sweeper
 
 // scimLeftoverStore is what warnSCIMOffWithLeavers reads, narrowed so a test needs no database.
 type scimLeftoverStore interface {
-	ListDeactivatedIdentities(ctx context.Context, issuer, tenant string, limit int) ([]store.PrincipalIdentity, error)
+	CountScheduledPurges(ctx context.Context, issuer, tenant string) (int, error)
 	PendingLeavers(ctx context.Context, issuer, tenant string, idleFor time.Duration, limit int) ([]store.PendingLeaver, error)
 	PendingGroupRemovals(ctx context.Context, issuer, tenant string, idleFor time.Duration, limit int) ([]store.PendingGroupRemoval, error)
 }
 
 // warnSCIMOffWithLeavers warns once at boot when SCIM is off while people it suspended still wait for their purge,
 // or a suspension, purge or group removal is unfinished: no sweeper runs, so nothing finishes them. It reads the
-// sign-in issuer's people, the ones the sweeper would take up again; the limit only bounds the counts it logs.
+// sign-in issuer's people, the ones the sweeper would take up again; the limit only bounds two of the counts it logs.
 func warnSCIMOffWithLeavers(ctx context.Context, f *bootFlags, st scimLeftoverStore) {
 	if strings.TrimSpace(orZero(f.scimToken)) != "" {
 		return
@@ -76,18 +76,12 @@ func warnSCIMOffWithLeavers(ctx context.Context, f *bootFlags, st scimLeftoverSt
 	}
 	const limit = 1000
 	tenant := entraTenantFromIssuer(issuer)
-	people, err := st.ListDeactivatedIdentities(ctx, issuer, tenant, limit)
+	scheduled, err := st.CountScheduledPurges(ctx, issuer, tenant)
 	leavers, lerr := st.PendingLeavers(ctx, issuer, tenant, 0, limit)
 	removals, rerr := st.PendingGroupRemovals(ctx, issuer, tenant, 0, limit)
 	if err := errors.Join(err, lerr, rerr); err != nil {
 		slog.WarnContext(ctx, "wardynd: SCIM is off and wardynd could not read whether it left work unfinished", slog.Any("err", err))
 		return
-	}
-	scheduled := 0
-	for _, p := range people {
-		if p.PurgeAfter != nil {
-			scheduled++
-		}
 	}
 	if scheduled+len(leavers)+len(removals) == 0 {
 		return
