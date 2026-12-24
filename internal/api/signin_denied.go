@@ -130,7 +130,7 @@ func (s *Server) backchannelLogout() http.HandlerFunc {
 			ctx = context.WithValue(ctx, backchannelExemptKey{}, &backchannelExempt{})
 		}
 		r = r.WithContext(ctx)
-		r.Body = timedBody(w, r)
+		r.Body = timedBody(w, r, 16<<10) // BackchannelLogoutHandler caps it at that
 		next(w, r)
 	}
 }

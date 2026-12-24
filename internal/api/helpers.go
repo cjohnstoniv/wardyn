@@ -618,13 +618,17 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 // readCappedBody reads the request body under capBytes, writing a labeled 413
-// (over cap) or 400 (read error) and returning ok=false on failure.
+// (over cap), 408 (too slow) or 400 (read error) and returning ok=false on failure.
 func readCappedBody(w http.ResponseWriter, r *http.Request, capBytes int64, noun string) ([]byte, bool) {
 	raw, err := io.ReadAll(cappedBody(w, r, capBytes))
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeErrorReason(w, http.StatusRequestEntityTooLarge, reasonRequestBodyTooLarge, noun+" exceeds size limit")
+			return nil, false
+		}
+		if errors.Is(err, errBodyTimeout) {
+			writeErrorReason(w, http.StatusRequestTimeout, reasonRequestBodyTimeout, noun+": "+err.Error())
 			return nil, false
 		}
 		writeErrorReason(w, http.StatusBadRequest, reasonRequestBodyUnreadable, "read "+noun+": "+err.Error())
