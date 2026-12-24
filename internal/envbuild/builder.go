@@ -95,6 +95,9 @@ type Builder struct {
 	liveBuilds liveBuildTracker // in-flight build container IDs; see reaper.go
 	// reuseIDs maps a reuse key to the ID of the image this process built for it (reuse.go).
 	reuseIDs sync.Map
+	// baseUsers counts the builds using each pushed base's local reference (holdPushedBase).
+	baseMu    sync.Mutex
+	baseUsers map[string]int
 
 	// EnvbuilderImage is the envbuilder OCI image reference to use. Defaults to defaultEnvbuilderImage.
 	EnvbuilderImage string
@@ -320,8 +323,29 @@ func (b *Builder) runBuildAndFinalize(ctx context.Context, env []string, extraBi
 		return Built{}, err
 	}
 	baseRef := b.pushedBaseRef(digest)
-	defer b.untagPerBuildBase(ctx, baseRef)
+	defer b.holdPushedBase(ctx, baseRef)()
 	return b.finalizeImage(ctx, baseRef, outputTag, toolsDir, logSink, true)
+}
+
+// holdPushedBase counts a build that uses baseRef locally until the returned func ends it. Builds that pushed an
+// identical image pull the same digest, so only the last one drops the reference; a build that starts meanwhile
+// waits for that and then pulls again.
+func (b *Builder) holdPushedBase(ctx context.Context, baseRef string) func() {
+	b.baseMu.Lock()
+	defer b.baseMu.Unlock()
+	if b.baseUsers == nil {
+		b.baseUsers = map[string]int{}
+	}
+	b.baseUsers[baseRef]++
+	return func() {
+		b.baseMu.Lock()
+		defer b.baseMu.Unlock()
+		if b.baseUsers[baseRef]--; b.baseUsers[baseRef] > 0 {
+			return
+		}
+		delete(b.baseUsers, baseRef)
+		b.untagPerBuildBase(ctx, baseRef)
+	}
 }
 
 // untagPerBuildBase drops the local reference finalize pulled its FROM base under (docker rmi only untags;

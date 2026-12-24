@@ -103,7 +103,8 @@ type fakeEnvbuilderDocker struct {
 
 	// Track call counts for assertions.
 	pullCalled bool
-	pullErr    error // when set, ImagePull fails with it
+	pullErr    error  // when set, ImagePull fails with it
+	afterPull  func() // when set, runs after a pull, with the fake unlocked
 	// pulledRefs records every ref passed to ImagePull, so a test can assert which
 	// image was pulled rather than only that some pull happened.
 	pulledRefs   []string
@@ -261,6 +262,9 @@ func (f *fakeEnvbuilderDocker) ImagePull(_ context.Context, ref string, _ client
 	}
 	f.imagesPresent[ref] = true
 	f.mu.Unlock()
+	if f.afterPull != nil {
+		f.afterPull()
+	}
 	return fakePullResponse{io.NopCloser(strings.NewReader(`{"status":"pulled"}`))}, nil
 }
 

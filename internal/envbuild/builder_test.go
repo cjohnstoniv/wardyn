@@ -151,6 +151,7 @@ func TestBuild_PullsThePushedDigestNeverATag(t *testing.T) {
 	for _, tc := range []struct{ name, log, want string }{
 		{"last push wins", line(layer) + line(final), final},
 		{"after an over-long line", strings.Repeat("x", 1<<20) + "\n" + line(final) + "=== No postCreateCommand", final},
+		{"split across the reader's parts", line(layer) + strings.Repeat("x", 4096-40) + " " + line(final), final},
 		{"no digest", "#2: Pushed image!\n", ""},
 		{"short digest", "#2: Pushed registry.example.com/wardyn-cache@sha256:abc\n", ""},
 	} {
@@ -171,6 +172,34 @@ func TestBuild_PullsThePushedDigestNeverATag(t *testing.T) {
 				t.Fatalf("pulled %v, want %v", f.pulledRefs, want)
 			}
 		})
+	}
+}
+
+// Two builds that pushed an identical image share its local reference: the one that ends first leaves it for the
+// other, here between that one's pull and its inspect, and the last one drops it.
+func TestBuild_IdenticalBasesShareTheLocalReference(t *testing.T) {
+	t.Setenv(envPushedRef, "")
+	f := newFakeEnvbuilderDocker()
+	b := newPushBuilder(t, f)
+	ref := b.pushedBaseRef(fakePushedDigest)
+	build := func(tag string) error {
+		_, err := b.Build(t.Context(), BuildSpec{RepoURL: "https://github.com/example/repo", OutputImageTag: tag})
+		return err
+	}
+	f.afterPull = func() {
+		f.afterPull = nil
+		if err := build("wardyn-ws:first"); err != nil {
+			t.Errorf("the build that ends first: %v", err)
+		}
+		if f.removedImage(ref) {
+			t.Error("the first build dropped the reference the other still uses")
+		}
+	}
+	if err := build("wardyn-ws:second"); err != nil {
+		t.Errorf("the build that was between its pull and its inspect: %v", err)
+	}
+	if !f.removedImage(ref) {
+		t.Error("the last build left the local reference")
 	}
 }
 
