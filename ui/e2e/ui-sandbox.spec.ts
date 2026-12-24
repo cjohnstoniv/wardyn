@@ -29,7 +29,7 @@ const NO_APPS_LINE = /^On for this deployment, but this run's policy declares no
 const NEW_TAB_LINE =
   "Opens in a new tab, on a different address than this console. That separation is deliberate: the app is the sandbox's own code, and it must never be able to read your console session.";
 const NO_RECORDING_LINE =
-  "Session recording does not capture this: no keystrokes, no screen, no page content. Wardyn records that you opened and closed the app, never what you did in it.";
+  "Session recording does not capture this: no keystrokes, no screen, no page content. The exception is a desktop app at the Screen and actions recording level: its screen is recorded, unmasked. Wardyn also records that you opened and closed the app.";
 
 // The one seeded RUNNING run — the lane is owner-and-RUNNING-only, and this is
 // the fixture the seeder attaches the ui_apps envelope to.

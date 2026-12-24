@@ -11,7 +11,7 @@
 // through to the console session cookie or admin bearer; a machine holds an inbound token (uigateway_inbound.go).
 // Cookies are not port-scoped, so forwarded requests have ALL wardyn_* cookies plus Authorization and ?ticket stripped (and any
 // in the operator's UICookiePolicy) and responses drop Set-Cookie wardyn_*, any with a Domain attribute or no name
-// (uiSetCookieAllowed); pinned by uigateway_test.go and uigateway_cookies_test.go. No content is recorded:
+// (uiSetCookieAllowed); pinned by uigateway_test.go and uigateway_cookies_test.go. No content but a desktop's screen (uigateway_record.go) is recorded:
 // ui.authorize/start/open/close stay distinct from session.attach.
 package api
 
