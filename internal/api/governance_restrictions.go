@@ -334,7 +334,8 @@ func (s *Server) restrictionAdmitApproval(w http.ResponseWriter, r *http.Request
 }
 
 // reviveRestrictions is the restrictions a revive of run holds it to. The owner's own session
-// re-resolves them in full, as a launch does. Anyone else (a super admin's revive, an admin restart)
+// re-resolves them in full, as a launch does, and is refused as one is when its groups cannot be
+// evaluated and a restriction names a group. Anyone else (a super admin's revive, an admin restart)
 // knows the owner only by the sub and user type on the run, and groups are unknowable: the captured
 // restrictions, each at its current spec, plus the current ones that name the owner's sub, their
 // stamped type, or everyone. Both only add, so a revive never narrows less than the run launched.
@@ -348,13 +349,14 @@ func (s *Server) reviveRestrictions(ctx context.Context, run types.AgentRun) ([]
 		return nil, err
 	}
 	var current []types.Restriction
-	if sub := oidcHumanFromContext(ctx); sub != "" && sub == run.CreatedBy && !oidcGroupsTruncatedFromContext(ctx) {
+	if sub := oidcHumanFromContext(ctx); sub != "" && sub == run.CreatedBy {
 		subj, serr := s.callerSubjects(ctx)
 		if serr != nil && !errors.Is(serr, errUserTypeUnknown) {
 			return nil, serr
 		}
-		if serr == nil && !subj.stale {
-			current, err = rs.ListRestrictionsFor(ctx, subj.users, subj.groups, subj.userType)
+		if serr == nil {
+			current, err = s.restrictionsFor(ctx, contextQuery{users: subj.users, groups: subj.groups, userType: subj.userType,
+				unusable: subj.stale || oidcGroupsTruncatedFromContext(ctx)})
 			return mergeRestrictions(captured, current), err
 		}
 	}
