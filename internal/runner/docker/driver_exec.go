@@ -606,8 +606,12 @@ func (d *Driver) waitMainProcess(ctx context.Context, ref string) (int, error) {
 }
 
 func (d *Driver) Status(ctx context.Context, ref string) (runner.Status, error) {
-	if v := d.vmFor(ctx, ref); v != nil && v.mac {
+	v, lerr := d.vmLookup(ctx, ref)
+	if v != nil && v.mac {
 		return d.macVMStatus(ctx, v)
+	}
+	if errors.Is(lerr, errMacVMUnresolved) { // no container answers for it: unknown, never "container not found"
+		return runner.Status{Message: lerr.Error()}, nil
 	}
 	res, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
 	if err != nil {
@@ -641,6 +645,9 @@ func (d *Driver) AgentStatus(ctx context.Context, ref, agentExecID string) (runn
 	v, lerr := d.vmLookup(ctx, ref)
 	if v != nil {
 		return d.vmAgentStatus(ctx, v, ref, agentExecID)
+	}
+	if errors.Is(lerr, errMacVMUnresolved) {
+		return runner.Status{Message: lerr.Error()}, nil
 	}
 	if errors.Is(lerr, errVMUnreachable) && agentExecID != "" && agentExecID != mainProcessExecID {
 		// A Linux VM kept while Linux VM sandboxes are off: its guest cannot be asked, and the exec id

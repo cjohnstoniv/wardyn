@@ -84,8 +84,8 @@ func (d *Driver) vmWait(ctx context.Context, v *vmRun, ref string) (int, error) 
 		case errors.Is(err, guestagent.ErrNoExec):
 			return 0, fmt.Errorf("docker: wait: the VM has no agent process for ref %q", ref)
 		case err != nil:
-			// The guest unreachable is an exit only when the VM itself is gone.
-			if s, serr := d.Status(ctx, ref); serr == nil && s.State != types.RunRunning {
+			// The guest unreachable is an exit only when the VM itself is gone; no state is not known gone.
+			if s, serr := d.Status(ctx, ref); serr == nil && s.State != types.RunRunning && s.State != "" {
 				return 0, fmt.Errorf("docker: wait: the VM stopped: %s", s.Message)
 			}
 			if errs++; errs > waitMaxProbeErrors || ctx.Err() != nil {

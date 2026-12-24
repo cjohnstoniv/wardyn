@@ -277,15 +277,19 @@ func (m *macOSVMs) jobBusy() bool {
 			return true
 		}
 	}
-	counted, err := m.ledger.Counted()
-	return err != nil || len(counted) >= admission.LicenceCap
+	held, err := m.ledger.Read()
+	return err != nil || len(held.Counted)+len(held.Unreadable) >= admission.LicenceCap
 }
 
 // runsOn says a live run of this runner may be on the base in dir: its run.json names dir, or cannot be
-// read yet.
+// read yet, or an entry of this login's, which may be a run's, cannot be read.
 func (m *macOSVMs) runsOn(dir string) bool {
-	for _, e := range m.own(admission.KindRun) {
-		if m.vmGone(e) {
+	held, err := m.ledger.Read()
+	if err != nil || slices.ContainsFunc(held.Unreadable, func(u admission.UnreadableEntry) bool { return u.Own }) {
+		return true
+	}
+	for _, e := range held.Counted {
+		if e.Kind != admission.KindRun || !m.mine(e) || m.vmGone(e) {
 			continue
 		}
 		if c, err := macvm.ReadRunConfig(m.layout.RunDir(e.RunID)); err != nil || c.BaseDir == dir {

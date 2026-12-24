@@ -390,3 +390,52 @@ func TestMacVMSweepFreesACreateThatDiedBeforeItsRunConfig(t *testing.T) {
 		t.Fatalf("entries %+v, offer %+v after the sweep; want none and %+v", held, after, before)
 	}
 }
+
+// A create that died before it took a ledger entry leaves a directory that says whose it is: the orphan sweep
+// deletes it once that runnerd is gone. One that says nothing, or names another runner or another run, stays.
+func TestMacVMSweepFreesACreateThatDiedBeforeItsLedgerEntry(t *testing.T) {
+	r := newMacRig(t)
+	runID := uuid.New()
+	dir, err := r.c.makeRunDir(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweep := func() int {
+		t.Helper()
+		n, err := r.d.SweepOrphanedSandboxes(context.Background(), 0, func(uuid.UUID) bool { return true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := sweep(); n != 0 {
+		t.Fatalf("with the create's runnerd alive the sweep cleaned %d, want 0", n)
+	}
+	ours := macCreate{RunID: runID.String(), RunnerID: r.c.RunnerID, OwnerPID: 777, OwnerStart: 5} // not in the process table
+	write := func(m macCreate) {
+		t.Helper()
+		b, _ := json.Marshal(m)
+		if err := os.WriteFile(filepath.Join(dir, macCreateFile), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherRunner, otherRun, noOwner := ours, ours, ours
+	otherRunner.RunnerID, otherRun.RunID, noOwner.OwnerPID = "runner-b", uuid.NewString(), 0
+	for name, m := range map[string]macCreate{"another runner": otherRunner, "another run": otherRun, "no owner": noOwner} {
+		if write(m); sweep() != 0 {
+			t.Fatalf("the sweep deleted a directory that names %s", name)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, macCreateFile)); err != nil {
+		t.Fatal(err)
+	}
+	if n := sweep(); n != 0 {
+		t.Fatalf("the sweep cleaned %d directories nothing accounts for, want 0", n)
+	}
+	if write(ours); sweep() != 1 {
+		t.Fatal("the sweep did not clean the dead create's directory")
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the directory is still there: %v", err)
+	}
+}

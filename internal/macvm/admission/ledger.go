@@ -30,8 +30,8 @@
 // (sticky bit) removable only by it. Every write goes to an exclusive temp
 // file in the same dir and is renamed into place, so a reader never sees half
 // an entry; a file that does not parse anyway, or that holds a negative disk
-// reservation, is damage, and counts as a live VM (fail closed) until its
-// owner removes it. An entry's uid is its file's
+// reservation, is damage, and counts as a live VM (fail closed), of the size
+// of the one being admitted, until its owner removes it. An entry's uid is its file's
 // owner, never a field inside it. Every transaction holds flock(LOCK_EX) on
 // admission.lock, waiting at most LockWait. A runner never creates the lock:
 // if it is missing, Open refuses and names the fix.
@@ -366,11 +366,32 @@ type view struct {
 	// debts are honoured-tombstoned entries: their slot and memory are
 	// recovered, but their disk reservation is held until the owner's
 	// runner reconciles them (owner-file cleanup pending).
-	debts   []Entry
-	all     []Entry // every parsed entry, any boot, tombstoned or not
-	unknown int     // unparseable entry files, each counted as one VM
-	tombs   map[string]tomb
+	debts      []Entry
+	all        []Entry    // every parsed entry, any boot, tombstoned or not
+	unreadable Unreadable // each counted as one VM
+	tombs      map[string]tomb
 }
+
+// UnreadableEntry is an entry file that could not be opened, read or parsed. Its VM may be live, so it is
+// never "no entry".
+type UnreadableEntry struct {
+	ID  string // the entry's id, which its file name carries
+	Own bool   // the file is this login's
+}
+
+// Unreadable is a ledger's unreadable entry files.
+type Unreadable []UnreadableEntry
+
+// Err is why entry id's VM cannot be told gone, or nil when id is not one of u.
+func (u Unreadable) Err(id string) error {
+	if !slices.ContainsFunc(u, func(e UnreadableEntry) bool { return e.ID == id }) {
+		return nil
+	}
+	return fmt.Errorf("admission: the ledger entry %s cannot be read, so its VM may still run", entryFile(id))
+}
+
+// entryFile is entry id's file name.
+func entryFile(id string) string { return "e-" + id + ".json" }
 
 type tomb struct {
 	name  string
@@ -421,7 +442,9 @@ func (l *Ledger) load() (*view, error) {
 		}
 		e, ok := readEntry(filepath.Join(l.c.Dir, name), fi)
 		if !ok {
-			v.unknown++ // fail closed: counts as a live VM, whatever its time
+			// Fail closed: counts as a live VM, whatever its time.
+			v.unreadable = append(v.unreadable, UnreadableEntry{
+				ID: strings.TrimSuffix(strings.TrimPrefix(name, "e-"), ".json"), Own: l.c.FileOwner(fi) == l.c.UID})
 			continue
 		}
 		e.file, e.UID = name, l.c.FileOwner(fi)
@@ -482,7 +505,7 @@ func readEntry(path string, fi os.FileInfo) (Entry, bool) {
 
 func (l *Ledger) mine(e Entry) bool { return e.UID == l.c.UID && e.RunnerID == l.c.RunnerID }
 
-// usage is the capacity the counted entries hold.
+// usage is the capacity the counted and the unreadable entries hold.
 type usage struct {
 	count     int
 	memory    uint64
@@ -492,8 +515,14 @@ type usage struct {
 	slotsUsed [LicenceCap]bool
 }
 
-func (l *Ledger) usage(v *view) usage {
-	u := usage{count: len(v.counted) + v.unknown, dockerBy: map[int]uint64{}}
+// usage sums v. What an unreadable entry reserved is not known: each is taken to hold memory and disk, what
+// the VM being asked about would.
+func (l *Ledger) usage(v *view, memory uint64, disk int64) usage {
+	u := usage{count: len(v.counted) + len(v.unreadable), dockerBy: map[int]uint64{}}
+	for range v.unreadable {
+		u.memory = addMemory(u.memory, memory, l.c.OverheadBytes)
+		u.disk = addDisk(u.disk, disk)
+	}
 	for _, e := range v.debts {
 		u.disk = addDisk(u.disk, e.DiskReserve)
 	}
@@ -576,7 +605,7 @@ func (l *Ledger) Admit(req Request) (Entry, error) {
 			return err
 		}
 		l.tidy(v)
-		u := l.usage(v)
+		u := l.usage(v, req.GuestMemory, req.DiskReserve)
 		if u.count+1 > l.c.HostCap {
 			return &Refusal{Reason: fmt.Sprintf("this Mac already runs %d macOS VMs, the most it may", u.count)}
 		}
@@ -631,8 +660,8 @@ func (l *Ledger) AddLeaked(own string, ownerPID int, ownerStart int64) (Entry, e
 		if err != nil {
 			return err
 		}
-		count := l.usage(v).count
-		if own != "" && slices.ContainsFunc(v.counted, func(e Entry) bool { return e.ID == own }) {
+		count := len(v.counted) + len(v.unreadable)
+		if own != "" && (slices.ContainsFunc(v.counted, func(e Entry) bool { return e.ID == own }) || v.unreadable.Err(own) != nil) {
 			count--
 		}
 		if count >= l.c.HostCap {
@@ -709,7 +738,11 @@ func (v *view) monoStart(pid int, start int64) uint64 {
 	return 0
 }
 
+// own is this runner's entry id: os.ErrNotExist only when there is none, never for one that cannot be read.
 func (l *Ledger) own(v *view, id string) (Entry, error) {
+	if err := v.unreadable.Err(id); err != nil {
+		return Entry{}, err
+	}
 	e, ok := find(v.all, id)
 	if !ok {
 		return Entry{}, os.ErrNotExist
@@ -775,7 +808,7 @@ func (l *Ledger) Offer(perRunMemory uint64, perRunDisk int64) (Offer, error) {
 		if err != nil {
 			return err
 		}
-		u := l.usage(v)
+		u := l.usage(v, perRunMemory, perRunDisk)
 		budget, err := l.memoryBudget(u)
 		if err != nil {
 			return err
@@ -832,7 +865,29 @@ func (l *Ledger) Watch(ctx context.Context, interval time.Duration, perRunMemory
 	}
 }
 
-// Counted returns the entries counted toward host capacity now.
+// Contents is the ledger as one transaction read it.
+type Contents struct {
+	Counted    []Entry    // counted toward host capacity
+	Debts      []Entry    // as Debts returns them
+	Unreadable Unreadable // counted too, one VM each
+}
+
+// Read returns the ledger's contents. A caller to which a missing entry means its VM is gone reads this and
+// asks Unreadable, not Counted or Debts alone.
+func (l *Ledger) Read() (Contents, error) {
+	var out Contents
+	err := l.withLock(func() error {
+		v, err := l.load()
+		if err != nil {
+			return err
+		}
+		out = Contents{Counted: v.counted, Debts: v.debts, Unreadable: v.unreadable}
+		return nil
+	})
+	return out, err
+}
+
+// Counted returns the readable entries counted toward host capacity now.
 func (l *Ledger) Counted() ([]Entry, error) {
 	var out []Entry
 	err := l.withLock(func() error {
@@ -871,7 +926,7 @@ func (l *Ledger) create(e *Entry) error {
 		if err != nil {
 			return err
 		}
-		e.ID, e.UID, e.file = id, l.c.UID, "e-"+id+".json"
+		e.ID, e.UID, e.file = id, l.c.UID, entryFile(id)
 		if _, err := os.Lstat(filepath.Join(l.c.Dir, e.file)); err == nil && attempt < 3 {
 			continue
 		}

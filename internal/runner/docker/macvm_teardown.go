@@ -118,24 +118,48 @@ func (d *Driver) destroyMacVM(ctx context.Context, v *vmRun, entryID string, gra
 var errMacVMHelperAlive = errors.New("docker: the macOS VM helper is still running after the stop and a kill, so the VM is not known to have stopped")
 
 // macVMStopUnconfirmed is the answer of a stop that destroyMacVM has had its turn at: a helper it did not
-// see exit (destroyMacVM then keeps the run directory and the ledger entry), or a ledger that cannot say,
-// means the VM is not known to have stopped, so the stop is not answered as done, and the next call destroys
-// the VM again. It is nil for a run that is not a macOS VM, or whose VM is gone. The helper is looked up by
-// the run, not by its run.json, so one whose file cannot be read is still found.
+// see exit (destroyMacVM then keeps the run directory and the ledger entry), or a ledger, or the run's entry in
+// it, that cannot be read, means the VM is not known to have stopped, so the stop is not answered as done, and
+// the next call destroys the VM again. It is nil for a run that is not a macOS VM, or whose VM is gone. The
+// helper is looked up by the run, not by its run.json, so one whose file cannot be read is still found; with
+// neither that file nor an entry of the run's, any unreadable entry of this login's may be the run's.
 func (d *Driver) macVMStopUnconfirmed(runID uuid.UUID) error {
 	c := d.macVMConfig()
 	if c == nil {
 		return nil
 	}
-	if _, err := os.Lstat(c.runDir(runID)); errors.Is(err, os.ErrNotExist) {
+	dir := c.runDir(runID)
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	es, err := c.entries()
+	es, unread, err := c.entries()
+	ours := func(e admission.Entry) bool { return e.RunID == runID.String() }
+	if slices.ContainsFunc(es, func(e admission.Entry) bool { return ours(e) && c.helperAlive(e) }) {
+		return &runner.TeardownUnconfirmedError{Err: fmt.Errorf("%w (run %s)", errMacVMHelperAlive, runID)}
+	}
+	if cfg, cerr := readMacRun(dir, runID); err == nil && cerr == nil {
+		err = unread.Err(cfg.LedgerEntry)
+	} else if i := slices.IndexFunc(unread, func(u admission.UnreadableEntry) bool { return u.Own }); err == nil && i >= 0 && !slices.ContainsFunc(es, ours) {
+		err = unread.Err(unread[i].ID)
+	}
 	if err != nil {
 		return &runner.TeardownUnconfirmedError{Err: fmt.Errorf("docker: the macOS VM of run %s is not known to have stopped: %w", runID, err)}
 	}
-	if slices.ContainsFunc(es, func(e admission.Entry) bool { return e.RunID == runID.String() && c.helperAlive(e) }) {
-		return &runner.TeardownUnconfirmedError{Err: fmt.Errorf("%w (run %s)", errMacVMHelperAlive, runID)}
+	return nil
+}
+
+// errMacVMUnresolved refuses a verb on a macOS VM whose run.json cannot be read while the VM may still run.
+var errMacVMUnresolved = errors.New("docker: this run is a macOS VM whose files on this Mac can't be read, so its state isn't known")
+
+// macVMUnresolved is errMacVMUnresolved when ref, which macVMLookup did not find, has a run directory and its
+// VM is not known to have stopped (macVMStopUnconfirmed).
+func (d *Driver) macVMUnresolved(ref string) error {
+	id, err := runIDFromAgentName(ref)
+	if err != nil {
+		return nil
+	}
+	if err := d.macVMStopUnconfirmed(id); err != nil {
+		return fmt.Errorf("%w: %v", errMacVMUnresolved, err)
 	}
 	return nil
 }

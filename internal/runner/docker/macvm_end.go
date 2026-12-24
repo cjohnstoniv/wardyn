@@ -6,7 +6,9 @@
 package docker
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,8 +26,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
-// macLowDiskFile, in a run directory, marks a run the runner's low-disk check ended. It holds the free
-// GB the check read.
+// macLowDiskFile, in a run directory, marks a run the runner's low-disk check is ending: its reason once the VM
+// has stopped, never proof that it has. It holds the free GB the check read.
 const macLowDiskFile = "ended-low-disk"
 
 // EndNewestMacVM ends this runner's newest running macOS VM, for wardyn-runnerd's free-space check: the
@@ -60,16 +62,19 @@ func (d *Driver) EndNewestMacVM(ctx context.Context, freeBytes int64) (string, e
 	if newest == nil {
 		return "", nil
 	}
-	dir := c.runDir(runID)
-	if err := os.WriteFile(filepath.Join(dir, macLowDiskFile), []byte(strconv.FormatInt(max(freeBytes, 0)>>30, 10)), 0o600); err != nil {
+	// Written first, so whoever sees the VM stop reads why; a stop that failed takes it back.
+	mark := filepath.Join(c.runDir(runID), macLowDiskFile)
+	if err := os.WriteFile(mark, []byte(strconv.FormatInt(max(freeBytes, 0)>>30, 10)), 0o600); err != nil {
 		return runID.String(), fmt.Errorf("docker: macOS VM run directory: %w", err)
 	}
 	cc, err := c.dialControl(ctx, runID)
 	if err != nil {
+		_ = os.Remove(mark)
 		return runID.String(), fmt.Errorf("docker: the macOS VM helper: %w", err)
 	}
 	defer cc.Close()
 	if err := cc.Stop(ctx, false, 0); err != nil {
+		_ = os.Remove(mark)
 		return runID.String(), fmt.Errorf("docker: stop the macOS VM: %w", err)
 	}
 	c.changed()
@@ -90,30 +95,27 @@ func (d *Driver) macVMGoneReason(v *vmRun) string {
 	return macVMHelperStopped
 }
 
-// entries is this runner's ledger entries, counted or held as a disk debt.
-func (c *MacVMConfig) entries() ([]admission.Entry, error) {
+// entries is this runner's ledger entries, counted or held as a disk debt, and the entry files on this Mac
+// that cannot be read, which may be this runner's too.
+func (c *MacVMConfig) entries() ([]admission.Entry, admission.Unreadable, error) {
 	if c.Ledger == nil {
-		return nil, errors.New("docker: this Mac's macOS VM ledger could not be opened; reinstall the Wardyn runner package")
+		return nil, nil, errors.New("docker: this Mac's macOS VM ledger could not be opened; reinstall the Wardyn runner package")
 	}
-	counted, err := c.Ledger.Counted()
+	l, err := c.Ledger.Read()
 	if err != nil {
-		return nil, fmt.Errorf("docker: the macOS VM ledger: %w", err)
+		return nil, nil, fmt.Errorf("docker: the macOS VM ledger: %w", err)
 	}
-	debts, err := c.Ledger.Debts()
-	if err != nil {
-		return nil, fmt.Errorf("docker: the macOS VM ledger: %w", err)
-	}
-	return slices.DeleteFunc(append(counted, debts...), func(e admission.Entry) bool { return e.RunnerID != c.RunnerID }), nil
+	return slices.DeleteFunc(append(l.Counted, l.Debts...), func(e admission.Entry) bool { return e.RunnerID != c.RunnerID }), l.Unreadable, nil
 }
 
-// entry is one of this runner's ledger entries; false when there is none. A ledger that cannot be read is
-// an error, never "no entry": the VM may still run.
+// entry is one of this runner's ledger entries; false when there is none. A ledger, or an entry
+// file, that cannot be read is an error, never "no entry": the VM may still run.
 func (c *MacVMConfig) entry(id string) (admission.Entry, bool, error) {
-	es, err := c.entries()
+	es, unread, err := c.entries()
 	if i := slices.IndexFunc(es, func(e admission.Entry) bool { return e.ID == id }); i >= 0 {
 		return es[i], true, nil
 	}
-	return admission.Entry{}, false, err
+	return admission.Entry{}, false, cmp.Or(err, unread.Err(id))
 }
 
 // helperAlive reports whether e's helper is still the process the ledger recorded.
@@ -180,8 +182,8 @@ func (d *Driver) sweepMacVMOrphans(ctx context.Context, cutoff time.Time, isOrph
 		runID, perr := uuid.Parse(cfg.RunID)
 		fi, ierr := de.Info()
 		if errors.Is(cerr, os.ErrNotExist) && ierr == nil && !fi.ModTime().After(cutoff) {
-			// Its reservation goes with reclaimGone below, once the directory has.
-			if id, ok := c.unlaunchedRun(de.Name()); ok && isOrphan(id) {
+			// Its reservation, if it took one, goes with reclaimGone below, once the directory has.
+			if id, ok := c.unlaunchedRun(de.Name()); ok && isOrphan(id) && d.macVMStopUnconfirmed(id) == nil {
 				if err := c.removeAll(dir); err != nil {
 					errs = append(errs, fmt.Errorf("docker: remove orphaned macOS VM run directory %s: %w", id, err))
 				} else {
@@ -219,25 +221,56 @@ func (d *Driver) sweepMacVMOrphans(ctx context.Context, cutoff time.Time, isOrph
 	return cleaned, errors.Join(errs...)
 }
 
-// unlaunchedRun is the run whose create died between its ledger entry and its run.json, with key the name of its
-// run directory: no helper claimed the entry, none can be started without that file, and the runnerd that took
-// the entry is gone.
+// macCreateFile, in a run directory, says whose create made it (macCreate), so a create that died before it
+// took a ledger entry can still be told from a directory nothing accounts for.
+const macCreateFile = "create.json"
+
+type macCreate struct {
+	RunID      string `json:"run_id"`
+	RunnerID   string `json:"runner_id"`
+	OwnerPID   int    `json:"owner_pid"`
+	OwnerStart int64  `json:"owner_start"`
+}
+
+// writeMacCreate writes dir's macCreateFile for this process's create of runID.
+func (c *MacVMConfig) writeMacCreate(dir string, runID uuid.UUID) error {
+	start, err := admission.Self(c.Host, os.Getpid())
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(macCreate{RunID: runID.String(), RunnerID: c.RunnerID, OwnerPID: os.Getpid(), OwnerStart: start})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, macCreateFile), b, 0o600)
+}
+
+// unlaunchedRun is the run whose create died before its run.json, with key the name of its run directory: no
+// helper can be started without that file, and the runnerd that made the create, as the run's unclaimed ledger
+// entry or else the directory's macCreateFile names it, is gone. False when neither says whose the directory is.
 func (c *MacVMConfig) unlaunchedRun(key string) (uuid.UUID, bool) {
-	es, _ := c.entries()
+	es, _, _ := c.entries()
 	for _, e := range es {
 		id, err := uuid.Parse(e.RunID)
 		if err == nil && e.Kind == admission.KindRun && e.HelperPID == 0 && macvm.RunKey(e.RunID) == key && c.vmGone(e) {
 			return id, true
 		}
 	}
-	return uuid.Nil, false
+	var m macCreate
+	b, err := os.ReadFile(filepath.Join(c.Layout.RunsDir(), key, macCreateFile))
+	if err != nil || json.Unmarshal(b, &m) != nil || m.RunnerID != c.RunnerID || macvm.RunKey(m.RunID) != key ||
+		m.OwnerPID == 0 || c.alive(m.OwnerPID, m.OwnerStart) {
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(m.RunID)
+	return id, err == nil
 }
 
 // reclaimGone reconciles this runner's run entries whose helper is gone and whose run directory is gone:
 // a teardown that could not release, or a login's return after another login tombstoned its entries.
 // The ledger itself refuses while any VM process of this user could still be the entry's VM.
 func (c *MacVMConfig) reclaimGone() error {
-	es, err := c.entries()
+	es, _, err := c.entries()
 	if err != nil {
 		return err
 	}

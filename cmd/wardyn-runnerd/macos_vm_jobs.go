@@ -244,14 +244,17 @@ func (m *macOSVMs) sweepPrep(ctx context.Context) {
 	if m.prepSweep == nil || m.ledger == nil {
 		return
 	}
-	counted, err := m.ledger.Counted()
+	held, err := m.ledger.Read()
 	if err != nil {
 		slog.Warn("macOS VM base: leftover stage-2 networks were not swept", "error", err.Error())
 		return
 	}
-	keep := make([]string, 0, len(counted))
-	for _, e := range counted {
+	keep := make([]string, 0, len(held.Counted)+len(held.Unreadable))
+	for _, e := range held.Counted {
 		keep = append(keep, e.ID)
+	}
+	for _, u := range held.Unreadable {
+		keep = append(keep, u.ID)
 	}
 	n, err := m.prepSweep(ctx, keep)
 	if err != nil {

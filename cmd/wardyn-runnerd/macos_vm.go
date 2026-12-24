@@ -705,12 +705,15 @@ func noHelperBeside(exe string) error {
 // the ledger and the VM directory stay.
 func (m *macOSVMs) remove(out io.Writer) error {
 	if m.ledger != nil {
-		counted, err := m.ledger.Counted()
+		held, err := m.ledger.Read()
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(counted, m.mine) {
+		if slices.ContainsFunc(held.Counted, m.mine) {
 			return errors.New("this runner has a macOS VM or a prepare running; end it first")
+		}
+		if i := slices.IndexFunc(held.Unreadable, func(u admission.UnreadableEntry) bool { return u.Own }); i >= 0 {
+			return held.Unreadable.Err(held.Unreadable[i].ID)
 		}
 	}
 	// The ledger and the Time Machine exclusion stay: the package owns the one, and the other follows

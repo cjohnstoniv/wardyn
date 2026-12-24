@@ -703,7 +703,8 @@ func keptWorstOf(dir string) int64 {
 	return keptWorst(man)
 }
 
-// keptRunsByMachine maps each kept machine a live VM boots to that VM's run id, from the run folders.
+// keptRunsByMachine maps each kept machine a live VM boots to that VM's run id, from the run folders. A VM whose
+// ledger entry cannot be read may be live.
 func (c *MacVMConfig) keptRunsByMachine() map[string]string {
 	des, _ := os.ReadDir(c.Layout.RunsDir())
 	out := map[string]string{}
@@ -712,7 +713,7 @@ func (c *MacVMConfig) keptRunsByMachine() map[string]string {
 		if err != nil || cfg.Kept == nil {
 			continue
 		}
-		if e, ok, _ := c.entry(cfg.LedgerEntry); ok && !c.vmGone(e) {
+		if e, ok, err := c.entry(cfg.LedgerEntry); err != nil || ok && !c.vmGone(e) {
 			out[cfg.Kept.ID] = cfg.RunID
 		}
 	}

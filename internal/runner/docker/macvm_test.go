@@ -783,17 +783,55 @@ func TestMacVMEndNewestForLowDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A stop that never reached the helper is no end: the VM still reads as running, and once it does stop, its
+	// reason is not the low disk.
+	ctl := filepath.Join(r.c.sockDir(spec.RunID), macvm.ControlSock)
+	if err := os.Rename(ctl, ctl+".off"); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := r.d.EndNewestMacVM(context.Background(), 3<<30); run != spec.RunID.String() || err == nil {
+		t.Fatalf("with no helper socket: ended %q, %v; want an error", run, err)
+	}
+	mark := filepath.Join(r.c.runDir(spec.RunID), macLowDiskFile)
+	if _, err := os.Lstat(mark); !os.IsNotExist(err) {
+		t.Fatalf("a failed stop left its reason: %v", err)
+	}
+	if err := os.Rename(ctl+".off", ctl); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mark, []byte("3"), 0o600); err != nil { // as a runner that died in the stop leaves it
+		t.Fatal(err)
+	}
+	if st, err := r.d.Status(context.Background(), sb.Ref); err != nil || st.State != types.RunRunning {
+		t.Fatalf("a running VM with a low-disk reason written = %+v, %v; want running", st, err)
+	}
 	if run, err := r.d.EndNewestMacVM(context.Background(), 3<<30); run != spec.RunID.String() || err != nil {
 		t.Fatalf("ended %q, %v", run, err)
 	}
-	if st, err := r.d.Status(context.Background(), sb.Ref); err != nil || st.State != types.RunStopped || st.Message != "This Mac ran low on disk (3 GB free), so the macOS VM was stopped." {
-		t.Fatalf("status %+v %v", st, err)
+	if st := r.waitStopped(t, sb.Ref); st.Message != "This Mac ran low on disk (3 GB free), so the macOS VM was stopped." {
+		t.Fatalf("status %+v", st)
 	}
 	if err := r.d.StopSandbox(context.Background(), sb.Ref); err != nil {
 		t.Fatal(err)
 	}
 	if counted, _ := r.c.Ledger.Counted(); len(counted) != 0 {
 		t.Fatalf("entry left: %+v", counted)
+	}
+}
+
+// waitStopped waits for ref's status to read stopped: the helper answers its stop before it has exited.
+func (r *macRig) waitStopped(t *testing.T, ref string) runner.Status {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st, err := r.d.Status(context.Background(), ref)
+		if err == nil && st.State == types.RunStopped {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not read as stopped: %+v %v", ref, st, err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

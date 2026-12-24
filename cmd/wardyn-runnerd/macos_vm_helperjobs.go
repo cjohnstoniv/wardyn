@@ -207,11 +207,11 @@ func (m *macOSVMs) editBase(ctx context.Context, out io.Writer, runnerID string)
 	if _, _, _, _, noSession := m.hostStatus(); noSession || processEUID() == 0 {
 		return macvm.ErrEditNoDesktop
 	}
-	counted, err := m.ledger.Counted()
+	held, err := m.ledger.Read()
 	if err != nil {
 		return err
 	}
-	if len(counted) >= admission.LicenceCap {
+	if len(held.Counted)+len(held.Unreadable) >= admission.LicenceCap {
 		return macvm.ErrEditSlots
 	}
 	return m.startJob(ctx, helperJob{kind: kindEditBase, disk: admission.RunDiskReservation(cmp.Or(man.DiskBytes, macvm.BaseDiskBytes)),
@@ -330,14 +330,15 @@ func (m *macOSVMs) awaitClaim(ctx context.Context, id string, j helperJob, cmd *
 var prepareClaimWait = time.Minute
 
 // claimed is nil when entry id is not claimed by a helper (the entry may go), else why it stays: a helper
-// that claimed it is the VM's, and the recompute reconciles it once that helper has gone.
+// that claimed it, or may have (the entry cannot be read), is the VM's, and the recompute reconciles it once
+// that helper has gone.
 func (m *macOSVMs) claimed(id string, j helperJob) error {
-	counted, err := m.ledger.Counted()
+	held, err := m.ledger.Read()
 	if err != nil {
 		return err
 	}
-	if i := slices.IndexFunc(counted, func(x admission.Entry) bool { return x.ID == id }); i >= 0 && counted[i].HelperPID != 0 {
+	if slices.ContainsFunc(held.Counted, func(x admission.Entry) bool { return x.ID == id && x.HelperPID != 0 }) {
 		return fmt.Errorf("the macOS VM helper's %s ended; see %s", j.descr, j.log)
 	}
-	return nil
+	return held.Unreadable.Err(id)
 }

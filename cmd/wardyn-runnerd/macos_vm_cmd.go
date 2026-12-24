@@ -296,24 +296,20 @@ func (m *macOSVMs) status(ctx context.Context) (macOSVMStatus, error) {
 	}
 	st.ToolsDial, st.ToolsDialRead = lastToolsDial(m.layout.Root)
 	st.ToolsUpdateWaiting = toolsUpdateWaiting(m.layout.Root)
-	counted, err := m.ledger.Counted()
+	held, err := m.ledger.Read()
 	if err != nil {
 		return st, err
 	}
-	debts, err := m.ledger.Debts()
-	if err != nil {
-		return st, err
-	}
-	st.counted = len(counted)
+	st.counted = len(held.Counted) + len(held.Unreadable)
 	if st.Kept, err = m.keptStatus(); err != nil {
 		return st, err
 	}
-	for _, e := range counted {
+	for _, e := range held.Counted {
 		if e.Kind == admission.KindLeaked {
 			st.Leaked++
 		}
 	}
-	st.HeldDiskBytes = admission.SumDisk(debts)
+	st.HeldDiskBytes = admission.SumDisk(held.Debts)
 	return st, nil
 }
 
