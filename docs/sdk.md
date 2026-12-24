@@ -552,6 +552,16 @@ call of that remote MCP tool. Its `requested_scope`:
   integer past 2^53 and shortens a long decimal, while the approval binds the exact value. `wardyn approval get`
   prints the same text, with the tool, the server's own tool name and the server.
 
+## Answering a takeover request
+
+A `human_takeover` ("Needs you") request is not approved or denied. These calls answer it, for a caller who may enter the run:
+
+- `TakeOverApproval(ctx, id)` gives you control. The `TakeoverResult` says where you drive: `Surface` is `desktop` or `terminal`.
+- `HandBackApproval(ctx, id)` returns control to the agent. Only the person holding it may.
+- `DeclineTakeover(ctx, id)` says no; the agent carries on.
+
+`CloseStaleApproval(ctx, id, reason)` is for any request still pending under an earlier policy: it closes it without deciding it.
+
 ## Run end
 
 `POST /api/v1/runs` sets when the run ends with `ends_after_sec` or `no_end` on `CreateRunRequest`; `wardyn run` spells them `--ends-in` and `--no-end`.
