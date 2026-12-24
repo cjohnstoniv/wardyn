@@ -464,6 +464,27 @@ func TestMCPSettleStartingRow(t *testing.T) {
 	}
 }
 
+// TestMCPWatcherFailsARestartThatNeverEnded: a row left restarting past a restart's bound is failed and its
+// sandbox killed; one still inside it is left to the restart that holds it.
+func TestMCPWatcherFailsARestartThatNeverEnded(t *testing.T) {
+	f := newMCPRestartFixture(t)
+	set := func(at time.Time) {
+		f.st.mcpRowsMem.mu.Lock()
+		defer f.st.mcpRowsMem.mu.Unlock()
+		f.st.mcpRowsMem.rows[0].State, f.st.mcpRowsMem.rows[0].UpdatedAt = store.MCPSandboxRestarting, at
+	}
+	set(time.Now())
+	f.pass()
+	if row := f.st.mcpRowsMem.get(0); row.State != store.MCPSandboxRestarting {
+		t.Fatalf("a restart within its bound: row %+v, want it left alone", row)
+	}
+	set(time.Now().Add(-2 * mcpSandboxEndTimeout))
+	f.pass()
+	if row := f.st.mcpRowsMem.get(0); row.State != store.MCPSandboxFailed || row.LastCause != mcpFailReadiness || f.sbx.left() != 0 {
+		t.Fatalf("a restart past its bound: row %+v, %d sandboxes left; want it failed and nothing left", row, f.sbx.left())
+	}
+}
+
 // TestMCPWatcherTearsDownFailedRow: a stopped row whose kill failed keeps a live proxy; the next
 // pass kills it, so no failed or stopped row keeps a proxy that renews its token.
 func TestMCPWatcherTearsDownFailedRow(t *testing.T) {

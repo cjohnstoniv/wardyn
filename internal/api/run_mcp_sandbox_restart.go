@@ -470,7 +470,7 @@ func (s *Server) startMCPSandboxWatcher(runID uuid.UUID) {
 }
 
 // mcpWatchPass is one pass of the watcher: done once the run is terminal or has no rows. A starting row is
-// settled, a ready row whose sandbox is dead restarted, and a failed or stopped row whose sandbox is live
+// settled, a restarting row past a restart's bound failed, a ready row whose sandbox is dead restarted, and a failed or stopped row whose sandbox is live
 // killed, each under the run's lock; a lock it cannot take is a skip, retried at the next pass.
 func (s *Server) mcpWatchPass(base context.Context, runID uuid.UUID) bool {
 	ctx, cancel := context.WithTimeout(base, mcpSandboxEndTimeout)
@@ -492,6 +492,11 @@ func (s *Server) mcpWatchPass(base context.Context, runID uuid.UUID) bool {
 		switch row.State {
 		case store.MCPSandboxStarting:
 			act = append(act, row)
+		case store.MCPSandboxRestarting:
+			// The restart that wrote it is over once its bound has passed: it died, or its own write failed.
+			if s.cfg.Now().Sub(row.UpdatedAt) >= mcpSandboxEndTimeout {
+				act = append(act, row)
+			}
 		case store.MCPSandboxReady:
 			if sb, serr := m.MCPSandboxStatus(ctx, mcpSandboxIDIn(run, rows, row)); serr == nil && !sb.Live {
 				act = append(act, row)
@@ -526,6 +531,11 @@ func (s *Server) mcpWatchPass(base context.Context, runID uuid.UUID) bool {
 		switch a.State {
 		case store.MCPSandboxStarting:
 			s.settleMCPSandbox(lctx, run, rows[i])
+		case store.MCPSandboxRestarting:
+			if ok, _ := st.FailMCPSandboxIfUp(lctx, run.ID, a.Ordinal, mcpFailReadiness); ok {
+				_ = m.KillMCPSandbox(lctx, mcpSandboxIDIn(run, rows, rows[i])) // tried again as a failed row's
+				s.auditMCPSandboxEnd(lctx, run.ID, types.ActorSystem, "wardynd", &rows[i], "failure", mcpFailReadiness)
+			}
 		case store.MCPSandboxFailed, store.MCPSandboxStopped:
 			// Only the kill that removes it is recorded: a kill that keeps failing would write a row each pass.
 			if err := m.KillMCPSandbox(lctx, mcpSandboxIDIn(run, rows, rows[i])); err == nil {
