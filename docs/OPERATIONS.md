@@ -958,7 +958,8 @@ commands are the ones in "Back them up" and "Restore them", and in
     - a migration that fails loudly by design (0059's colliding `home_override`, 0060's out-of-set
       `api_tokens.role`) and a boot whose own deadline expires mid-run both reach it,
     - the latter on a context the boot cannot cancel, because by then the trigger-defining files have already
-      committed their `CREATE TRIGGER` and the hardening would otherwise be unrecoverable:
+      committed their `CREATE TRIGGER` and the hardening would otherwise be unrecoverable, and on a new connection
+      when the deadline closed the migration's own in the middle of a file:
     - the next boot reads the reverted `'O'` as the shipped state and finds those files already recorded applied.
   - Every migration that redefines an audit trigger ends in `CREATE TRIGGER`, which always yields `'O'`, so without
     that the 0.7 upgrade would have quietly stripped the hardening off a 0.6.x deployment that had installed it.

@@ -33,6 +33,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -140,5 +142,47 @@ func TestPG_MigrateKeepsAnAlwaysTriggerWhenTheBootContextIsCancelled(t *testing.
 	}
 	if got := auditTriggerState(t, pool, auditChainTrigger); got != "A" {
 		t.Errorf("tgenabled = %q after the retried Migrate, want 'A'", got)
+	}
+}
+
+// A deadline that fires INSIDE a migration's statement makes pgx close the connection, so the deferred restore has no
+// session to run on: it must open one. The set under test is the shipped one plus a last file that outlasts the deadline.
+func TestPG_MigrateKeepsAnAlwaysTriggerWhenTheDeadlineClosesTheSession(t *testing.T) {
+	pool, _ := probeSchemaPool(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `ALTER TABLE audit_events ENABLE ALWAYS TRIGGER `+auditChainTrigger); err != nil {
+		t.Skipf("cannot ENABLE ALWAYS as this role (%v); the test needs table ownership", err)
+	}
+	chain := chainTriggerMigrations(t)
+	unapplyMigrations(t, pool, chain)
+
+	fsys := fstest.MapFS{"migrations/9999_slow.sql": {Data: []byte(`SELECT pg_sleep(60)`)}}
+	names, err := ShippedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		data, err := migrationFS.ReadFile("migrations/" + n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsys["migrations/"+n] = &fstest.MapFile{Data: data}
+	}
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := migrateOn(runCtx, conn, false, fsys); err == nil || !strings.Contains(err.Error(), "9999_slow.sql") {
+		t.Fatalf("migrateOn = %v, want the slow file cut off by the deadline", err)
+	}
+	if !conn.Conn().IsClosed() {
+		t.Fatal("the deadline left the migration's session open; the probe tests a different exit than it claims")
+	}
+	if got := auditTriggerState(t, pool, auditChainTrigger); got != "A" {
+		t.Fatalf("tgenabled = %q after a deadline closed the migration's session, want 'A'", got)
 	}
 }
