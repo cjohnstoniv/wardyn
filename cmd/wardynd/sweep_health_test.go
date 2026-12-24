@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -432,4 +433,57 @@ func TestRecordingSweepTickCarriesAnUnwrittenCount(t *testing.T) {
 	if want := []int{3, 5, 5, 4}; !slices.Equal(counts, want) || owed != 0 {
 		t.Fatalf("deleted counts = %v, owed %d, want %v and 0", counts, owed, want)
 	}
+}
+
+// A term that ends with a count still owed tries its row once more, on a context of its own with a bound, and logs
+// the count when that fails too.
+func TestRecordingSweeperLastTryWhenItsTermEnds(t *testing.T) {
+	down := errors.New("store down")
+	for name, tc := range map[string]struct {
+		last error
+		lost bool
+	}{"stored": {nil, false}, "spooled": {fmt.Errorf("%w: %w", audit.ErrSpooled, down), false}, "refused": {down, true}} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureSlog(t)
+			ctx, end := context.WithCancel(t.Context())
+			rec := &termRecorder{end: end, first: down, last: tc.last}
+			runRecordingSweeper(ctx, &onceSweep{n: 3}, rec, 200*time.Millisecond, time.Hour, nil) // no second tick is due when the term ends
+			if rec.calls != 2 || !rec.bounded || !strings.Contains(rec.data, `"deleted":3`) {
+				t.Errorf("%d writes, the last on a live bounded context %v with %s; want 2, true and 3 deleted", rec.calls, rec.bounded, rec.data)
+			}
+			if got := strings.Contains(logs.String(), "RECORDING DELETIONS NOT IN THE AUDIT LOG"); got != tc.lost {
+				t.Errorf("lost count logged = %v, want %v: %s", got, tc.lost, logs)
+			}
+		})
+	}
+}
+
+// onceSweep deletes n recordings on its first Sweep and none after.
+type onceSweep struct{ n int }
+
+func (s *onceSweep) Sweep(time.Duration) (int, error) {
+	n := s.n
+	s.n = 0
+	return n, nil
+}
+
+// termRecorder ends the term during its first write, which it answers with first, and answers later ones with last.
+type termRecorder struct {
+	end         context.CancelFunc
+	first, last error
+	calls       int
+	bounded     bool
+	data        string
+}
+
+func (r *termRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	r.calls++
+	if r.calls == 1 {
+		r.end()
+		return r.first
+	}
+	_, r.bounded = ctx.Deadline()
+	r.bounded = r.bounded && ctx.Err() == nil
+	r.data = string(ev.Data)
+	return r.last
 }
