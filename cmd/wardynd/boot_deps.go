@@ -835,7 +835,8 @@ var loginGroupsWait = 5 * time.Second
 // stampLoginGroups records the groups a verified login carried, which a key
 // domain's group assignment reads (migration 0121). Best-effort, like
 // refreshLoginStamps: a hiccup logs and the login still succeeds, leaving the
-// person's earlier groups in force until their next sign-in. The write waits
+// person's earlier groups in force until their next sign-in (with none, their
+// sign-in record is read: keydomain.PlaceMany). The write waits
 // on the assignment lock for at most loginGroupsWait, so a slow assignment
 // write never holds a sign-in.
 func stampLoginGroups(ctx context.Context, pool *pgxpool.Pool, sub string, groups []string, truncated bool) {
