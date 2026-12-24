@@ -4,12 +4,15 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/devicecert"
@@ -118,6 +121,9 @@ func printDeviceIdentity(args []string, d deps) error {
 		if len(id.Chain) == 0 || len(id.Chain) > devicecert.MaxChainLen || !derWithinBound(id.Chain) {
 			continue
 		}
+		if neverDeviceCert(id.Chain[0]) {
+			continue
+		}
 		sig, err := id.Sign(msg)
 		if errors.Is(err, errKeyType) {
 			continue
@@ -141,6 +147,19 @@ func printDeviceIdentity(args []string, d deps) error {
 		return fmt.Errorf("device-identity: no identity could be signed (%d refused)", refused)
 	}
 	return json.NewEncoder(d.stdout).Encode(report)
+}
+
+// neverDeviceCert reports a leaf no organisation accepts as a device certificate, whatever its CA: a CA certificate,
+// one that signed itself (as the identities macOS makes for its own services do), or one whose extended key usage
+// leaves out client authentication. Its key is not used and its chain is not sent. One that does not parse is sent.
+func neverDeviceCert(der []byte) bool {
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		return false
+	}
+	anyUse := len(c.ExtKeyUsage) == 0 && len(c.UnknownExtKeyUsage) == 0
+	return c.IsCA || (bytes.Equal(c.RawIssuer, c.RawSubject) && c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature) == nil) ||
+		!(anyUse || slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageClientAuth) || slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageAny))
 }
 
 func derWithinBound(chain [][]byte) bool {

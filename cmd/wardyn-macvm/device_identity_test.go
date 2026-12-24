@@ -11,9 +11,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,6 +246,60 @@ func TestDeviceIdentity_TheCapCountsProofsNotIdentities(t *testing.T) {
 	var rep runnerwire.DeviceCertReport
 	if code := run(context.Background(), args, d); code != 0 || json.Unmarshal(out.Bytes(), &rep) != nil || len(rep.Proofs) != 1 || rep.Proofs[0].Chain[0][0] != 9 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errb)
+	}
+}
+
+// An identity no organisation accepts as a device certificate is neither signed with nor sent, and uses no place under
+// the cap: more of them than the cap, listed first, leave the MDM identity in the report.
+func TestDeviceIdentity_LeavesOutWhatIsNeverADeviceCertificate(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ca"}, IsCA: true, BasicConstraintsValid: true}
+	issue := func(parent *x509.Certificate, c x509.Certificate) []byte {
+		c.SerialNumber, c.NotBefore, c.NotAfter = big.NewInt(2), identityNow.Add(-time.Hour), identityNow.Add(time.Hour)
+		if parent == nil {
+			parent = &c
+		}
+		der, err := x509.CreateCertificate(rand.Reader, &c, parent, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	name := pkix.Name{CommonName: "mac"}
+	never := [][]byte{
+		issue(nil, x509.Certificate{Subject: name}),
+		issue(ca, x509.Certificate{Subject: name, IsCA: true, BasicConstraintsValid: true}),
+		issue(ca, x509.Certificate{Subject: name, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}),
+	}
+	sent := [][]byte{
+		issue(ca, x509.Certificate{Subject: name}),
+		issue(ca, x509.Certificate{Subject: name, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}),
+		issue(ca, x509.Certificate{Subject: name, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}),
+	}
+	var ids []deviceIdentity
+	for i := 0; i < devicecert.MaxProofs; i++ {
+		ids = append(ids, deviceIdentity{Chain: [][]byte{never[i%len(never)]}, sign: func([]byte) ([]byte, error) {
+			t.Error("signed with an identity that is never a device certificate")
+			return []byte{7}, nil
+		}})
+	}
+	for _, der := range sent {
+		ids = append(ids, deviceIdentity{Chain: [][]byte{der}, sign: func([]byte) ([]byte, error) { return []byte{7}, nil }})
+	}
+	dir, _ := identityFixture(t)
+	d, out, errb := deviceDeps(fakeSource{ids: ids})
+	args := []string{"device-identity", "--state-dir", dir, "--org-sha256", orgHash(), "--signed-at", identityNow.Format(time.RFC3339)}
+	var rep runnerwire.DeviceCertReport
+	if code := run(context.Background(), args, d); code != 0 || json.Unmarshal(out.Bytes(), &rep) != nil || len(rep.Proofs) != len(sent) {
+		t.Fatalf("exit %d, %d proofs, want %d; stderr %q", code, len(rep.Proofs), len(sent), errb)
+	}
+	for i, p := range rep.Proofs {
+		if !bytes.Equal(p.Chain[0], sent[i]) {
+			t.Fatalf("proof %d is not the certificate sent", i)
+		}
 	}
 }
 
