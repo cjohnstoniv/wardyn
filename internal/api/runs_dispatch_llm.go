@@ -128,8 +128,8 @@ func isModelRun(taskMode string, workspaceID, sourceID *uuid.UUID, interactive b
 // would audit a "success" injection for a run the gates then refuse).
 //
 // The returned keys are the sandboxEnv variables holding REAL credential
-// material: only the captured SSO blob with proxy-inject off, whose base64
-// payload IS the access and refresh token. Under proxy-inject the blob is a
+// material: only the captured SSO blob in the retired proxy-inject off mode, whose
+// base64 payload IS the access and refresh token. Under proxy-inject the blob is a
 // placeholder ~/.aws, so it stays in plain Env and a person's own runner can
 // take the run; the bearer mode holds a placeholder too.
 func (s *Server) applyBedrockTransport(b bedrockAuth, policy *types.RunPolicySpec, sandboxEnv map[string]string) ([]string, bedrockTransportAudit) {

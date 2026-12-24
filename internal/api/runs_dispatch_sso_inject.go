@@ -268,8 +268,8 @@ func (s *Server) authorAWSSSOGrant(ctx context.Context, run types.AgentRun, sn a
 	return injections, mitmHosts, nil, true
 }
 
-// awsSSOResidentGrant is the grant a resident captured session (WARDYN_AWS_SSO_PROXY_INJECT off) is
-// judged by against the boundary's eligible grants (#3238): the pairing authorAWSSSOGrant gives the
+// awsSSOResidentGrant is the grant a resident captured session (the retired off mode, which wardynd refuses to
+// boot with) is judged by against the boundary's eligible grants (#3238): the pairing authorAWSSSOGrant gives the
 // proxy-injected lane (host, header, format, secret, require_tls), since it is the same session for
 // the same portal. So a boundary admits or withholds the captured session alike under either
 // setting. It is never stored: a row naming the session would join the SSO renewer's live set
