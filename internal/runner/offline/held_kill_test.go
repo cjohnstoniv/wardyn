@@ -14,6 +14,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/google/uuid"
 )
 
 // TestHeldKillRefusesNotFailsSession: a queued kill whose teardown is held (a pod on a NotReady node,
@@ -46,6 +47,36 @@ func TestHeldKillRefusesNotFailsSession(t *testing.T) {
 	}
 	if r := m.state.Runs[id]; r.ProxyStoppedAt == nil || r.ContainmentPending != nil {
 		t.Fatalf("completion evidence did not settle: %+v", r)
+	}
+}
+
+// TestHeldQuarantineDefersNotFailsSession: a quarantine whose proxy stop is held defers and holds the run as
+// containment pending, so the runner still reaches READY; once the stop holds, a fresh action settles it.
+func TestHeldQuarantineDefersNotFailsSession(t *testing.T) {
+	m, sub, _, org := managerFixture(t)
+	id := createLocal(t, m, org)
+	if err := m.MutationFinished(t.Context(), runnerwire.MethodCreateSandbox, "", id, uuid.Nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sub.stopErr = &runner.ContainmentPendingError{Kind: runner.ContainmentPendingDelete, Err: errors.New("termination unknown")}
+	a := quarantineAction(m, id)
+	result, err := m.apply(t.Context(), a)
+	if err != nil || result.Outcome != types.RunnerActionDeferred {
+		t.Fatalf("held quarantine: %+v %v", result, err)
+	}
+	if r := m.state.Runs[id]; r.Quarantine == nil || r.ContainmentPending == nil || r.ProxyStoppedAt != nil {
+		t.Fatalf("run %+v", r)
+	}
+	if err := m.BeforeReady(t.Context(), &runnerwire.Peer{}, false); err != nil {
+		t.Fatalf("a held quarantine kept the runner from READY: %v", err)
+	}
+	sub.stopErr = nil
+	a.ID = uuid.New()
+	if result, err = m.apply(t.Context(), a); err != nil || result.Outcome != types.RunnerActionSuccess {
+		t.Fatalf("quarantine once the stop holds: %+v %v", result, err)
+	}
+	if r := m.state.Runs[id]; r.ProxyStoppedAt == nil || r.ContainmentPending != nil {
+		t.Fatalf("run %+v", r)
 	}
 }
 

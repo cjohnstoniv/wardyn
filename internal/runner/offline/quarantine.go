@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/google/uuid"
@@ -44,6 +45,14 @@ func (m *Manager) quarantineRun(ctx context.Context, a runnerwire.PendingAction,
 	m.mu.Unlock()
 	err := m.stopper.StopProxy(ctx, r.Ref)
 	m.mu.Lock()
+	if pending := (*runner.ContainmentPendingError)(nil); errors.As(err, &pending) {
+		// Deferred, as settleApplied refuses it: a plain error would keep the runner from READY and cut off
+		// its other runs. CheckLapses retries the stop, and a fresh action settles the quarantine.
+		if perr := m.holdPendingLocked(a.RunID, pending); perr != nil {
+			return runnerwire.ActionResult{}, perr
+		}
+		return m.actionReceipt(a, "deferred")
+	}
 	if err != nil {
 		return runnerwire.ActionResult{}, err
 	}
@@ -52,7 +61,7 @@ func (m *Manager) quarantineRun(ctx context.Context, a runnerwire.PendingAction,
 		return m.actionReceipt(a, "deferred")
 	}
 	at := m.now().UTC()
-	current.ProxyStoppedAt = &at
+	current.ProxyStoppedAt, current.ContainmentPending = &at, nil
 	m.state.Runs[a.RunID] = current
 	return m.actionReceipt(a, "success")
 }
