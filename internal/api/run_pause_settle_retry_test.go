@@ -29,6 +29,13 @@ func (s *noteFailingStore) NotePauseSettle(ctx context.Context, id uuid.UUID, af
 	return s.pauseStore.NotePauseSettle(ctx, id, after)
 }
 
+func (s *noteFailingStore) ExtendPauseSettle(ctx context.Context, id uuid.UUID, due time.Time, after time.Duration) (time.Time, bool, error) {
+	if s.fails.Add(-1) >= 0 {
+		return time.Time{}, false, errors.New("database unavailable")
+	}
+	return s.pauseStore.ExtendPauseSettle(ctx, id, due, after)
+}
+
 // failNotes puts f's store behind a noteFailingStore whose first n settle record writes fail.
 func failNotes(f *pauseFixture, n int32) *noteFailingStore {
 	ns := &noteFailingStore{pauseStore: f.st}

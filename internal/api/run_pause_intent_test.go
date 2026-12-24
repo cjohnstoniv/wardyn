@@ -221,6 +221,50 @@ func TestRunPause_AResumeKeepsItsRecordFromAnEarlierSettlesClear(t *testing.T) {
 	}
 }
 
+// TestRunPause_ACompensationDeletesOnlyItsOwnRecord: a pause that lost its lock can compensate after a Resume took the
+// run and renewed the pause's record for its own thaw. The compensation then leaves that record to the sweep, whatever
+// the row reads, and one that finds the run marked paused moves nothing and deletes nothing.
+func TestRunPause_ACompensationDeletesOnlyItsOwnRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		renewed, paused bool
+		thaws, owing    int
+	}{
+		{"its own record, the run not paused", false, false, 1, 0},
+		{"its own record, the run marked paused", false, true, 0, 1},
+		{"a resume renewed the record, the run not paused", true, false, 1, 1},
+		{"a resume renewed the record, the run marked paused", true, true, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPauseFixture(t, time.Hour)
+			ctx, unlock, ok := f.srv.tryLockRunOp(context.Background(), f.run.ID)
+			if !ok {
+				t.Fatal("the run's lock was held")
+			}
+			defer unlock()
+			due, wrote, ok := f.srv.notePauseIntent(ctx, f.run.ID)
+			if !ok || !wrote {
+				t.Fatalf("the pause's intent: wrote %v, ok %v", wrote, ok)
+			}
+			if tc.renewed {
+				if _, wrote, ok := f.srv.notePauseIntent(ctx, f.run.ID); !ok || wrote {
+					t.Fatalf("the resume's intent: wrote %v, ok %v; want the held record renewed", wrote, ok)
+				}
+			}
+			if tc.paused {
+				at := time.Now()
+				f.st.mu.Lock()
+				f.st.run.PausedAt, f.st.run.PausedReason = &at, types.PauseIdle
+				f.st.mu.Unlock()
+			}
+			f.srv.undoFreeze(context.Background(), ctx, f.rn, f.run, types.PauseIdle, due, wrote)
+			if _, thaws := f.rn.counts(); thaws != tc.thaws || f.st.owing() != tc.owing {
+				t.Fatalf("thaws %d, settle records %d; want %d and %d", thaws, f.st.owing(), tc.thaws, tc.owing)
+			}
+		})
+	}
+}
+
 // TestRunPause_AnIntentComesDueAfterTheFreezeAndTheMark: the record a pause writes before its freeze is not due until
 // the freeze's bound and the mark's have passed, so the sweep does not settle it while that pause may still be
 // freezing or marking.

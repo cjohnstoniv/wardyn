@@ -96,15 +96,23 @@ type PauseSettle struct {
 // PauseSettler is the durable record of the runs whose container may not match
 // their pause mark. Optional like RunPauser; production is always PG.
 type PauseSettler interface {
+	// A record belongs to the call whose due_at it reads. Every write by
+	// another call moves due_at, by a microsecond at least, so the record then
+	// covers that call too and a ClearPauseSettle naming the older due_at no
+	// longer deletes it.
+
 	// NotePauseSettle records run id as owing a settle from after on (the
 	// database's clock), moving a due_at already recorded only forward, and
 	// returns the due_at it holds.
 	NotePauseSettle(ctx context.Context, id uuid.UUID, after time.Duration) (time.Time, error)
+	// ExtendPauseSettle moves run id's record to after from now, never back,
+	// for the call that wrote it: only while it still reads due. It returns the
+	// due_at the record then holds; held is false, and nothing is written, when
+	// the record is gone or another call has written it since.
+	ExtendPauseSettle(ctx context.Context, id uuid.UUID, due time.Time, after time.Duration) (moved time.Time, held bool, err error)
 	// NotePauseIntent records run id as owing a settle from after on, as a
-	// pause does before its freeze. A record already held is moved forward, by
-	// a microsecond at least: it covers this caller's call too, and a
-	// ClearPauseSettle its earlier reader still makes no longer deletes it. It
-	// returns the due_at the record holds and whether it is this call's alone.
+	// pause does before its freeze, moving one already held forward. It returns
+	// the due_at the record holds and whether it is this call's alone.
 	NotePauseIntent(ctx context.Context, id uuid.UUID, after time.Duration) (due time.Time, wrote bool, err error)
 	// PauseSettleFor returns run id's due_at, or the zero time when no settle
 	// is recorded for it.
@@ -119,12 +127,12 @@ type PauseSettler interface {
 
 var _ PauseSettler = PG{}
 
-// NotePauseSettle — see PauseSettler.
+// NotePauseSettle — see PauseSettler. due_at is what a clear or an extension names its record by.
 func (s PG) NotePauseSettle(ctx context.Context, id uuid.UUID, after time.Duration) (time.Time, error) {
 	var due time.Time
 	err := s.Pool.QueryRow(ctx, `
 		INSERT INTO run_pause_settles (run_id, due_at) VALUES ($1, now() + make_interval(secs => $2))
-		ON CONFLICT (run_id) DO UPDATE SET due_at = GREATEST(run_pause_settles.due_at, EXCLUDED.due_at)
+		ON CONFLICT (run_id) DO UPDATE SET due_at = GREATEST(run_pause_settles.due_at + interval '1 microsecond', EXCLUDED.due_at)
 		RETURNING due_at`, id, after.Seconds()).Scan(&due)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("store: note a pause settle: %w", err)
@@ -132,7 +140,21 @@ func (s PG) NotePauseSettle(ctx context.Context, id uuid.UUID, after time.Durati
 	return due, nil
 }
 
-// NotePauseIntent — see PauseSettler. due_at is what a clear names its record by.
+// ExtendPauseSettle — see PauseSettler.
+func (s PG) ExtendPauseSettle(ctx context.Context, id uuid.UUID, due time.Time, after time.Duration) (time.Time, bool, error) {
+	var moved time.Time
+	err := s.Pool.QueryRow(ctx, `UPDATE run_pause_settles SET due_at = GREATEST(due_at, now() + make_interval(secs => $3))
+		WHERE run_id = $1 AND due_at = $2 RETURNING due_at`, id, due, after.Seconds()).Scan(&moved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("store: extend a pause settle: %w", err)
+	}
+	return moved, true, nil
+}
+
+// NotePauseIntent — see PauseSettler.
 func (s PG) NotePauseIntent(ctx context.Context, id uuid.UUID, after time.Duration) (time.Time, bool, error) {
 	var (
 		due   time.Time
