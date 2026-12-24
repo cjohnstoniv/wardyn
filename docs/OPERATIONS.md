@@ -1344,8 +1344,8 @@ row_hash = SHA-256( prev_hash || canonical(id, time, run_id, actor_type,
 - A re-chained tail verifies perfectly clean, and truncating the newest rows leaves a shorter, valid chain (the
   high-water mark below catches it, unless it is rewritten too).
 - The defence against both is **off-box**: every event **whose Postgres write succeeded** carries its
-  `prev_hash`/`row_hash` onto the audit sink stream (`WARDYN_AUDIT_SINKS`), so a SIEM holds head hashes Wardyn
-  cannot later disown.
+  `prev_hash`/`row_hash` onto the audit sink stream (`WARDYN_AUDIT_SINKS`, any sink but `otlp`), so a SIEM holds
+  head hashes Wardyn cannot later disown.
 - That comparison, not the sweep, is the control.
 - A sink's `redact` block never touches `prev_hash`, `row_hash`, `id` or `seq`, so the comparison holds on a redacted JSON sink. See [Export redaction](ENV.md#export-redaction-redact).
 - The qualifier is load-bearing, because the hashes are computed by the write itself.
@@ -1386,7 +1386,7 @@ A rewrite by someone who holds the database can be re-chained, so the chain alon
 
 - **The key.** The boot key `wardyn-audit-receipt-key` (Ed25519) is made on first start, held in `secrets` and sealed by the age key like the other boot keys. A row that cannot be decrypted or parsed is never replaced with a new key.
 - **The interval.** Every `WARDYN_AUDIT_CHECKPOINT_INTERVAL` (default `1m`) one replica signs up to 10,000 new chained rows, more than one checkpoint in a tick when there are more. Nothing is signed while nothing new was logged. `0` turns signing off; 1s to 9s refuses to boot.
-- **Each checkpoint** is logged as `audit.checkpoint.create` and the whole signed statement goes to every audit sink. A SIEM that keeps it holds a head hash and a signature Wardyn cannot later disown. The statement chains to the previous one through `prev`, so a checkpoint removed from between two others shows.
+- **Each checkpoint** is logged as `audit.checkpoint.create` and the whole signed statement goes to every audit sink but `otlp`, which sends no row data and no hashes: an install with only that sink keeps no off-box copy to compare, so add a `file`, `webhook` or `syslog` one. A SIEM that keeps it holds a head hash and a signature Wardyn cannot later disown. The statement chains to the previous one through `prev`, so a checkpoint removed from between two others shows.
 - **What needs the off-box copy.** Someone who can delete checkpoints can remove the newest ones, re-chain the rows they covered, and have wardynd sign the rewritten rows. The on-box checks and every later receipt then pass. Compare the `audit.checkpoint.create` statements your sink kept with the stored ones: an earlier statement that is missing, or a different one over the same rows, is the evidence.
 - **The latch.** The signer reads the newest stored checkpoint before each one. If a row in the range fails its hash link (`chain_break`), or the newest checkpoint is not signed by a key this install holds (`foreign_row`), it stops signing until `wardynd` restarts and logs one ERROR line. It writes no audit row, since the log is the thing in doubt. Watch the metrics under [Monitoring](operations/monitoring.md).
 - **After `-retire-previous`.** A checkpoint signed by the retired key that is already the newest at the signer's first read after start is chained to. One that appears later raises `foreign_row` and starts a new genesis at the chain head, without latching.
