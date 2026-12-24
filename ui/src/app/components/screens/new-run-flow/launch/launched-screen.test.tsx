@@ -25,7 +25,7 @@ import { LaunchedScreen } from "./launched-screen";
 import type { RunQueue } from "../../../../lib/types/runs";
 import type { LaunchedRun } from "./launched-model";
 import { STATES } from "../../../wardyn/states";
-import { HttpError } from "../../../../lib/api/core";
+import { HttpError, TIMEOUT_STATUS } from "../../../../lib/api/core";
 
 const ID = "b2222222-2222-4222-8222-222222222222";
 const HOUR = 3_600_000;
@@ -195,6 +195,19 @@ describe("Launched: a scheduled run", () => {
     await waitFor(() => expect(info).toHaveBeenCalledWith(CANCEL_NOT_STARTED.STARTED("nightly build"), { description: CANCEL_NOT_STARTED.STARTED_NEXT }));
     await waitFor(() => expect(getRun.mock.calls.length).toBeGreaterThan(reads));
     expect(killRun).toHaveBeenCalledWith(ID, { notStarted: true });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows no failure when no answer came, and reads the run again", async () => {
+    const info = vi.spyOn(toast, "info");
+    killRun.mockRejectedValue(new HttpError(TIMEOUT_STATUS, "Could not reach the control plane."));
+    getRun.mockResolvedValue(run({ state: "QUEUED", queue: queue({ reason: "scheduled", start_at: START, time_zone: "UTC", position: 0 }) }));
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: NR_LAUNCH.CANCEL_RUN }));
+    const reads = getRun.mock.calls.length;
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: CANCEL_NOT_STARTED.CONFIRM }));
+    await waitFor(() => expect(info).toHaveBeenCalledWith(expect.stringContaining("may still be ending")));
+    await waitFor(() => expect(getRun.mock.calls.length).toBeGreaterThan(reads));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

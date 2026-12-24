@@ -400,6 +400,16 @@ describe("RunLifetimeBanner — End run asks first (UXR-15)", () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
+  it("a kill with no answer is not called failed", async () => {
+    const user = userEvent.setup();
+    killRunMock.mockRejectedValue(new HttpError(TIMEOUT_STATUS, "Could not reach the control plane."));
+    renderBanner(ended());
+    await user.click(screen.getByRole("button", { name: "End run" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "End run" }));
+    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith(expect.stringContaining("may still be ending")));
+    expect(screen.queryByTestId("run-lifetime-failure")).toBeNull();
+  });
+
   it("a failed kill names the run by its title, not its id, under the banner with End run still offered", async () => {
     const user = userEvent.setup();
     killRunMock.mockRejectedValue(new Error("boom"));

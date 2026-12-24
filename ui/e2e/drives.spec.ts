@@ -34,7 +34,7 @@ import { NR_SHARED } from "../src/app/components/wardyn/copy/new-run/shared";
 import { NR_START } from "../src/app/components/wardyn/copy/new-run/start";
 import { NR_TOOLS } from "../src/app/components/wardyn/copy/new-run/tools";
 import { DRIVE_REFUSAL } from "../src/app/lib/drive-refusals";
-import { DRIVES, DRIVE_MEMBER, PEOPLE, PERM, PREVIEW } from "../src/app/lib/user-drives-copy";
+import { DRIVES, DRIVE_MEMBER, PEOPLE, PERM } from "../src/app/lib/user-drives-copy";
 import { GOVERNANCE as GOV, MEMBER } from "../src/app/lib/governance-copy";
 import { OPERATOR_ONLY_REASON } from "../src/app/components/wardyn/copy";
 import { VIEW_REFUSAL } from "../src/app/components/wardyn/copy/console-view";
@@ -45,7 +45,7 @@ import type { Locator, Page } from "@playwright/test";
 // User drives e2e (0.7) — lane: drives, port 8288, db wardyn_e2e.
 //
 // Every expected string is IMPORTED from lib/user-drives-copy.ts (which
-// re-exports the §7.1 canon it reuses — PERM/PEOPLE/PREVIEW — so this file has
+// re-exports the §7.1 canon it reuses — PERM/PEOPLE — so this file has
 // ONE import site for drive copy) plus governance-copy.ts for the two strings
 // §7.1 deliberately leaves at their own home: the priority column and the
 // preview's "not saved" footer, and the door's own LIMIT_DRIVE_LABEL. Nothing
@@ -337,7 +337,7 @@ test.describe("drives — an empty registry says what it is, not what went wrong
       DRIVES.SIGNIN_NOTE,
       DRIVES.PREVIEW_TITLE,
       DRIVES.PREVIEW_LEAD,
-      PREVIEW.FIELD_CLAIMS_HINT,
+      DRIVES.PREVIEW_CLAIMS_HINT,
       GOV.PREVIEW_NOT_SAVED,
     ]) {
       // Substring, not exact: an absence assertion that only holds for the
@@ -1009,9 +1009,9 @@ test.describe("drives — the admin's authoring walk (needs a runner that can mo
 
     await expect(page.getByText(DRIVES.PREVIEW_TITLE, { exact: true })).toBeVisible();
     await expect(page.getByText(DRIVES.PREVIEW_LEAD)).toBeVisible();
-    // The People step's own field and hint, verbatim — one accepted shape.
-    await expect(page.getByText(PREVIEW.FIELD_CLAIMS, { exact: true })).toBeVisible();
-    await expect(page.getByText(PREVIEW.FIELD_CLAIMS_HINT)).toBeVisible();
+    // Its own field and hint: the lines have an order.
+    await expect(page.getByText(DRIVES.PREVIEW_CLAIMS, { exact: true })).toBeVisible();
+    await expect(page.getByText(DRIVES.PREVIEW_CLAIMS_HINT)).toBeVisible();
     // The footer is governance's, reused rather than re-frozen (§7.1).
     await expect(page.getByText(GOV.PREVIEW_NOT_SAVED)).toBeVisible();
 

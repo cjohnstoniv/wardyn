@@ -27,7 +27,7 @@
 // and this step's own done-ness all read. no_runner / not_run are the honest bypasses:
 // Wardyn is structurally unable to probe on this host, so holding the gate
 // open would trap the operator with no way to ever satisfy it. The gate's
-// PROOF (proxyProbe/egressVisited/redirectProbes) is lifted to the orchestrator
+// PROOF (the held tests) is lifted to the orchestrator
 // (setup-screen.tsx, via the gate/onGateChange props below) because this
 // component unmounts on navigation and the proof must survive leaving and
 // re-entering the step.
@@ -42,12 +42,12 @@ import { SITE } from "../../wardyn/copy";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../ui/tabs";
 import { useOperator } from "../../wardyn/operator-context";
 import { useSiteConfigStep } from "./step-bodies";
-import { EgressTab, isSavedRedirect, supersedeTest, useElapsedTimer, type ProbeUiState } from "./corp-network-egress";
+import { EgressTab, probeUiState, useElapsedTimer, type ProbeUiState } from "./corp-network-egress";
 
 // compactEndpoint moved with the egress family; re-exported so its tests and
 // any caller keep one import path for this step's helpers.
 export { compactEndpoint } from "./corp-network-egress";
-import { keepCurrentRedirects, redirectTestKeys, upstreamKey, type CorpNetworkState } from "./steps";
+import { currentTests, redirectTestKeys, upstreamKey, type CorpHeldGate, type HeldTest } from "./steps";
 // HostProxyTab (+ EvidenceBlock/ProxyTestBlock and the evidence-reading pure
 // helpers) moved to corp-network-proxy.tsx — the same size-gate split
 // corp-network-egress.tsx already got for the Egress tab. Re-exported so every
@@ -56,10 +56,8 @@ import { keepCurrentRedirects, redirectTestKeys, upstreamKey, type CorpNetworkSt
 import { HostProxyTab } from "./corp-network-proxy";
 export { hasUserinfo, isProxyConfigured, proxyDetected } from "./corp-network-proxy";
 
-// The redirects' last results and the redirects as last saved, which onProbeResult reads. A test can outlive the tab
-// and the step that started it, and only one step is on screen, so these outlive both; each mount sets them anew.
-const redirectProbesRef: { current: Record<string, ProxyTestResult> } = { current: {} };
-const savedRedirectsRef: { current: readonly EgressRedirect[] } = { current: [] };
+// Numbers every test, across mounts: a test can outlive the tab and the step that started it.
+let lastRun = 0;
 
 // Top-level step
 
@@ -95,13 +93,11 @@ export function CorpNetworkStep({
   siteConfigFailed?: boolean;
   reloadSiteConfig: () => Promise<void>;
   saveSiteConfig: (next: SiteConfig) => Promise<void>;
-  /** The proof-of-connectivity facts that gate Next — held by the orchestrator
+  /** The tests that gate Next — held by the orchestrator
    *  (setup-screen.tsx), not here, because this component unmounts on
    *  navigation and the proof must survive leaving and re-entering the step. */
-  gate: Pick<CorpNetworkState, "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes">;
-  onGateChange: (
-    patch: Partial<Pick<CorpNetworkState, "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes">>,
-  ) => void;
+  gate: CorpHeldGate;
+  onGateChange: (change: (g: CorpHeldGate) => CorpHeldGate) => void;
   /** Run after a save changes the proxy, so the evidence and graded check re-read: the orchestrator's FULL recheck
    *  (status + site-config). The step's one visible Re-check is in the layout's header row (#2847). Falls back to
    *  reloadSiteConfig (site-config only) for standalone/test renders that don't wire the orchestrator up. */
@@ -125,26 +121,42 @@ export function CorpNetworkStep({
   const tab = tabProp ?? innerTab;
   const setTab = onTabChange ?? setInnerTab;
 
-  // ---- The probe, owned HERE (not in HostProxyTab): the gate row can fire it
+  const tests = currentTests(gate, siteConfig);
+  const hold = (from: string | undefined, change: (t: HeldTest | undefined) => HeldTest | undefined) =>
+    onGateChange((g) =>
+      from === undefined
+        ? { ...g, proxyTest: change(g.proxyTest) }
+        : { ...g, redirectTests: { ...g.redirectTests, [from]: change(g.redirectTests[from]) } },
+    );
+  // One test, of the proxy (from undefined) or of a redirect. The server tests what is stored when it runs, which
+  // another tab may have changed, so the saved settings are read again before the answer is held: it then counts only
+  // if they are still the ones on screen here. onFail says whether the last answer still stands.
+  const runHeld = async (
+    from: string | undefined,
+    key: string,
+    call: () => Promise<ProxyTestResult>,
+    onFail: (e: unknown) => boolean,
+    custom?: boolean,
+  ) => {
+    const run = ++lastRun;
+    hold(from, (t) => ({ key, run, custom, result: t?.key === key ? t.result : undefined }));
+    let result: ProxyTestResult | undefined;
+    let keepLast = false;
+    try {
+      result = await call();
+    } catch (e) {
+      keepLast = onFail(e);
+    }
+    await reloadSiteConfig();
+    hold(from, (t) => (t?.run === run ? { key, result: result ?? (keepLast ? t.result : undefined) } : t));
+  };
+
+  // ---- The probe, run from HERE (not in HostProxyTab): the gate row can fire it
   // from either tab, and its UI state must survive tab switches. ----
-  const [test, setTest] = React.useState<ProbeUiState>(() =>
-    gate.probeRunning
-      ? { kind: "running", elapsedSec: 0 }
-      : gate.proxyProbe
-        ? { kind: "done", result: gate.proxyProbe }
-        : { kind: "idle" },
-  );
   const [customReject, setCustomReject] = React.useState<string | null>(null);
   const runTest = async (customUrl?: string) => {
-    const before = test;
     setCustomReject(null);
-    setTest({ kind: "running", elapsedSec: 0, custom: !!customUrl });
-    onGateChange({ probeRunning: true });
-    try {
-      const result = await healthApi.testProxy(customUrl);
-      setTest({ kind: "done", result });
-      onGateChange({ proxyProbe: result, probeRunning: false });
-    } catch (e) {
+    const onFail = (e: unknown) => {
       // A request that never produced a probe result is NOT a probe verdict. Rendering
       // it as "blocked" would blame the corporate network for a 403, a restarted
       // wardynd, or a bad payload — sending the operator to debug a firewall that is
@@ -155,33 +167,26 @@ export function CorpNetworkStep({
         // failed result that revealed the block stays on screen — a toast
         // would vanish with the reason while the operator is mid-recovery.
         setCustomReject(`Rejected: “${customUrl}” — ${getErrorMessage(e)}. Nothing was launched.`);
-        setTest(before);
-        onGateChange({ probeRunning: false });
-        return;
+      } else {
+        toast.error("Could not run the proxy test", { description: getErrorMessage(e) });
       }
-      // Anything else: report the request failure as itself and keep what the gate still holds, so
-      // the panel and the gate agree.
-      toast.error("Could not run the proxy test", { description: getErrorMessage(e) });
-      setTest(before);
-      onGateChange({ probeRunning: false });
-    }
+      return true;
+    };
+    await runHeld(undefined, upstreamKey(siteConfig), () => healthApi.testProxy(customUrl), onFail, !!customUrl);
   };
+  const test = probeUiState(tests.proxy);
   const elapsed = useElapsedTimer(test.kind === "running");
   const liveTest: ProbeUiState = test.kind === "running" ? { ...test, elapsedSec: elapsed } : test;
 
-  // The `test` state seeds from `gate` once at mount. If the operator leaves
-  // mid-probe and returns before it resolves, the in-flight runTest resolves in
-  // the prior (unmounted) instance — its setTest is a no-op, but its onGateChange
-  // still lands the verdict on the surviving orchestrator gate. Without this,
-  // the remounted instance stays stuck on the seeded "Testing…" forever. Adopt
-  // the gate's outcome whenever it reports the probe finished while we still show
-  // running. (During our OWN probe gate.probeRunning is true, so this never
-  // clobbers a live test.)
-  React.useEffect(() => {
-    if (test.kind === "running" && !gate.probeRunning) {
-      setTest(gate.proxyProbe ? { kind: "done", result: gate.proxyProbe } : { kind: "idle" });
-    }
-  }, [gate.probeRunning, gate.proxyProbe, test.kind]);
+  const runRedirectTest = (r: EgressRedirect) => {
+    const onFail = (e: unknown) => {
+      // As above, a failed request is not a "blocked" verdict. It is no "reached" either: a refused
+      // redirect answers here, so the row and the gate both go back to not tested.
+      toast.error(`Could not test the ${r.from} redirect`, { description: getErrorMessage(e) });
+      return false;
+    };
+    return runHeld(r.from, redirectTestKeys(siteConfig).get(r.from) ?? "", () => healthApi.testRedirect(r.from, r.to), onFail);
+  };
 
   // What the builtin probe is about to traverse, named up front (the mock's
   // probeLine) — endpoints mirror internal/api/site_config_probe.go's targets.
@@ -196,43 +201,7 @@ export function CorpNetworkStep({
   // tab mounts EgressTab, and the bumped signal fires its testAll once up.
   const [testAllSignal, setTestAllSignal] = React.useState(0);
 
-  // The latest known results, updated SYNCHRONOUSLY inside onProbeResult
-  // below as each result lands — never re-read from the `gate` prop after
-  // this initial seed (re-entering the step). "Test all" fires every
-  // redirect's probe concurrently; materializing the patch from
-  // gate.redirectProbes at write time would use a snapshot that lags a whole
-  // batch still resolving, so the LAST result to land would clobber every
-  // other one already accumulated (onGateChange's outer merge is a shallow
-  // spread — a patch's redirectProbes key REPLACES the map wholesale, it
-  // doesn't deep-merge). This ref sidesteps that: each call composes onto
-  // whatever the ref most recently held, independent of render timing.
-  React.useState(() => {
-    redirectProbesRef.current = gate.redirectProbes;
-  });
-  // The redirects as last saved: set by a landed save at once, and by each reload.
-  React.useEffect(() => {
-    savedRedirectsRef.current = siteConfig?.egress_redirects ?? [];
-  }, [siteConfig]);
-
-  // Probe results are keyed by address, not by what was tested. Every save of this step
-  // routes through here, so a landed save that changed the upstream or a redirect target
-  // drops the verdict it just made stale (#2557, #2573).
-  const saveAndInvalidate = async (next: SiteConfig) => {
-    await saveSiteConfig(next);
-    savedRedirectsRef.current = next.egress_redirects ?? [];
-    const now = redirectTestKeys(next);
-    for (const [from, key] of redirectTestKeys(siteConfig)) if (now.get(from) !== key) supersedeTest(from);
-    if (upstreamKey(next) !== upstreamKey(siteConfig)) {
-      onGateChange({ proxyProbe: undefined });
-      setTest({ kind: "idle" });
-    }
-    const kept = keepCurrentRedirects(siteConfig, next, redirectProbesRef.current);
-    if (kept) {
-      redirectProbesRef.current = kept;
-      onGateChange({ redirectProbes: kept });
-    }
-  };
-  const { saving, mutate } = useSiteConfigStep(reloadSiteConfig, saveAndInvalidate);
+  const { saving, mutate } = useSiteConfigStep(reloadSiteConfig, saveSiteConfig);
 
   // Registered once; the handlers read the LATEST runTest/draft through refs,
   // so a keystroke in the custom field never re-registers anything.
@@ -264,7 +233,7 @@ export function CorpNetworkStep({
   // The dot means only "configured rows not yet proven" — never "you haven't
   // looked" (no rung demands a visit any more; see steps.ts).
   const redirectRows = siteConfig?.egress_redirects ?? [];
-  const egressDot = redirectRows.some((r) => gate.redirectProbes[r.from]?.state !== "reached");
+  const egressDot = redirectRows.some((r) => tests.redirects[r.from]?.result?.state !== "reached");
 
   // The server's graded host_proxy check — the SAME row the Review
   // step lists, surfaced here too (see HostProxyCheckNote) since Review sits
@@ -301,6 +270,8 @@ export function CorpNetworkStep({
           saving={saving}
           operator={operator}
           onRecheck={onRecheck}
+          // The saved ref may keep its name while its value changes, which no key can show.
+          onSecretStored={() => onGateChange((g) => ({ ...g, proxyTest: undefined, redirectTests: {} }))}
           probe={{
             state: liveTest,
             onTest: () => runTest(),
@@ -311,7 +282,7 @@ export function CorpNetworkStep({
             probeLine,
             customReject,
             customDraft: gate.customDraft,
-            onCustomDraftChange: (v) => onGateChange({ customDraft: v }),
+            onCustomDraftChange: (v) => onGateChange((g) => ({ ...g, customDraft: v })),
           }}
         />
         </TabsContent>
@@ -322,15 +293,8 @@ export function CorpNetworkStep({
           onReload={reloadSiteConfig}
           mutate={mutate}
           operator={operator}
-          initialProbes={gate.redirectProbes}
-          onProbeResult={(r, result) => {
-            if (!isSavedRedirect(savedRedirectsRef.current, r)) return;
-            const next = { ...redirectProbesRef.current };
-            if (result) next[r.from] = result;
-            else delete next[r.from];
-            redirectProbesRef.current = next;
-            onGateChange({ redirectProbes: next });
-          }}
+          tests={tests.redirects}
+          onTest={runRedirectTest}
           testAllSignal={testAllSignal}
           onTestAllConsumed={() => setTestAllSignal(0)}
         />

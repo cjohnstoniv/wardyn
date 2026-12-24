@@ -59,6 +59,8 @@ import {
   optionalStepCounts,
   stepOrder,
   type CorpNetworkGate,
+  corpTestFacts,
+  type CorpHeldGate,
   type CorpNetworkState,
   type SetupStepId,
 } from "./steps";
@@ -135,35 +137,11 @@ export function SetupScreen({
   const [skippedIntegrations, setSkippedIntegrations] = React.useState(
     integrationsSkipped(),
   );
-  // Corporate network's gate proof (proxy probe / egress-tab visit / per-redirect
-  // tests) — held HERE, not inside CorpNetworkStep, because that component
-  // unmounts on navigation and this must survive leaving and re-entering the
-  // step (see steps.ts's CorpNetworkState doc). Deliberately in-memory only,
-  // never persisted: a stale "reached" surviving a reload would be exactly the
-  // false reassurance this whole feature exists to prevent.
-  const [corpGate, setCorpGate] = React.useState<
-    Pick<
-      CorpNetworkState,
-      "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes"
-    >
-  >({
-    probeRunning: false,
-    customDraft: "",
-    redirectProbes: {},
-  });
-  const onCorpGateChange = React.useCallback(
-    (
-      patch: Partial<
-        Pick<
-          CorpNetworkState,
-          "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes"
-        >
-      >,
-    ) => {
-      setCorpGate((g) => ({ ...g, ...patch }));
-    },
-    [],
-  );
+  // Corporate network's tests (the proxy probe and one per redirect) — held HERE, not inside CorpNetworkStep, because
+  // that component unmounts on navigation and this must survive leaving and re-entering the step. Each names the saved
+  // settings it tested and counts only for those (steps.ts's currentTests). Deliberately in-memory only, never
+  // persisted: a stale "reached" surviving a reload would be exactly the false reassurance this feature prevents.
+  const [corpGate, setCorpGate] = React.useState<CorpHeldGate>({ customDraft: "", redirectTests: {} });
   // The step's imperative fix-it handlers (run the probe, open the egress tab,
   // fire the redirect tests) — registered by CorpNetworkStep while mounted, so
   // the footer's gate action (rendered by SetupLayout, dispatched here) can
@@ -595,7 +573,8 @@ export function SetupScreen({
     proxyConfigured: isProxyConfigured(siteConfig),
     proxyDetected: proxyDetected(status.host_proxy),
     redirectCount: corpRedirects.length,
-    ...corpGate,
+    configUnread: siteConfigFailed,
+    ...corpTestFacts(corpGate, siteConfig),
   };
   // Unconditional (not gated on `stepId === "corp_network"`): refuseSelect and the
   // deep-link init effect above both need the REAL gate state no matter which
@@ -678,7 +657,7 @@ export function SetupScreen({
             reloadSiteConfig={reloadSiteConfig}
             saveSiteConfig={saveSiteConfig}
             gate={corpGate}
-            onGateChange={onCorpGateChange}
+            onGateChange={setCorpGate}
             onRecheck={forceRecheck}
             secretNames={secretNames ?? undefined}
             registerActions={(a) => {

@@ -287,8 +287,8 @@ export function upstreamKey(c: SiteConfig | null | undefined): string {
   return JSON.stringify([c?.upstream_proxy_url, c?.upstream_proxy_secret_ref, c?.upstream_proxy_no_proxy]);
 }
 
-/** What each redirect's test answers for, by `from`: its own target and token, and every earlier redirect with a token
- *  for the same host, since runs refuse a second token or port there. */
+/** What each redirect's test answers for, by `from`: its own target and token, the upstream it went through, and every
+ *  earlier redirect with a token for the same host, since runs refuse a second token or port there. */
 export function redirectTestKeys(c: SiteConfig | null | undefined): Map<string, string> {
   const rows = c?.egress_redirects ?? [];
   const host = (to: string) => to.trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/:\d+$/, "");
@@ -297,25 +297,53 @@ export function redirectTestKeys(c: SiteConfig | null | undefined): Map<string, 
   return new Map(
     rows.map((r, i) => {
       const earlier = hasToken(r) ? rows.slice(0, i).filter((e) => hasToken(e) && host(e.to) === host(r.to)) : [];
-      return [r.from, JSON.stringify([r, ...earlier].map(own))];
+      return [r.from, JSON.stringify([upstreamKey(c), ...[r, ...earlier].map(own)])];
     }),
   );
 }
 
-/** `byFrom` minus the verdicts whose redirect was removed or now answers for something else in `next`
- *  (redirectTestKeys); null when nothing was dropped, so a caller skips the state write. */
-export function keepCurrentRedirects<V>(
-  prev: SiteConfig | null | undefined,
-  next: SiteConfig,
-  byFrom: Record<string, V>,
-): Record<string, V> | null {
-  const was = redirectTestKeys(prev);
-  const now = redirectTestKeys(next);
-  const kept = Object.fromEntries(Object.entries(byFrom).filter(([from]) => now.has(from) && now.get(from) === was.get(from)));
-  return Object.keys(kept).length === Object.keys(byFrom).length ? null : kept;
+/** One test and the saved settings it tested (`key`: upstreamKey or redirectTestKeys). It counts only while the config
+ *  this screen holds still has that key. */
+export interface HeldTest {
+  key: string;
+  /** The number of the attempt in flight: only that attempt's answer is taken. Absent when none is. */
+  run?: number;
+  /** The attempt in flight goes to an address the person typed. */
+  custom?: boolean;
+  /** The last answer for `key`, kept while a repeat is in flight. */
+  result?: ProxyTestResult;
+}
+
+/** Corporate network's facts for this session, held by setup-screen.tsx because the step and its tabs unmount. */
+export interface CorpHeldGate {
+  customDraft: string;
+  proxyTest?: HeldTest;
+  /** By the redirect's `from`: it has no server id. */
+  redirectTests: Record<string, HeldTest | undefined>;
+}
+
+/** The held tests that count for `c`; every reader goes through here. */
+export function currentTests(held: CorpHeldGate, c: SiteConfig | null | undefined) {
+  const count = (t: HeldTest | undefined, key: string) => (t?.key === key ? t : undefined);
+  const redirects: Record<string, HeldTest | undefined> = {};
+  for (const [from, key] of redirectTestKeys(c)) redirects[from] = count(held.redirectTests[from], key);
+  return { proxy: count(held.proxyTest, upstreamKey(c)), redirects };
+}
+
+/** What the gate and the badge read of the held tests. */
+export function corpTestFacts(
+  held: CorpHeldGate,
+  c: SiteConfig | null | undefined,
+): Pick<CorpNetworkState, "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes"> {
+  const { proxy, redirects } = currentTests(held, c);
+  const redirectProbes: Record<string, ProxyTestResult> = {};
+  for (const [from, t] of Object.entries(redirects)) if (t?.result) redirectProbes[from] = t.result;
+  return { proxyProbe: proxy?.result, probeRunning: proxy?.run !== undefined, customDraft: held.customDraft, redirectProbes };
 }
 
 export interface CorpNetworkState {
+  /** The last read of the saved settings failed, so what this screen holds may not be what is saved. */
+  configUnread?: boolean;
   proxyConfigured: boolean;
   proxyDetected: boolean;
   redirectCount: number;
@@ -329,7 +357,7 @@ export interface CorpNetworkState {
    *  one launch point always names what it is about to try. Transient, never
    *  persisted. */
   customDraft: string;
-  /** Each configured redirect's last test result this session, keyed by its `from` (a redirect has no server id) — a missing key means untested. A save that removes a redirect or changes what its test answers for drops its key (keepCurrentRedirects), as does a test that failed, so a verdict never outlives what it tested. */
+  /** Each configured redirect's last result for the settings as saved (currentTests), by `from`: a missing key means untested. */
   redirectProbes: Record<string, ProxyTestResult>;
 }
 const CORP_NETWORK_UNSET: CorpNetworkState = {
@@ -377,7 +405,7 @@ function listJoin(names: string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-// Ladder (order matters, and is the mock's): probe in flight -> no_runner /
+// Ladder (order matters, and is the mock's): probe in flight -> saved settings not read -> no_runner /
 // not_run / timed_out bypass -> intercepted (a blocked flavor with its own
 // instruction — a different person to call) -> blocked -> untested -> failing
 // rows named all at once -> untested rows -> a custom pass unlocks with its standing note.
@@ -397,6 +425,7 @@ export function corpNetworkGate(
 ): CorpNetworkGate {
   const p = c.proxyProbe;
   if (c.probeRunning) return { on: false, head: T.GATE_HEAD_RUNNING, reason: T.GATE_RUNNING, tone: "neutral" };
+  if (c.configUnread) return { on: false, head: T.GATE_HEAD_CONFIG_UNREAD, reason: T.GATE_CONFIG_UNREAD, tone: "warning" };
   if (p?.state === "no_runner") return { on: true, head: T.GATE_HEAD_NORUNNER, reason: T.NORUNNER_NOTE, tone: "neutral" };
   if (p?.state === "not_run") return { on: true, head: T.GATE_HEAD_NOT_RUN, reason: T.NOT_RUN_NOTE, tone: "neutral" };
   if (p?.state === "timed_out") return { on: true, head: T.GATE_HEAD_TIMED_OUT, reason: T.TIMED_OUT_NOTE, tone: "neutral" };
@@ -448,6 +477,9 @@ export function corpNetworkGate(
   return { on: true };
 }
 
+const allReached = (c: CorpNetworkState, redirects: EgressRedirect[]) =>
+  redirects.every((r) => c.redirectProbes[r.from]?.state === "reached");
+
 // The badge is the CONNECTIVITY FACT, not a done-ness judgment (the mock's
 // corpBadge): "Reached · proxy" states what the probe proved even while the
 // egress side still holds Next — the gate note and the egress tab's own dot
@@ -456,6 +488,7 @@ export function corpNetworkGate(
 function corpNetworkBadge(c: CorpNetworkState, redirects: EgressRedirect[]): StepBadge {
   const p = c.proxyProbe;
   if (c.probeRunning) return { text: "Testing…", tone: "info" };
+  if (c.configUnread) return { text: "Settings not loaded", tone: "warning" };
   if (p?.state === "no_runner") return { text: "Untested · no runner", tone: "neutral" };
   if (p?.state === "not_run") return { text: "Untested · probe never ran", tone: "neutral" };
   if (p?.state === "timed_out") return { text: "Untested · no report from the sandbox", tone: "neutral" };
@@ -475,7 +508,7 @@ function corpNetworkBadge(c: CorpNetworkState, redirects: EgressRedirect[]): Ste
   // line (the "never green for anything unproven" contract above). Checked
   // against the CURRENT redirect list, not c.redirectProbes' raw size: a
   // since-removed redirect's stale "reached" entry must not count either.
-  const allProven = redirects.length > 0 && redirects.every((r) => c.redirectProbes[r.from]?.state === "reached");
+  const allProven = redirects.length > 0 && allReached(c, redirects);
   const plus = allProven ? ` + ${redirects.length} redirect${redirects.length === 1 ? "" : "s"}` : "";
   return { text: `Reached · ${via === "direct" ? "direct" : "proxy"}${plus}`, tone: "success" };
 }
@@ -584,9 +617,11 @@ export function stepDone(
     // UNLOCKS Next (Wardyn can't demand proof it can't collect) but never
     // earns the checkmark — nothing was proven; a custom pass does count as
     // reached (its weaker footing is carried by the badge tone and gate note).
+    // A redirect that could not be tested lets Next through too, and is no more proven.
     corp_network:
       corpNetworkGate(corpNetwork, corpNetworkRedirects).on &&
-      corpNetwork.proxyProbe?.state === "reached",
+      corpNetwork.proxyProbe?.state === "reached" &&
+      allReached(corpNetwork, corpNetworkRedirects),
     // A forward Next past the step with nothing connected (setup-screen's
     // selectStep -> markIntegrationsSkipped)
     // ORs in from the orchestrator, exactly like the old model-skip override —

@@ -47,8 +47,8 @@ export interface GovernancePreviewInput {
 }
 
 // One kind-LESS claims textarea onto the two typed wire lists the governance
-// preview takes. The user-drive preview posts the same body, filled by
-// drivePreviewClaims below.
+// preview takes. The user-drive preview posts the same body from a field with
+// an order of its own: drivePreviewClaims below.
 //
 // The ONE thing decided here is ORDER, never precedence. The user tier's
 // tie-break is POSITION in user_subjects (the resolver's array_position) and
@@ -68,14 +68,18 @@ export function previewClaims(claims: string, userType: string = USER_TYPE_STAND
   };
 }
 
-/** The drive preview's body. A launch names the storage object from at most two claims, the sign-in subject and then
- *  the email, by position. The field asks for the subject on the first line, so that line stays first whatever it looks
- *  like, and the first address after it is the email. Any other line is a group or a role, never the person. */
-export function drivePreviewClaims(claims: string, userType?: string): GovernancePreviewInput {
-  const input = previewClaims(claims, userType);
-  const [subject, ...rest] = input.groups;
-  const email = rest.find((c) => c.includes("@"));
-  return { ...input, user_subjects: [subject, email].filter((c) => c !== undefined) };
+/** The drive preview's body. A launch names the storage object from the sign-in subject and then the email, by position,
+ *  and matches groups apart from both, so the field takes them in that order: the subject on line 1, the email on line 2
+ *  (empty when there is none), then roles and groups. A line 2 that is no address is the first of those. With none the
+ *  list goes empty, which the server reads as groups it was not told, never as "in no group". */
+export function drivePreviewClaims(claims: string, userType: string = USER_TYPE_STANDARD): GovernancePreviewInput {
+  const [subject, second = "", ...rest] = claims.trimStart().split("\n").map((c) => c.trim());
+  const email = second.includes("@") ? second : "";
+  return {
+    user_subjects: [subject, email].filter(Boolean),
+    groups: (email ? rest : [second, ...rest]).filter(Boolean),
+    user_type: userType || USER_TYPE_STANDARD,
+  };
 }
 
 // governancePreviewResponse: which profile would bind a principal carrying

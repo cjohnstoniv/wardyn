@@ -18,8 +18,8 @@ import type { SiteConfig } from "../../../lib/types";
 import { T } from "../../../lib/integrations";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { CorpNetworkStep, type CorpStepActions } from "./corp-network-step";
-import type { CorpNetworkState } from "./steps";
 import { baseStatus } from "../../../lib/test-fixtures";
+import { heldGate, useHeldGate, type GateFacts } from "../../../../test/held-gate";
 
 const testProxyMock = vi.fn();
 const testRedirectMock = vi.fn();
@@ -30,21 +30,18 @@ vi.mock("../../../lib/api/health", () => ({
   },
 }));
 
-// The zero-value gate: nothing probed yet. Most tests don't care about gate
-// reporting, so this keeps their props terse; the tests that DO care pass
-// their own gate/onGateChange override.
-type GateSlice = Pick<CorpNetworkState, "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes">;
-function unsetGate(): GateSlice {
-  return { probeRunning: false, customDraft: "", redirectProbes: {} };
-}
 
 // Stateful mini-orchestrator: customDraft (and the rest of the gate slice) is
 // CONTROLLED from setup-screen in the real app — typing in the custom field
-// only works when onGateChange patches loop back into `gate`. Every patch is
-// also forwarded to the test's own spy when one was passed.
-function Harness(props: Partial<ComponentProps<typeof CorpNetworkStep>>) {
+// only works when onGateChange loops back into `gate`. Every change is
+// also reported to the test's own spy, as facts, when one was passed.
+type StepProps = Partial<Omit<ComponentProps<typeof CorpNetworkStep>, "gate" | "onGateChange">> & {
+  gate?: Partial<GateFacts>;
+  onGateChange?: (facts: GateFacts) => void;
+};
+function Harness(props: StepProps) {
   const { gate: initial, onGateChange: spy, ...rest } = props;
-  const [gate, setGate] = React.useState<GateSlice>({ ...unsetGate(), ...initial });
+  const held = useHeldGate(rest.siteConfig ?? null, initial, spy);
   return (
     <CorpNetworkStep
       status={baseStatus()}
@@ -52,16 +49,12 @@ function Harness(props: Partial<ComponentProps<typeof CorpNetworkStep>>) {
       reloadSiteConfig={vi.fn().mockResolvedValue(undefined)}
       saveSiteConfig={vi.fn().mockResolvedValue(undefined)}
       {...rest}
-      gate={gate}
-      onGateChange={(patch) => {
-        spy?.(patch);
-        setGate((g) => ({ ...g, ...patch }));
-      }}
+      {...held}
     />
   );
 }
 
-function renderStep(props: Partial<ComponentProps<typeof CorpNetworkStep>> = {}) {
+function renderStep(props: StepProps = {}) {
   const saveSiteConfig = vi.fn().mockResolvedValue(undefined);
   const reloadSiteConfig = vi.fn().mockResolvedValue(undefined);
   const utils = render(
@@ -79,8 +72,8 @@ beforeEach(() => {
   testRedirectMock.mockReset();
 });
 
-// The redirect editor's identity — keyed by `from`, matching testStates/
-// redirectProbes, not a positional array index.
+// The redirect editor's identity — keyed by `from`, matching
+// the held tests, not a positional array index.
 describe("Egress redirect editor — expansion keyed by `from`, not a shifting index (UI-SETUP-2)", () => {
   // A minimal stateful stand-in for the orchestrator's own siteConfig
   // round-trip: mutate()/saveSiteConfig "land" by writing straight back into
@@ -99,7 +92,7 @@ describe("Egress redirect editor — expansion keyed by `from`, not a shifting i
             saveSiteConfig={async (next) => {
               setRedirects(next.egress_redirects ?? []);
             }}
-            gate={unsetGate()}
+            gate={heldGate()}
             onGateChange={vi.fn()}
             tab="egress"
           />
@@ -155,7 +148,7 @@ describe("No skip control, no Integrations cross-link — this step is mandatory
             siteConfig={{ upstream_proxy_url: "http://p:8080" }}
             reloadSiteConfig={vi.fn().mockResolvedValue(undefined)}
             saveSiteConfig={vi.fn().mockResolvedValue(undefined)}
-            gate={unsetGate()}
+            gate={heldGate()}
             onGateChange={vi.fn()}
           />
         </OperatorProvider>
@@ -180,10 +173,10 @@ describe("Gate reporting — proxy test and redirect tests report upward (no vis
     renderStep({ onGateChange });
     await userEvent.click(screen.getByRole("button", { name: /^test connectivity$/i }));
     await screen.findByText("Reached · via proxy");
-    expect(onGateChange).toHaveBeenCalledWith({ proxyProbe: { state: "reached", detail: "reached in 42ms" }, probeRunning: false });
+    expect(onGateChange).toHaveBeenLastCalledWith(expect.objectContaining({ proxyProbe: { state: "reached", detail: "reached in 42ms" }, probeRunning: false }));
     // ...and it announced the in-flight window first, so the gate can render
     // "Probe in flight" instead of a stale block reason.
-    expect(onGateChange).toHaveBeenCalledWith({ probeRunning: true });
+    expect(onGateChange).toHaveBeenCalledWith(expect.objectContaining({ probeRunning: true }));
   });
 
   it("a FAILED REQUEST never reports a probe VERDICT — only the running window opens and closes", async () => {
@@ -193,16 +186,16 @@ describe("Gate reporting — proxy test and redirect tests report upward (no vis
     await userEvent.click(screen.getByRole("button", { name: /^test connectivity$/i }));
     // "Not tested" is also the panel's resting text, so wait for the window to close: the request
     // has failed only once the gate has been told the probe stopped running.
-    await waitFor(() => expect(onGateChange).toHaveBeenCalledWith({ probeRunning: false }));
-    expect(onGateChange).toHaveBeenCalledWith({ probeRunning: true });
+    await waitFor(() => expect(onGateChange).toHaveBeenLastCalledWith(expect.objectContaining({ probeRunning: false })));
+    expect(onGateChange).toHaveBeenCalledWith(expect.objectContaining({ probeRunning: true }));
     expect(screen.getByText("Not tested")).toBeInTheDocument();
     for (const call of onGateChange.mock.calls) {
-      expect(call[0]).not.toHaveProperty("proxyProbe");
+      expect((call[0] as GateFacts).proxyProbe).toBeUndefined();
     }
   });
 
   it("re-entering the step seeds the proxy panel from gate.proxyProbe instead of a false 'Not tested'", () => {
-    renderStep({ gate: { ...unsetGate(), proxyProbe: { state: "reached", detail: "reached in 42ms" } } });
+    renderStep({ gate: { proxyProbe: { state: "reached", detail: "reached in 42ms" } } });
     expect(screen.getByText("Reached · via proxy")).toBeInTheDocument();
     expect(screen.getByText("reached in 42ms")).toBeInTheDocument();
     // No re-test needed to see it — the button is idle, offering a re-test.
@@ -217,7 +210,7 @@ describe("Gate reporting — proxy test and redirect tests report upward (no vis
   // says "Probe in flight", and clicking the panel's button launches a
   // duplicate probe.
   it("re-entering the step MID-probe seeds 'Testing…' (disabled) instead of a false 'Not tested' with an enabled button", () => {
-    renderStep({ gate: { ...unsetGate(), probeRunning: true } });
+    renderStep({ gate: { probeRunning: true } });
     expect(screen.getByText(/starting a throwaway sandbox/i)).toBeInTheDocument();
     expect(screen.queryByText("Not tested")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^testing…$/i })).toBeDisabled();
@@ -234,33 +227,38 @@ describe("Gate reporting — proxy test and redirect tests report upward (no vis
     testRedirectMock.mockResolvedValueOnce({ state: "reached", detail: "reachable via the mirror" });
     const onGateChange = vi.fn();
     renderStep({
-      siteConfig: { egress_redirects: [{ from: "https://registry.npmjs.org", to: "https://artifactory.corp.internal/api/npm/npm-remote" }] },
-      gate: { ...unsetGate(), redirectProbes: { "https://pypi.org/simple": { state: "reached", detail: "old" } } },
+      siteConfig: {
+        egress_redirects: [
+          { from: "https://pypi.org/simple", to: "https://artifactory.corp.internal/api/pypi/simple" },
+          { from: "https://registry.npmjs.org", to: "https://artifactory.corp.internal/api/npm/npm-remote" },
+        ],
+      },
+      gate: { redirectProbes: { "https://pypi.org/simple": { state: "reached", detail: "old" } } },
       onGateChange,
     });
     await userEvent.click(screen.getByRole("tab", { name: /egress redirection/i }));
-    await userEvent.click(await screen.findByRole("button", { name: /^test$/i }));
-    await screen.findByText("Reached");
-    expect(onGateChange).toHaveBeenCalledWith({
+    await userEvent.click((await screen.findAllByRole("button", { name: /^test$/i }))[1]);
+    await waitFor(() => expect(screen.getAllByText("Reached")).toHaveLength(2));
+    expect(onGateChange).toHaveBeenLastCalledWith(expect.objectContaining({
       redirectProbes: {
         "https://pypi.org/simple": { state: "reached", detail: "old" },
         "https://registry.npmjs.org": { state: "reached", detail: "reachable via the mirror" },
       },
-    });
+    }));
   });
 
   it("re-entering the step seeds each redirect row from gate.redirectProbes instead of resetting to 'Not tested'", async () => {
     renderStep({
       siteConfig: { egress_redirects: [{ from: "https://registry.npmjs.org", to: "https://artifactory.corp.internal/api/npm/npm-remote" }] },
-      gate: { ...unsetGate(), redirectProbes: { "https://registry.npmjs.org": { state: "bypass", detail: "still reachable directly" } } },
+      gate: { redirectProbes: { "https://registry.npmjs.org": { state: "bypass", detail: "still reachable directly" } } },
     });
     await userEvent.click(screen.getByRole("tab", { name: /egress redirection/i }));
     expect(await screen.findByText("Redirect not enforced")).toBeInTheDocument();
     expect(screen.queryByText("Not tested")).not.toBeInTheDocument();
   });
 
-  // "Test all" with 2+ redirects: onProbeResult must not materialize its
-  // patch from the render-time gate.redirectProbes, or concurrent results
+  // "Test all" with 2+ redirects: an answer must not be written
+  // over the render-time held tests, or concurrent results
   // clobber each other and only the last survives — the mandatory gate could
   // then never unlock even with every row green. Both `from` keys must
   // accumulate regardless of resolve order.
@@ -305,14 +303,14 @@ describe("The Connectivity tile owns the Test button; registered actions drive t
     expect(within(tile).getByRole("button", { name: /^test connectivity$/i })).toBeInTheDocument();
 
     cleanup();
-    renderStep({ gate: { ...unsetGate(), proxyProbe: { state: "reached", detail: "ok", via: "proxy" } } });
+    renderStep({ gate: { proxyProbe: { state: "reached", detail: "ok", via: "proxy" } } });
     const done = screen.getByTestId("connectivity-tile");
     expect(within(done).getByText("Reached · via proxy")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: /^test again$/i })).toBeInTheDocument();
   });
 
   it("keeps the custom block's own button, and Enter in the field fires the probe too", async () => {
-    renderStep({ gate: { ...unsetGate(), proxyProbe: { state: "blocked", detail: T.TEST_BLOCKED } } });
+    renderStep({ gate: { proxyProbe: { state: "blocked", detail: T.TEST_BLOCKED } } });
     expect(screen.getByText("No public endpoint will answer here?")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^test this url$/i })).toBeDisabled();
 

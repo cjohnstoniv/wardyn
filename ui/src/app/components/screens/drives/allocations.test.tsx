@@ -70,7 +70,7 @@ vi.mock("../../../lib/api/user-types", () => ({
 import { HttpError } from "../../../lib/api/core";
 import type { UserDriveListItem, UserDrivesSnapshot } from "../../../lib/api/drives";
 import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
-import { DRIVES, PEOPLE, PERM, PREVIEW } from "../../../lib/user-drives-copy";
+import { DRIVES, PEOPLE, PERM } from "../../../lib/user-drives-copy";
 import { DrivesScreen } from "./drives-screen";
 import { question, sizeText } from "./display";
 import { aheadByHours } from "../../../lib/test-clock";
@@ -627,7 +627,7 @@ describe("DrivesScreen — the allocation form's wire shapes", () => {
 describe("DrivesScreen — the preview's three answers and its refusals", () => {
   const ask = async (claims = "wardyn.platform") => {
     await screen.findByText(DRIVES.PREVIEW_TITLE);
-    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), claims);
+    await userEvent.type(screen.getByLabelText(DRIVES.PREVIEW_CLAIMS), claims);
     await userEvent.click(screen.getByRole("button", { name: DRIVES.PREVIEW_CTA }));
   };
 
@@ -676,7 +676,7 @@ describe("DrivesScreen — the preview's three answers and its refusals", () => 
     await ask();
     expect(await screen.findByText(DRIVES.PREVIEW_RESULT(SCRATCH.name, DRIVES.PREVIEW_TIER_GROUP))).toBeInTheDocument();
 
-    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "x");
+    await userEvent.type(screen.getByLabelText(DRIVES.PREVIEW_CLAIMS), "x");
     expect(screen.queryByText(DRIVES.PREVIEW_RESULT(SCRATCH.name, DRIVES.PREVIEW_TIER_GROUP))).not.toBeInTheDocument();
   });
 
@@ -686,7 +686,7 @@ describe("DrivesScreen — the preview's three answers and its refusals", () => 
     previewDriveMock.mockReturnValueOnce(new Promise((r) => (resolve = r)));
     renderScreen();
     await ask();
-    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "x");
+    await userEvent.type(screen.getByLabelText(DRIVES.PREVIEW_CLAIMS), "x");
     await act(async () => resolve({ drive_name: SCRATCH.name, matched_tier: "group", writable: true, enforcement: "request", size_mib: 16384 }));
     expect(screen.queryByText(DRIVES.PREVIEW_RESULT(SCRATCH.name, DRIVES.PREVIEW_TIER_GROUP))).not.toBeInTheDocument();
   });
@@ -748,16 +748,18 @@ describe("DrivesScreen — the preview's three answers and its refusals", () => 
     expect(screen.queryByText(GOV.PREVIEW_RESULT_UNKNOWN)).not.toBeInTheDocument();
   });
 
+  // Line 1 is the subject, line 2 the email or empty, the rest roles and groups: neither of the first two is ever a group.
   // A launch hands the resolver at most two claims, the sign-in subject and then the email, and the storage object is
   // named from one of them by position: a group is never sent as the person, whatever the subject looks like.
   it.each([
-    ["a subject, an email and a group", ["8f2c-sub-id", "eng", "alice@corp.example"], ["8f2c-sub-id", "alice@corp.example"]],
-    ["an address-shaped subject and a plain group", ["alice@corp.example", "eng"], ["alice@corp.example"]],
-    ["an address-shaped subject and another email", ["alice@corp.example", "a.smith@corp.example", "eng"], ["alice@corp.example", "a.smith@corp.example"]],
-  ])("sends the first line as the sign-in subject: %s", async (_, lines, userSubjects) => {
+    ["a subject, an email and a group", ["eng", "alice@corp.example", "staff"], ["eng", "alice@corp.example"], ["staff"]],
+    ["no email, and an address-shaped group", ["u01", "", "build@corp.example"], ["u01"], ["build@corp.example"]],
+    ["an address-shaped subject and a plain group", ["alice@corp.example", "eng"], ["alice@corp.example"], ["eng"]],
+    ["no groups", ["u01", "alice@corp.example"], ["u01", "alice@corp.example"], []],
+  ])("sends the lines by position: %s", async (_, lines, userSubjects, groups) => {
     renderScreen();
     await ask(lines.join("{enter}"));
-    expect(previewDriveMock).toHaveBeenCalledWith({ user_subjects: userSubjects, groups: lines, user_type: "standard" });
+    expect(previewDriveMock).toHaveBeenCalledWith({ user_subjects: userSubjects, groups, user_type: "standard" });
   });
   // R1-0097: the same picker as Governance's preview.
   it("sends the picked user type, and clears the last answer when it changes", async () => {

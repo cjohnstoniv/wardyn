@@ -561,9 +561,23 @@ describe("corp_network gate — corpNetworkGate drives the footer (head/reason/a
     expect(corpNetworkGate(corpNetwork, one)).toEqual({ on: true });
     const noRunner: ProxyTestResult = { state: "no_runner", detail: "no runner configured, nothing to launch a probe with" };
     expect(corpNetworkGate({ ...corpNetwork, redirectProbes: { "https://registry.npmjs.org": noRunner } }, one)).toEqual({ on: true });
+    // Next opens, but the step is not marked done: the redirect is not proven.
+    const status = baseStatus();
+    expect(stepDone(status, deriveReadiness(status), [], 0, corpNetwork, one).corp_network).toBe(false);
     // A genuinely untested sibling still holds the step.
     const two: EgressRedirect[] = [...one, { from: "https://pypi.org/simple", to: "https://mirror.corp.internal/pypi" }];
     expect(corpNetworkGate(corpNetwork, two).head).toBe(T.GATE_HEAD_EGRESS_UNTESTED);
+  });
+
+  it("settings that could not be read hold Next and the badge, whatever was tested before", () => {
+    const status = baseStatus();
+    const readiness = deriveReadiness(status);
+    for (const proxyProbe of [reached, notRun]) {
+      const corpNetwork = { ...unset, configUnread: true, proxyProbe };
+      expect(corpNetworkGate(corpNetwork, [])).toMatchObject({ on: false, head: T.GATE_HEAD_CONFIG_UNREAD });
+      expect(stepBadges(status, readiness, [], 0, corpNetwork).corp_network).toEqual({ text: "Settings not loaded", tone: "warning" });
+      expect(stepDone(status, readiness, [], 0, corpNetwork).corp_network).toBe(false);
+    }
   });
 
   it("failing rows are NAMED, all at once, with an Open-Egress action — a bypassed and a blocked redirect both count", () => {

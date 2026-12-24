@@ -3,189 +3,302 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// A probe verdict must not outlive the target it tested (#2557, #2573), and a detected
+// A test counts only for the saved settings it tested (#2557, #2573, #3517), and a detected
 // proxy whose password the server masked must never be saved as shown (#2572).
 import * as React from "react";
-import type { ComponentProps } from "react";
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { health, type ProxyTestResult } from "../../../lib/api/health";
+import { HttpError } from "../../../lib/api/core";
 import type { HostProxyDetection, SiteConfig } from "../../../lib/types";
 import { T } from "../../../lib/integrations";
+import { SITE } from "../../wardyn/copy";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { CorpNetworkStep } from "./corp-network-step";
-import { keepCurrentRedirects, type CorpNetworkState } from "./steps";
+import { corpNetworkGate, corpTestFacts, redirectTestKeys } from "./steps";
+import { useSetupSiteConfig } from "./use-setup-site-config";
 import { baseStatus } from "../../../lib/test-fixtures";
+import { useHeldGate } from "../../../../test/held-gate";
 import { setField } from "../../../../test/set-field";
 
-vi.mock("../../../lib/api/health", () => ({ health: { testProxy: vi.fn(), testRedirect: vi.fn() } }));
-vi.mock("../../../lib/api/secrets", () => ({ secrets: { setSecret: vi.fn() } }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("../../../lib/api/health", () => ({
+  health: { testProxy: vi.fn(), testRedirect: vi.fn(), getSiteConfigSnapshot: vi.fn(), putSiteConfig: vi.fn() },
+}));
+vi.mock("../../../lib/api/secrets", () => ({ secrets: { setSecret: vi.fn().mockResolvedValue(undefined) } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
-type GateSlice = Pick<CorpNetworkState, "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes">;
 const reached = { state: "reached", detail: "reached in 42ms" } as const;
+const user = userEvent.setup({ pointerEventsCheck: 0 });
 
-function Harness(props: Partial<ComponentProps<typeof CorpNetworkStep>> & { spy?: (patch: Partial<GateSlice>) => void }) {
-  const { gate: initial, spy, ...rest } = props;
-  const [gate, setGate] = React.useState<GateSlice>({ probeRunning: false, customDraft: "", redirectProbes: {}, ...initial });
+// What the server holds: another tab changes it by assigning `saved`.
+let saved: SiteConfig;
+let readsFail: boolean;
+
+beforeEach(() => {
+  readsFail = false;
+  vi.mocked(health.testProxy).mockReset().mockResolvedValue(reached);
+  vi.mocked(health.testRedirect).mockReset().mockResolvedValue(reached);
+  vi.mocked(health.getSiteConfigSnapshot)
+    .mockReset()
+    .mockImplementation(async () => {
+      if (readsFail) throw new Error("503");
+      return { siteConfig: saved, etag: null };
+    });
+  vi.mocked(health.putSiteConfig)
+    .mockReset()
+    .mockImplementation(async (next) => {
+      saved = next;
+      return { siteConfig: next, etag: null, danglingSecretRefs: [], onboardingCompletedAtIgnored: false, appliesFrom: "", sourcesNoLongerAdmitted: null };
+    });
+});
+
+// The step over the real config hook, with what Next says and a way to leave the step and come back.
+function Setup({ status }: { status: ReturnType<typeof baseStatus> }) {
+  const site = useSetupSiteConfig(true);
+  const held = useHeldGate(site.siteConfig);
+  const [shown, setShown] = React.useState(true);
+  const next = corpNetworkGate(
+    {
+      proxyConfigured: false,
+      proxyDetected: false,
+      redirectCount: 0,
+      configUnread: site.siteConfigFailed,
+      ...corpTestFacts(held.gate, site.siteConfig),
+    },
+    site.siteConfig?.egress_redirects ?? [],
+  );
   return (
-    <CorpNetworkStep
-      status={baseStatus()}
-      siteConfig={{}} // loaded and empty: the proxy editor is disabled until the first document loads
-      reloadSiteConfig={vi.fn().mockResolvedValue(undefined)}
-      saveSiteConfig={vi.fn().mockResolvedValue(undefined)}
-      {...rest}
-      gate={gate}
-      onGateChange={(patch) => {
-        spy?.(patch);
-        setGate((g) => ({ ...g, ...patch }));
-      }}
-    />
+    <>
+      <p data-testid="next">{!site.siteConfig ? "loading" : next.on ? "Next is open" : next.head}</p>
+      <button onClick={() => setShown((s) => !s)}>leave or return</button>
+      <button onClick={() => void site.reloadSiteConfig()}>re-check</button>
+      {shown && <CorpNetworkStep status={status} {...site} {...held} />}
+    </>
   );
 }
 
-function renderStep(props: ComponentProps<typeof Harness> = {}) {
-  const saveSiteConfig = vi.fn().mockResolvedValue(undefined);
-  const spy = vi.fn();
+async function openStep(config: SiteConfig, status = baseStatus()) {
+  saved = config;
   render(
     <MemoryRouter>
       <OperatorProvider operator>
-        <Harness saveSiteConfig={saveSiteConfig} spy={spy} {...props} />
+        <Setup status={status} />
       </OperatorProvider>
     </MemoryRouter>,
   );
-  return { saveSiteConfig, spy };
+  await waitFor(() => expect(next()).not.toBe("loading"));
 }
 
-describe("a saved change drops the verdict it made stale", () => {
-  it("removing the proxy forgets the held proxy probe (#2573)", async () => {
-    const { spy } = renderStep({
-      siteConfig: { upstream_proxy_url: "http://proxy-a.corp.acme.com:8080" },
-      gate: { proxyProbe: reached, probeRunning: false, customDraft: "", redirectProbes: {} },
-    });
-    expect(screen.getByText(/reached in 42ms/i)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /^remove proxy$/i }));
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ proxyProbe: undefined }));
+const next = () => screen.getByTestId("next").textContent;
+const click = (name: string | RegExp) => user.click(screen.getByRole("button", { name }));
+const openTab = (name: RegExp) => user.click(screen.getByRole("tab", { name }));
+/** Opens the step with a reached proxy probe, on the egress tab. */
+async function openEgress(config: SiteConfig) {
+  await openStep(config);
+  await click(/^test connectivity$/i);
+  await screen.findByText(/reached in 42ms/i);
+  await openTab(/egress redirection/i);
+}
+async function saveTo(from: string, to: string) {
+  await user.click(screen.getByText(from));
+  setField(await screen.findByLabelText("To", { selector: "#eg-edit-to" }), to);
+  await click(/^save$/i);
+  await waitFor(() => expect(health.putSiteConfig).toHaveBeenCalled());
+}
+/** Holds the answer to the next call of `call`. */
+function holdAnswer(call: typeof health.testRedirect | typeof health.testProxy) {
+  let answer!: (r: ProxyTestResult) => void;
+  let fail!: (e: unknown) => void;
+  vi.mocked(call).mockReturnValueOnce(
+    new Promise((resolve, reject) => {
+      answer = resolve;
+      fail = reject;
+    }),
+  );
+  return { answer: () => act(async () => answer(reached)), fail: () => act(async () => fail(new Error("refused"))) };
+}
+
+const A = { from: "a.example.com", to: "mirror-a.corp.internal" };
+const UNTESTED = T.GATE_HEAD_EGRESS_UNTESTED;
+
+describe("a proxy test counts only for the upstream it tested", () => {
+  it("removing the proxy drops it (#2573)", async () => {
+    await openStep({ upstream_proxy_url: "http://proxy-a.corp.acme.com:8080" });
+    await click(/^test connectivity$/i);
+    await waitFor(() => expect(next()).toBe("Next is open"));
+    await click(/^remove proxy$/i);
+    await waitFor(() => expect(next()).toBe(T.GATE_HEAD_UNTESTED));
     expect(screen.queryByText(/reached in 42ms/i)).not.toBeInTheDocument();
   });
 
-  it("editing a redirect's To forgets that redirect's verdict (#2557)", async () => {
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const { spy } = renderStep({
-      siteConfig: { egress_redirects: [{ from: "a.example.com", to: "mirror-a.corp.internal" }] },
-      gate: { probeRunning: false, customDraft: "", redirectProbes: { "a.example.com": reached } },
-      tab: "egress",
-    });
-    await user.click(screen.getByText("a.example.com"));
-    setField(await screen.findByLabelText("To", { selector: "#eg-edit-to" }), "mirror-typo.corp.internal");
-    await user.click(screen.getByRole("button", { name: /^save$/i }));
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ redirectProbes: {} }));
+  it("an answer for the upstream before a save does not count, and the new one can be tested at once", async () => {
+    await openStep({ upstream_proxy_url: "http://proxy-a.corp.acme.com:8080" });
+    const first = holdAnswer(health.testProxy);
+    await click(/^test connectivity$/i);
+    expect(next()).toBe(T.GATE_HEAD_RUNNING);
+    setField(screen.getByLabelText(/proxy url/i), "http://proxy-b.corp.acme.com:8080");
+    await click(/^save$/i);
+    await waitFor(() => expect(next()).toBe(T.GATE_HEAD_UNTESTED));
+    await first.answer();
+    expect(next()).toBe(T.GATE_HEAD_UNTESTED);
+    await click(/^test connectivity$/i);
+    await waitFor(() => expect(next()).toBe("Next is open"));
   });
 
-  it("saving a redirect with an unchanged To keeps its verdict", async () => {
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const { saveSiteConfig, spy } = renderStep({
-      siteConfig: { egress_redirects: [{ from: "a.example.com", to: "mirror-a.corp.internal" }] },
-      gate: { probeRunning: false, customDraft: "", redirectProbes: { "a.example.com": reached } },
-      tab: "egress",
-    });
-    await user.click(screen.getByText("a.example.com"));
-    await user.click(await screen.findByRole("button", { name: /^save$/i }));
-    await waitFor(() => expect(saveSiteConfig).toHaveBeenCalled());
-    expect(spy).not.toHaveBeenCalledWith(expect.objectContaining({ redirectProbes: expect.anything() }));
+  it("storing the proxy again under the same secret name drops it", async () => {
+    await openStep({ upstream_proxy_secret_ref: "upstream-proxy-url" });
+    await click(/^test connectivity$/i);
+    await waitFor(() => expect(next()).toBe("Next is open"));
+    await click(/enter a url instead/i);
+    setField(screen.getByLabelText(/proxy url/i), "http://alice:pw@proxy.corp:8080");
+    await click(/^save$/i);
+    await waitFor(() => expect(next()).toBe(T.GATE_HEAD_UNTESTED));
   });
 });
 
-describe("a redirect test still running when its redirect is saved (#3517)", () => {
-  const x = { from: "a.example.com", to: "mirror-a.corp.internal" };
-  // Starts x's test with a held response, opens the row and saves it with `to`, and returns the test's resolver.
-  // With leaveTab, the egress tab is left and opened again while the test runs, so a fresh tab makes the save.
-  async function testThenSave(to: string, leaveTab = false) {
-    let resolve!: (r: ProxyTestResult) => void;
-    vi.mocked(health.testRedirect).mockReturnValueOnce(new Promise((r) => (resolve = r)));
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const out = renderStep({ siteConfig: { egress_redirects: [x] } });
-    await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
-    await user.click(await screen.findByRole("button", { name: /^test$/i }));
-    if (leaveTab) {
-      await user.click(screen.getByRole("tab", { name: /host proxy/i }));
-      await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
-    }
-    await user.click(screen.getByText("a.example.com"));
-    setField(await screen.findByLabelText("To", { selector: "#eg-edit-to" }), to);
-    await user.click(screen.getByRole("button", { name: /^save$/i }));
-    await waitFor(() => expect(out.saveSiteConfig).toHaveBeenCalled());
-    return { ...out, resolve };
-  }
-
-  it("a result for the old To is dropped: the row shows no verdict and the gate records none", async () => {
-    const { spy, resolve } = await testThenSave("mirror-b.corp.internal");
-    await act(async () => resolve(reached));
-    expect(screen.queryByText("Reached")).not.toBeInTheDocument();
-    expect(spy).not.toHaveBeenCalledWith({ redirectProbes: expect.objectContaining({ "a.example.com": expect.anything() }) });
-  });
-
-  it("a test that outlives the egress tab is judged against what is saved now, so the gate records none", async () => {
-    const { spy, resolve } = await testThenSave("mirror-b.corp.internal", true);
-    await act(async () => resolve(reached));
-    expect(spy).not.toHaveBeenCalledWith({ redirectProbes: expect.objectContaining({ "a.example.com": expect.anything() }) });
-  });
-
-  it("a result for a redirect saved with the same To is still recorded", async () => {
-    const { spy, resolve } = await testThenSave(x.to);
-    await act(async () => resolve(reached));
+describe("a redirect test counts only for the saved redirect it tested", () => {
+  it("saving another To drops it; saving the same To keeps it (#2557)", async () => {
+    await openEgress({ egress_redirects: [A] });
+    await click(/^test$/i);
+    await waitFor(() => expect(next()).toBe("Next is open"));
+    await saveTo(A.from, A.to);
     expect(await screen.findByText("Reached")).toBeInTheDocument();
-    expect(spy).toHaveBeenCalledWith({ redirectProbes: { "a.example.com": reached } });
+    expect(next()).toBe("Next is open");
+    await saveTo(A.from, "mirror-typo.corp.internal");
+    await waitFor(() => expect(next()).toBe(UNTESTED));
+    expect(await screen.findByText("Not tested")).toBeInTheDocument();
+  });
+
+  it.each([false, true])("an answer for the To before a save does not count (tab left meanwhile: %s) (#3517)", async (leaveTab) => {
+    await openEgress({ egress_redirects: [A] });
+    const old = holdAnswer(health.testRedirect);
+    await click(/^test$/i);
+    if (leaveTab) {
+      await openTab(/host proxy/i);
+      await openTab(/egress redirection/i);
+    }
+    await saveTo(A.from, "mirror-b.corp.internal");
+    await old.answer();
+    expect(next()).toBe(UNTESTED);
+    expect(await screen.findByText("Not tested")).toBeInTheDocument();
+  });
+
+  it("a change saved in another tab drops it at the next read", async () => {
+    await openEgress({ egress_redirects: [A] });
+    await click(/^test$/i);
+    await waitFor(() => expect(next()).toBe("Next is open"));
+    await click("leave or return");
+    saved = { egress_redirects: [{ ...A, to: "mirror-c.corp.internal" }] };
+    await click("re-check");
+    await waitFor(() => expect(next()).toBe(UNTESTED));
+  });
+
+  it("an answer for what another tab saved is not shown beside the old To", async () => {
+    await openEgress({ egress_redirects: [A] });
+    saved = { egress_redirects: [{ ...A, to: "mirror-c.corp.internal" }] };
+    await click(/^test$/i);
+    expect(await screen.findByTitle("a.example.com → mirror-c.corp.internal")).toBeInTheDocument();
+    expect(screen.getByText("Not tested")).toBeInTheDocument();
+    expect(next()).toBe(UNTESTED);
+  });
+
+  it("a redirect that is no longer saved goes from the list, and its replacement must be tested", async () => {
+    await openEgress({ egress_redirects: [A] });
+    saved = { egress_redirects: [{ from: "b.example.com", to: "mirror-b.corp.internal" }] };
+    vi.mocked(health.testRedirect).mockRejectedValueOnce(new HttpError(404, "no egress_redirects entry with that from"));
+    await click(/^test$/i);
+    expect(await screen.findByText("b.example.com")).toBeInTheDocument();
+    expect(screen.queryByText("a.example.com")).not.toBeInTheDocument();
+    expect(next()).toBe(UNTESTED);
+  });
+
+  it("depends on its token, the upstream and any earlier row with a token for the same host", () => {
+    const x = { from: "a.example.com", to: "https://mirror.corp.internal", token_secret_ref: "tok-a" };
+    const y = { from: "b.example.com", to: "https://mirror.corp.internal:8443", token_secret_ref: "tok-a" };
+    const z = { from: "c.example.com", to: "https://elsewhere.corp.internal", token_secret_ref: "tok-a" };
+    const was = redirectTestKeys({ egress_redirects: [x, y, z] });
+    const kept = (c: SiteConfig) => [...redirectTestKeys(c)].filter(([from, key]) => was.get(from) === key).map(([from]) => from);
+    expect(kept({ egress_redirects: [x, y, z] })).toEqual([x.from, y.from, z.from]);
+    expect(kept({ egress_redirects: [{ ...x, token_secret_ref: "tok-b" }, y, z] })).toEqual([z.from]);
+    expect(kept({ egress_redirects: [y, x, z] })).toEqual([z.from]);
+    expect(kept({ egress_redirects: [x, y] })).toEqual([x.from, y.from]);
+    expect(kept({ egress_redirects: [x, y, z], upstream_proxy_url: "http://proxy.corp:8080" })).toEqual([]);
   });
 });
 
 describe("a redirect tested again", () => {
-  const x = { from: "a.example.com", to: "https://mirror.corp.internal", token_secret_ref: "tok-a" };
-  const y = { from: "b.example.com", to: "https://mirror.corp.internal:8443", token_secret_ref: "tok-a" };
-  const gateWith = (redirectProbes: Record<string, ProxyTestResult>) => ({ probeRunning: false, customDraft: "", redirectProbes });
-  const lastProbes = (spy: ReturnType<typeof vi.fn>) => spy.mock.calls.map(([p]) => (p as Partial<GateSlice>).redirectProbes).filter(Boolean).at(-1);
-
-  it("a refused retest takes the row and the gate back to not passed, also after a tab switch", async () => {
-    vi.mocked(health.testRedirect).mockRejectedValueOnce(new Error("Refused: another redirect for this host on port 443 carries a token"));
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const { spy } = renderStep({ siteConfig: { egress_redirects: [x] }, gate: gateWith({ [x.from]: reached }) });
-    await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
-    expect(await screen.findByText("Reached")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /^test( again)?$/i }));
-    await waitFor(() => expect(lastProbes(spy)).toEqual({}));
-    expect(screen.queryByText("Reached")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: /host proxy/i }));
-    await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
-    expect(screen.queryByText("Reached")).not.toBeInTheDocument();
-  });
-
   it("a late answer to an older test is ignored", async () => {
-    let older!: (r: ProxyTestResult) => void;
-    vi.mocked(health.testRedirect)
-      .mockReturnValueOnce(new Promise((r) => (older = r)))
-      .mockRejectedValueOnce(new Error("refused"));
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    const { spy } = renderStep({ siteConfig: { egress_redirects: [x] }, gate: gateWith({ [x.from]: reached }) });
-    await user.click(screen.getByRole("tab", { name: /egress redirection/i }));
-    await user.click(await screen.findByRole("button", { name: /^test all$/i }));
-    await user.click(screen.getByRole("button", { name: /^test all$/i }));
-    await waitFor(() => expect(lastProbes(spy)).toEqual({}));
-    await act(async () => older(reached));
-    expect(lastProbes(spy)).toEqual({});
-    expect(screen.queryByText("Reached")).not.toBeInTheDocument();
+    await openEgress({ egress_redirects: [A] });
+    const older = holdAnswer(health.testRedirect);
+    vi.mocked(health.testRedirect).mockRejectedValueOnce(new Error("refused"));
+    await click(/^test all$/i);
+    await click(/^test all$/i);
+    await screen.findByText("Not tested");
+    await older.answer();
+    expect(next()).toBe(UNTESTED);
+    expect(screen.getByText("Not tested")).toBeInTheDocument();
   });
 
-  it("saving an earlier redirect's token drops the verdict of a later one for the same host, and no other", () => {
-    const other = { from: "c.example.com", to: "https://elsewhere.corp.internal", token_secret_ref: "tok-a" };
-    const held = { [x.from]: 1, [y.from]: 1, [other.from]: 1 };
-    const keep = (rows: SiteConfig["egress_redirects"]) => keepCurrentRedirects({ egress_redirects: [x, y, other] }, { egress_redirects: rows }, held);
-    expect(keep([x, y, other])).toBeNull();
-    expect(keep([{ ...x, token_secret_ref: "tok-b" }, y, other])).toEqual({ [other.from]: 1 });
-    expect(keep([y, x, other])).toEqual({ [other.from]: 1 });
-    expect(keep([y, other])).toEqual({ [other.from]: 1 });
-    expect(keep([x, y])).toEqual({ [x.from]: 1, [y.from]: 1 });
+  it.each(["tab", "step"])("an answer that lands after the %s was left and opened again reaches the row and Next alike", async (left) => {
+    const leaveAndReturn = async () => {
+      if (left === "step") {
+        await click("leave or return");
+        await click("leave or return");
+      } else await openTab(/host proxy/i);
+      await openTab(/egress redirection/i);
+    };
+    await openEgress({ egress_redirects: [A] });
+    const pass = holdAnswer(health.testRedirect);
+    await click(/^test$/i);
+    await leaveAndReturn();
+    expect(screen.getByRole("button", { name: "Testing…" })).toBeDisabled();
+    await pass.answer();
+    expect(await screen.findByText("Reached")).toBeInTheDocument();
+    expect(next()).toBe("Next is open");
+
+    const refused = holdAnswer(health.testRedirect);
+    await click(/^test$/i);
+    await leaveAndReturn();
+    await refused.fail();
+    expect(await screen.findByText("Not tested")).toBeInTheDocument();
+    expect(next()).toBe(UNTESTED);
+  });
+});
+
+describe("saved settings that could not be read again", () => {
+  it("a saved first redirect whose reload fails holds Next until a retry, then asks for its test", async () => {
+    await openEgress({});
+    await waitFor(() => expect(next()).toBe("Next is open"));
+    readsFail = true;
+    await user.click(screen.getByRole("combobox"));
+    setField(screen.getByPlaceholderText("https://…, host, or IP"), A.from);
+    await user.click(await screen.findByText(A.from));
+    setField(screen.getByPlaceholderText(/artifactory\.corp\.internal/i), A.to);
+    await click(/\+ add redirect/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(SITE.PROXY_LOAD_FAILED);
+    expect(next()).toBe(T.GATE_HEAD_CONFIG_UNREAD);
+    readsFail = false;
+    await click(SITE.PROXY_RETRY);
+    await waitFor(() => expect(next()).toBe(UNTESTED));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a read that started before a save does not bring the old settings back", async () => {
+    await openEgress({ egress_redirects: [A] });
+    await click(/^test$/i);
+    await waitFor(() => expect(next()).toBe("Next is open"));
+    let landOld!: () => void;
+    const old = saved;
+    vi.mocked(health.getSiteConfigSnapshot).mockReturnValueOnce(
+      new Promise((resolve) => (landOld = () => resolve({ siteConfig: old, etag: null }))),
+    );
+    await click("re-check");
+    await saveTo(A.from, "mirror-b.corp.internal");
+    await waitFor(() => expect(next()).toBe(UNTESTED));
+    await act(async () => landOld());
+    expect(next()).toBe(UNTESTED);
   });
 });
 
@@ -196,23 +309,24 @@ describe("a detected proxy whose password was masked (#2572)", () => {
   };
 
   it("offers no one-click save; 'Use this' prefills the username only and asks for the password", async () => {
-    const { saveSiteConfig } = renderStep({ status: baseStatus({ host_proxy: masked }) });
+    await openStep({}, baseStatus({ host_proxy: masked }));
     expect(screen.queryByRole("button", { name: /use detected proxy/i })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /^use this$/i }));
     expect(screen.getByLabelText(/proxy url/i)).toHaveValue("http://alice@proxy.corp:8080");
     expect(screen.getByText(T.CRED_PASSWORD_MASKED)).toBeInTheDocument();
-    expect(saveSiteConfig).not.toHaveBeenCalled();
+    expect(health.putSiteConfig).not.toHaveBeenCalled();
   });
 
-  it("an unparseable value withheld by the server has no Use button", () => {
-    renderStep({
-      status: baseStatus({
+  it("an unparseable value withheld by the server has no Use button", async () => {
+    await openStep(
+      {},
+      baseStatus({
         host_proxy: {
           has_credentials: true,
           https_proxy: { value: "<redacted: unparseable proxy URL>", source: "env", has_credentials: true },
         },
       }),
-    });
+    );
     expect(screen.queryByRole("button", { name: /^use this$/i })).not.toBeInTheDocument();
   });
 });

@@ -18,7 +18,7 @@ import type { ApprovalRequest, RunDetail } from "../../../lib/types";
 import { isTerminalRunState } from "../../../lib/types";
 import { audit as auditApi } from "../../../lib/api/audit";
 import { runs as runsApi } from "../../../lib/api/runs";
-import { getExpectedPrincipal } from "../../../lib/api/core";
+import { getExpectedPrincipal, waitEnded } from "../../../lib/api/core";
 import { absoluteTime, getErrorMessage } from "../../../lib/format";
 import { useOperator, usePrincipal } from "../../wardyn/operator-context";
 import { Button } from "../../ui/button";
@@ -196,7 +196,10 @@ export function RunLifetimeBanner({
       toast.success(RL.ENDING(RL.toastRunName(run)));
       onChanged();
     } catch (err) {
-      setFailure(`${RL.COULDNT_END(RL.toastRunName(run))}: ${getErrorMessage(err)}`);
+      if (waitEnded(err)) {
+        toast.info(RL.END_RESULT_UNKNOWN);
+        onChanged();
+      } else setFailure(`${RL.COULDNT_END(RL.toastRunName(run))}: ${getErrorMessage(err)}`);
     } finally {
       setAction(null);
     }

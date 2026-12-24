@@ -66,7 +66,7 @@ vi.mock("../../../lib/api/directory", async () => {
 import { HttpError } from "../../../lib/api/core";
 import type { UserDriveListItem, UserDrivesSnapshot } from "../../../lib/api/drives";
 import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
-import { ACCESS_STATE, DRIVES, PEOPLE, PERM, PREVIEW } from "../../../lib/user-drives-copy";
+import { ACCESS_STATE, DRIVES, PEOPLE, PERM } from "../../../lib/user-drives-copy";
 import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { DrivesScreen } from "./drives-screen";
@@ -271,7 +271,7 @@ describe("DrivesScreen — states", () => {
     // The server's {} → PREVIEW_NONE is the honest answer here, and the one an
     // admin checking their work came for: the button is never gated on there
     // being rows to match, only on there being claims to ask about.
-    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "wardyn.platform");
+    await userEvent.type(screen.getByLabelText(DRIVES.PREVIEW_CLAIMS), "wardyn.platform");
     const ask = screen.getByRole("button", { name: DRIVES.PREVIEW_CTA });
     expect(ask).not.toBeDisabled();
     await userEvent.click(ask);

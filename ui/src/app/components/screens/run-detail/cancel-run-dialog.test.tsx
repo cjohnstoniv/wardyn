@@ -9,7 +9,8 @@ import { dirname, join, resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpError } from "../../../lib/api/core";
+import { HttpError, TIMEOUT_STATUS } from "../../../lib/api/core";
+import { END_RESULT_UNKNOWN } from "../../wardyn/copy/run-lifetime";
 
 const toastApi = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast: toastApi }));
@@ -61,6 +62,14 @@ describe("CancelRunDialog", () => {
     render(<CancelRunDialog runId={ID} title="Nightly dependency bump" onClose={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Cancel run" }));
     await waitFor(() => expect(toastApi.error).toHaveBeenCalledWith("Couldn't cancel Nightly dependency bump", { description: "run already ended" }));
+  });
+
+  it("does not say Couldn't cancel when no answer came", async () => {
+    killRun.mockRejectedValue(new HttpError(TIMEOUT_STATUS, "Could not reach the control plane."));
+    render(<CancelRunDialog runId={ID} title="Nightly dependency bump" onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel run" }));
+    await waitFor(() => expect(toastApi.info).toHaveBeenCalledWith(END_RESULT_UNKNOWN));
+    expect(toastApi.error).not.toHaveBeenCalled();
   });
 
   it("says this run, never the id, when the run has no title", async () => {

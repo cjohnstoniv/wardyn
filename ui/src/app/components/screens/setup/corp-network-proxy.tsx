@@ -259,10 +259,11 @@ export function HostProxyTab({
   saving,
   operator,
   onRecheck,
+  onSecretStored,
   probe,
 }: {
   siteConfig: SiteConfig | null;
-  /** The last site-config read failed; shown, with onReload as Try again, while nothing has loaded. */
+  /** The last site-config read failed; shown, with onReload as Try again. */
   loadFailed?: boolean;
   onReload?: () => Promise<void>;
   detection: HostProxyDetection | undefined;
@@ -277,6 +278,8 @@ export function HostProxyTab({
   saving: boolean;
   operator: boolean;
   onRecheck: () => void;
+  /** A proxy secret was, or may have been, written: every held test is void. */
+  onSecretStored: () => void;
   probe: ProxyProbeBundle;
 }) {
   const [url, setUrl] = React.useState("");
@@ -352,10 +355,12 @@ export function HostProxyTab({
         setTakenName(name);
         return;
       }
+      onSecretStored();
       toast.error("Failed to store the proxy credential", { description: getErrorMessage(e) });
       return;
     }
     setTakenName("");
+    onSecretStored();
     if (
       await mutate(
         { ...(siteConfig ?? {}), upstream_proxy_secret_ref: name, upstream_proxy_url: undefined },
@@ -461,7 +466,7 @@ export function HostProxyTab({
           </div>
         )}
 
-        {operator && !seeded && loadFailed && (
+        {operator && loadFailed && (
           <SiteConfigLoadFailed onReload={onReload} />
         )}
 
@@ -624,6 +629,7 @@ export function HostProxyTab({
         scope="shared"
         onSaved={(name) => {
           setAddSecretOpen(false);
+          onSecretStored();
           void saveSecretRef(name);
         }}
       />

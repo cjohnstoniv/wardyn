@@ -111,8 +111,8 @@ run row. A drive line belongs there and cannot be fed from the run row in v1 (§
   combobox; absent mode is silence. No string is added for it here.
 - **Priority is the governance round's** — `GOV.FIELD_PRIORITY / PRIORITY_HINT / PRIORITY_NA`,
   because the tie-break rule is `governanceTierOrder` copied verbatim (`DESIGN.md` §2.4).
-- **The preview's field is the People step's** — `PREVIEW.FIELD_CLAIMS / FIELD_CLAIMS_HINT`,
-  and `GOV.PREVIEW_NOT_SAVED / PREVIEW_RESULT_UNKNOWN`: the drive preview is the same claims
+- **The preview's footer and failure line are governance's** —
+  `GOV.PREVIEW_NOT_SAVED / PREVIEW_RESULT_UNKNOWN`: the drive preview is the same claims
   dry run over the same resolver shape (`POST /drives/preview`, `DESIGN.md` §2.5).
 - **The door's row is the profile editor's `LimitRow`, unchanged** — a third instance of the
   ten-line switch; its two strings live in `governance-prompt.md` §7.2 and
@@ -444,7 +444,7 @@ done.
    disabled `ADD_TITLE` row.**
 4. **Who gets what** — the preview: paste the claims a person's token would carry, get the one
    drive those claims resolve to, the directory and storage object names, the size with its
-   enforcement gloss, and the mode. Field label and hint are `PREVIEW.FIELD_CLAIMS / _HINT`.
+   enforcement gloss, and the mode. Field label and hint are `PREVIEW_CLAIMS / _HINT`.
 
 **The door**, on `/governance`: a third `LimitRow` in the profile editor's Limits section,
 after "Deny interactive runs"; its chip in the profiles table's Limits column beside the other
@@ -496,8 +496,6 @@ that every product string rendered in the mock has a key somewhere.
 | `PERM.HINT_ALL` | `permissions-copy.ts` | Every signed-in member. Super admins are exempt, except for service_attach; a security admin is not. |
 | `PERM.REMOVE` | `permissions-copy.ts` | Remove |
 | `PEOPLE.CANCEL` | `people-access-copy.ts` | Cancel |
-| `PREVIEW.FIELD_CLAIMS` | `people-access-copy.ts` | Roles, groups, or email |
-| `PREVIEW.FIELD_CLAIMS_HINT` | `people-access-copy.ts` | One value per line — an App Role, a group name, or an email address. |
 | `ACCESS_STATE.FETCH_FAILED_RETRY` | `people-access-copy.ts` | Retry |
 | `GOV.FIELD_PRIORITY` / `GOV.COL_PRIORITY` | `governance-copy.ts` | Priority |
 | `GOV.PRIORITY_HINT` | `governance-copy.ts` | Breaks ties between groups a person is in. Higher wins. It is ignored for a person and for everyone. |
@@ -749,7 +747,9 @@ With the switch off nothing else on the screen changes.
 | `EMPTY_ALLOC_TITLE` | No allocations yet |
 | `EMPTY_ALLOC_BODY` | A drive with no allocation is mounted by nobody. Allocate one to a group to start. |
 | `PREVIEW_TITLE` | Who gets what |
-| `PREVIEW_LEAD` | Paste what a person's token would carry: the sign-in subject on the first line, then the email, roles and groups. Choose their user type, and see which drive and directory they would mount. |
+| `PREVIEW_LEAD` | Paste what a person's token would carry: the sign-in subject on line 1, the email on line 2 (empty if there is none), then the roles and groups. Choose their user type, and see which drive and directory they would mount. |
+| `PREVIEW_CLAIMS` | Sign-in subject, email, roles and groups |
+| `PREVIEW_CLAIMS_HINT` | One value per line, in this order. Leave line 2 empty if there is no email. |
 | `PREVIEW_CTA` | Preview |
 | `PREVIEW_NONE` | No drive is allocated to these claims. |
 | `PREVIEW_RESULT(drive, tier)` | "{drive}" via the {tier} allocation |
@@ -758,7 +758,7 @@ With the switch off nothing else on the screen changes.
 | `PREVIEW_TIER_USER_TYPE` | user type |
 | `PREVIEW_TIER_ALL` | everyone |
 | `PREVIEW_OBJECT_LABEL` | Storage object |
-| `PREVIEW_OBJECT_HINT` | What the reclaim command names — copy it when someone leaves. Unless the drive names directories by email, paste the sign-in subject first. |
+| `PREVIEW_OBJECT_HINT` | What the reclaim command names — copy it when someone leaves. It is right only with the sign-in subject on line 1 and the email on line 2. |
 | `PREVIEW_ENFORCEMENT_LABEL` | Enforcement |
 
 **0.7.4 ADDITION (Appendix A B5-F2 residual):** `SIZE_OVERRIDE_HINT` gained its second sentence —
@@ -787,9 +787,9 @@ CLIENT-SIDE over that window, so past the cap "no matches" would otherwise be a 
 who holds a drive. Real `?offset=` paging for this block is not this round's (R4/F092-a); the note
 is the honest statement until it lands.
 
-**The preview has no field label or hint of its own** — it takes the claims a token would
-carry, which is what the People step's and the governance preview take, so it renders
-`PREVIEW.FIELD_CLAIMS / _HINT` (§7.1). Its footer is `GOV.PREVIEW_NOT_SAVED`; its failure arm is
+**The preview's field has an order of its own** — the sign-in subject, the email, then roles
+and groups, as a launch reads them — so it renders `PREVIEW_CLAIMS / _HINT` and not the People
+step's label. Its footer is `GOV.PREVIEW_NOT_SAVED`; its failure arm is
 `GOV.PREVIEW_RESULT_UNKNOWN`. It resolves the claims *as typed* against the allocations and is
 not a person lookup; a truncated snapshot surfaces at the member's launch as
 `MEMBER.DENIED_STALE_GROUPS`, not here. The answered preview is `PREVIEW_RESULT` over a
@@ -814,8 +814,8 @@ Until it does, **`PREVIEW_OBJECT_HINT` carries the order to paste in** and not t
 sentence: for the one request shape the `warning` names, the object name shown is well-formed and names an
 object no run will ever mount, so copying it into the reclaim command reclaims nothing. That is
 also the promise `docs/OPERATIONS.md`'s offboarding step sends an operator here to collect, so
-the caveat belongs on both ends of it. The remedy is the admin's: paste
-the sign-in subject first and preview again. `PREVIEW_LEAD`'s *"which drive and directory they
+the caveat belongs on both ends of it. The remedy is the admin's: put
+the sign-in subject on line 1 and preview again. `PREVIEW_LEAD`'s *"which drive and directory they
 would mount"* is answered for the claims **as typed**, never for the person behind them — but
 "as typed" bounds MATCHING, not the printed names: `FIELD_HOME` and `PREVIEW_OBJECT_LABEL` are
 **derived**, never echoed. `driveHomeSubject` picks one submitted claim positionally
