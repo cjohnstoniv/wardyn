@@ -194,7 +194,7 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 		// still a well-formed one; log it and abort the response so the client sees a failed transfer.
 		var readErr error
 		// The last write's deadline also covers the final flush; the server clears it before the next request.
-		_, _ = io.Copy(deadlineWriter{w: w, rc: http.NewResponseController(w)}, readerFunc(func(p []byte) (int, error) {
+		_, _ = io.Copy(&deadlineWriter{w: w, rc: http.NewResponseController(w)}, readerFunc(func(p []byte) (int, error) {
 			n, err := body.Read(p)
 			if err != nil && !errors.Is(err, io.EOF) {
 				readErr = err
@@ -215,16 +215,28 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 // the bound fails, the copy ends, and the deferred Close frees the slot.
 var replayWriteTimeout = 30 * time.Second
 
-// deadlineWriter arms a fresh write deadline before every write. A writer that does not support
-// deadlines (a recorder) is written to without one.
+// replayMinRate is the slowest a client may take a replay, in bytes per second, once replayWriteTimeout is
+// used up: a client that keeps every write just inside its bound would otherwise hold a read slot for hours.
+// A 64 MiB cast is held for 17 minutes at most.
+var replayMinRate = 64 << 10
+
+// deadlineWriter arms a fresh write deadline before every write: replayWriteTimeout, or less once the client
+// has fallen behind replayMinRate. Only time spent in writes counts, not the store's reads. A writer that does
+// not support deadlines (a recorder) is written to without one.
 type deadlineWriter struct {
-	w  io.Writer
-	rc *http.ResponseController
+	w     io.Writer
+	rc    *http.ResponseController
+	sent  int64
+	spent time.Duration
 }
 
-func (d deadlineWriter) Write(p []byte) (int, error) {
-	_ = d.rc.SetWriteDeadline(time.Now().Add(replayWriteTimeout))
-	return d.w.Write(p)
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	start := time.Now()
+	earned := time.Duration(float64(d.sent) / float64(replayMinRate) * float64(time.Second))
+	_ = d.rc.SetWriteDeadline(start.Add(min(replayWriteTimeout, replayWriteTimeout+earned-d.spent)))
+	n, err := d.w.Write(p)
+	d.sent, d.spent = d.sent+int64(n), d.spent+time.Since(start)
+	return n, err
 }
 
 // servableKey reports whether key may be asked of the store at all. Handler

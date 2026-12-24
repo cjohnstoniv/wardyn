@@ -47,3 +47,34 @@ func TestScan_RepeatsDoNotCrowdOutALaterServiceOrHost(t *testing.T) {
 		t.Errorf("%d hosts kept, truncated %v; want %d and true", len(facts.SuggestedEgress), facts.Truncated, maxSuggested*collectSlack)
 	}
 }
+
+// A name many files read takes one place: one a later file declares is still kept, and the repeats alone do not
+// mark the scan incomplete. A repeat that is required makes the name required.
+func TestScan_RepeatedEnvReadsDoNotCrowdOutALaterSecret(t *testing.T) {
+	root := t.TempDir()
+	reads := strings.Repeat("const u = process.env.API_URL\n", maxKeysPerFile)
+	for i := 0; i*maxKeysPerFile <= maxSecretNeeds*collectSlack; i++ {
+		writeFile(t, root, fmt.Sprintf("app/f%d.js", i), reads)
+	}
+	writeFile(t, root, "web/.env.example", "STRIPE_API_KEY=\n")
+	got := Scan(root)
+	if !slices.ContainsFunc(got.RequiredSecrets, func(n SecretNeed) bool { return n.Name == "STRIPE_API_KEY" && !n.Optional }) {
+		t.Errorf("secrets = %+v, want the later STRIPE_API_KEY, required", got.RequiredSecrets)
+	}
+	if got.Incomplete {
+		t.Error("repeats alone marked the scan incomplete")
+	}
+
+	var facts ScanFacts
+	addNeed(&facts, "TOKEN", "generic", true)
+	addNeed(&facts, "TOKEN", "generic", false)
+	addNeed(&facts, "TOKEN", "generic", true)
+	if len(facts.SecretRequirements) != 1 || facts.SecretRequirements[0].Optional {
+		t.Errorf("needs = %+v, want one required TOKEN", facts.SecretRequirements)
+	}
+	for i := 0; addNeed(&facts, fmt.Sprintf("K%d", i), "code", true); i++ {
+	}
+	if len(facts.SecretRequirements) != maxSecretNeeds*collectSlack {
+		t.Errorf("%d needs kept, want %d", len(facts.SecretRequirements), maxSecretNeeds*collectSlack)
+	}
+}

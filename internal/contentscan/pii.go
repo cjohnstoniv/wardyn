@@ -6,8 +6,8 @@ package contentscan
 import "regexp"
 
 // piiDetector flags common PII formats (detect_pii). Best-effort and off-by-default:
-// high false-negative/false-positive rates make it a visibility signal, never a
-// control. Findings are content-free (Sample is a placeholder, not the value).
+// high false-negative/false-positive rates make it a poor control, yet its findings block
+// like any other in block mode at or above block_min_severity (default low). Findings are content-free (Sample is a placeholder, not the value).
 type piiDetector struct{}
 
 // piiRule is a simple regex PII rule; validate optionally rejects a regex match

@@ -707,6 +707,8 @@ jobs:
           GOOS=windows GOARCH=amd64 go vet ./internal/macvm/admission/
           # The runner's tests must compile on Windows too, so a unix-only test needs its own build tag.
           GOOS=windows GOARCH=amd64 go vet ./internal/runner/
+          # Its Windows-only tests run in nightly.yml's windows-tests; they must compile here first.
+          GOOS=windows GOARCH=amd64 go vet ./internal/foldersync/
       # The release ships a macOS wardyn; a Linux-only symbol in a file tagged only !windows breaks its tests there.
       - name: Vet wardyn for macOS
         run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./cmd/wardyn/

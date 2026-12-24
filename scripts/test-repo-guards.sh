@@ -154,15 +154,15 @@ NIGHTLY=.github/workflows/nightly.yml
 # released-agent-base-run, cp-outage-kind (47671935003), kind-server-outage-walk (its ~112-minute walk is green on four hosted
 # runs and fits train-suites' 180-minute wait).
 # outage-recover-docker-weekly: the 70-minute docker outage walk, on Sundays and dispatches like cp-outage-weekly; same promotion rule, date below.
-# kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; green on both legs on a dispatched hosted run (49180985720), not yet on a scheduled one, so same promotion rule, date below.
-NOTIFY_EXEMPT="e2e-live notify-new-lanes notify-unwatched-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images"
+# kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; green on both legs on a dispatched hosted run (49180985720), not yet on a scheduled one, so same promotion rule, date below; so is windows-tests, the Windows-only Go tests, never run before.
+NOTIFY_EXEMPT="e2e-live notify-new-lanes notify-unwatched-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images windows-tests"
 # A job waiting on the promotion rule above carries a date here, job=YYYY-MM-DD, at most 14 days out
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
 # date is renewed in a reviewed change. Empty while no job is waiting.
 # Renewed 2026-12-23: the outage walks were red on the main before 0.12.0-rc.5; the first scheduled run of their
 # corrected scripts is 2026-12-24's.
-NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2027-01-06 cp-outage-weekly=2027-01-06 kind-outage-recover-walk=2027-01-06 outage-recover-docker-weekly=2027-01-06 kind-readonly-root-operator-images=2027-01-06"
+NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2027-01-06 cp-outage-weekly=2027-01-06 kind-outage-recover-walk=2027-01-06 outage-recover-docker-weekly=2027-01-06 kind-readonly-root-operator-images=2027-01-06 windows-tests=2027-01-06"
 # notify_exempt_until_problems "<job=date ...>" "<exempt jobs>" <today>: one line per bad entry.
 notify_exempt_until_problems() {
     local pair job until max

@@ -142,8 +142,8 @@ type Signer struct {
 	Store  Store
 	Key    *Key
 	Locker db.Locker
-	// Record writes the audit.checkpoint.create row through the normal recorder, so every sink receives the
-	// signed checkpoint: that off-box copy is what makes a later rewrite detectable.
+	// Record writes the audit.checkpoint.create row through the normal recorder, so every sink but otlp, which
+	// sends no row data, receives the signed checkpoint: that off-box copy is what makes a later rewrite detectable.
 	Record audit.Recorder
 	// MaxRows caps the rows of one checkpoint (the store's own cap).
 	MaxRows int

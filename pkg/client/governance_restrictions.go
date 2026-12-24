@@ -16,7 +16,7 @@ import (
 
 // Restrictions ride in GovernanceDocument.Restrictions and are upserted by name, like a profile: a
 // restriction in the document but absent server-side is created, one that differs is replaced (its
-// members included), and with prune one the document omits is deleted. They are written over
+// members included), and with prune one a present section omits is deleted. They are written over
 // POST /governance/restrictions and PUT, DELETE /governance/restrictions/{id}.
 
 // restrictionWrite is a document restriction as the write route takes it.
@@ -84,7 +84,7 @@ func planRestrictions(current, doc GovernanceDocument, prune bool, plan *Governa
 		id := existing.ID
 		plan.Steps = append(plan.Steps, ApplyStep{Kind: "restriction", Op: "update", Name: r.Name, ID: &id, Fields: fields})
 	}
-	if !prune {
+	if !prune || doc.Restrictions == nil {
 		return
 	}
 	for _, r := range current.Restrictions {
@@ -132,8 +132,11 @@ func (c *Client) applyRestrictions(ctx context.Context, current GovernanceDocume
 }
 
 // pruneRestrictions deletes every restriction in current that doc does not name, stopping at the first
-// delete the server holds for approval (skipped=true).
+// delete the server holds for approval (skipped=true). A doc with no restrictions section deletes none.
 func (c *Client) pruneRestrictions(ctx context.Context, current, doc GovernanceDocument, res *GovernanceApplyResult) (skipped bool, err error) {
+	if doc.Restrictions == nil {
+		return false, nil
+	}
 	keep := make(map[string]bool, len(doc.Restrictions))
 	for _, r := range doc.Restrictions {
 		keep[r.Name] = true

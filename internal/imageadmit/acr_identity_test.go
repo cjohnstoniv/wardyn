@@ -580,3 +580,70 @@ func TestReadKeepsOneCredentialChoice(t *testing.T) {
 		}
 	}
 }
+
+type hostTransport func(*http.Request) *http.Response
+
+func (f hostTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
+// A blob read with the identity follows one redirect to the hosts Azure serves blobs from, without the token; a
+// second hop, any other host and a redirected manifest read are refused before the host is asked.
+func TestACRIdentityBlobReadFollowsOnlyTheDownloadHost(t *testing.T) {
+	const reg = "myreg.azurecr.io"
+	blob := []byte("signature payload")
+	for _, tc := range []struct {
+		name, to string
+		manifest bool
+		want     bool
+	}{
+		{"storage account", "https://acct1.blob.core.windows.net/c/d?sig=x", false, true},
+		{"dedicated data endpoint", "https://myreg.eastus2.data.azurecr.io/d", false, true},
+		{"another registry's data endpoint", "https://other.eastus2.data.azurecr.io/d", false, false},
+		{"another host", "https://cdn.example.net/d", false, false},
+		{"a look-alike host", "https://acct1.blob.core.windows.net.example.net/d", false, false},
+		{"another port", "https://acct1.blob.core.windows.net:8443/d", false, false},
+		{"the same registry", "https://" + reg + "/v2/team/other/blobs/x", false, false},
+		{"a second hop", "https://acct1.blob.core.windows.net/again", false, false},
+		{"a manifest", "https://acct1.blob.core.windows.net/d", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			landed := 0
+			answer := func(r *http.Request, code int, h, v string, body []byte) *http.Response {
+				w := httptest.NewRecorder()
+				if h != "" {
+					w.Header().Set(h, v)
+				}
+				w.WriteHeader(code)
+				_, _ = w.Write(body)
+				res := w.Result()
+				res.Request = r
+				return res
+			}
+			c := NewRegistryClient(RegistryOptions{Auth: &flipSource{host: reg, repo: acrRepo}})
+			c.hc.Transport = hostTransport(func(r *http.Request) *http.Response {
+				authz := r.Header.Get("Authorization")
+				switch {
+				case strings.HasPrefix(r.URL.Path, "/v2/"+acrRepo+"/") && authz == "":
+					return answer(r, http.StatusUnauthorized, "Www-Authenticate", `Bearer realm="https://`+reg+`/oauth2/token",service="`+reg+`"`, nil)
+				case strings.HasPrefix(r.URL.Path, "/v2/"+acrRepo+"/"):
+					return answer(r, http.StatusTemporaryRedirect, "Location", tc.to, nil)
+				case r.URL.Path == "/again":
+					return answer(r, http.StatusTemporaryRedirect, "Location", "https://acct2.blob.core.windows.net/d", nil)
+				}
+				landed++
+				if authz != "" {
+					t.Errorf("%s was sent an Authorization header", r.URL.Host)
+				}
+				return answer(r, http.StatusOK, "", "", blob)
+			})
+			var err error
+			if ref := mustRef(t, reg+"/"+acrRepo+"@"+sum(imageBody)); tc.manifest {
+				_, err = c.Manifest(context.Background(), ref)
+			} else {
+				_, err = c.Blob(context.Background(), ref, Descriptor{Digest: sum(blob), Size: int64(len(blob))})
+			}
+			if tc.want && (err != nil || landed != 1) || !tc.want && (!errors.Is(err, ErrRefusedTarget) || landed != 0) {
+				t.Errorf("err = %v, %d reads at the redirect's host; want followed %v", err, landed, tc.want)
+			}
+		})
+	}
+}

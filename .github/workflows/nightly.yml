@@ -391,6 +391,21 @@ jobs:
           sudo systemctl restart docker
           docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc-trace")' >/dev/null
           go test -count=1 -run '^TestGvisorMonitorLive$' -v ./cmd/wardyn-tetragon-ingest/ 2>&1 | tee test/reports/e2e/cc2-gvisor-monitor.log
+      # Codex's own sandbox under gVisor: the real codex-cli image, held to workspace-write by the requirements file.
+      # Read-only does not start at CC2 (agentpolicy.CodexSandboxStarts), so the grep asks for workspace-write's pass
+      # and a skipped test fails the step. Never run on a hosted runner before, so a release candidate skips it.
+      - name: Codex holds to its sandbox mode at CC2
+        if: inputs.scope != 'candidate'
+        env:
+          WARDYN_TEST_DOCKER: "1"
+          WARDYN_TEST_CODEX_IMAGE: wardyn/agent-codex-cli:local
+          WARDYN_TEST_HARNESS_SANDBOX_CLASS: CC2
+        shell: bash # pipefail — see the e2e-live job above
+        run: |
+          docker build -f deploy/images/codex-cli/Dockerfile -t "$WARDYN_TEST_CODEX_IMAGE" .
+          log=test/reports/e2e/cc2-codex-sandbox.log
+          go test -tags docker -count=1 -timeout 10m -v -run '^TestHarnessSandbox_CodexHoldsToItsMode$' ./test/conformance/ 2>&1 | tee "$log"
+          grep -q -- '--- PASS: TestHarnessSandbox_CodexHoldsToItsMode/workspace-write' "$log" || { echo "::error::the Codex sandbox test did not run"; exit 1; }
       - name: Upload CC2 results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -4219,6 +4234,34 @@ jobs:
             local/evidence/cp-outage-walk-weekly/**
           if-no-files-found: error
 
+  # The tests only a Windows build has: the folder sync's record of a read-only file, and the refusal of
+  # `attach --via local`. ci.yml's cross-os job vets both packages for Windows but cannot run them. By name, not the
+  # whole packages, whose other tests were written for Linux and macOS. Never run on a hosted runner before, so it is
+  # in NOTIFY_EXEMPT (scripts/test-repo-guards.sh) and holds no release until a scheduled green.
+  windows-tests:
+    if: inputs.scope != 'candidate'
+    runs-on: windows-2025
+    # Not yet measured: a cold compile of two packages and their dependencies.
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Bounded retry of the module fetch only; go.sum verifies each module.
+      - shell: bash
+        run: for i in 1 2 3; do go mod download && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done
+      - name: Windows-only tests
+        shell: bash # pipefail — see the e2e-live job above
+        run: |
+          log="$RUNNER_TEMP/windows-tests.out"
+          go test -count=1 -timeout 10m -v -run '^(TestPass_AReadOnlyPullIsRecordedWithAWarning|TestPass_OnlyAReadOnlyRefusalSkipsTheFlush|TestAttachViaLocalRefusedOnWindows)$' ./internal/foldersync/ ./cmd/wardyn/ 2>&1 | tee "$log"
+          # A renamed test matches nothing and still passes, so count the three.
+          test "$(grep -c -- '^--- PASS: Test' "$log")" = 3
+
   # TestOutageRecover_ServerDocker_Docker (internal/api, -tags docker): a real control-plane outage of 70 minutes on the
   # Docker driver. docker-tagged-live skips it (WARDYN_TEST_REPORT_SKIP) because its go timeout and job limit are shorter.
   # Same schedule and exemption as cp-outage-weekly: not a candidate gate until a scheduled green.
@@ -4374,7 +4417,7 @@ jobs:
   # each red lane opens one issue of its own. An open one is left as it is, so a lane that stays red does not
   # add a comment every night (#4787, #4696).
   notify-unwatched-lanes:
-    needs: [e2e-live, cp-outage-compose, cp-outage-weekly, kind-outage-recover-walk, outage-recover-docker-weekly, kind-readonly-root-operator-images]
+    needs: [e2e-live, cp-outage-compose, cp-outage-weekly, kind-outage-recover-walk, outage-recover-docker-weekly, kind-readonly-root-operator-images, windows-tests]
     # main only: a workflow_dispatch on any other branch must not open an issue about main.
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04

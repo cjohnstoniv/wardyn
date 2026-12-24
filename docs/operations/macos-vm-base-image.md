@@ -111,9 +111,7 @@
    - A certificate that still reads `not_trusted` is listed in the Terminal where you started `edit-base`, with its name, subject, SHA-256 and the exact trust command.
      - Click Trust the list's CAs in the window. It opens Terminal in the guest with one such command per certificate not yet trusted. Each asks for the code, then macOS shows a dialog: enter `wardyn-admin` and the code.
      - Check each subject and SHA-256 and confirm macOS's prompt. One already trusted or listed twice is not asked for. With nothing to trust the button does nothing and says so.
-   - **Rosetta is off unless you press Install Rosetta**, for Intel-only tools. It runs Apple's installer in the guest through the prep proxy ([The prep proxy](#the-prep-proxy)).
-     - A TLS-inspecting proxy must exempt Apple's hosts (Apple support article 101555).
-     - From macOS 26.4, an Intel app's first launch shows an end-of-Rosetta notice. macOS 27 is the last release with full Rosetta.
+   - **Rosetta cannot be installed in this window yet.** Install Rosetta runs Apple's installer in the guest, but the window's only network lets nothing out ([the prep proxy](#the-prep-proxy) serves stage 2, not this window), so it answers "Rosetta was not installed". Intel-only tools do not run in the base.
    - **FileVault stays off.** The window and the recheck warn when it reads on. Turn it off in System Settings > Privacy & Security. The base is kept either way.
 5. Leave Remote Login off and add no accounts. When you are done, close the window: the guest shuts down with no dialog. If macOS still asks, click Shut Down. The window closes once the guest has shut down.
 

@@ -463,7 +463,9 @@ func (s unitSubtree) narrow(current GovernanceDocument) GovernanceDocument {
 			out.grants = append(out.grants, g)
 		}
 	}
-	out.Admins = filterKeys(current.Admins, s.names)
+	if out.Admins = filterKeys(current.Admins, s.names); out.Admins == nil && current.Admins != nil {
+		out.Admins = map[string][]GovernanceAdminSubject{}
+	}
 	out.Deciders = filterKeys(current.Deciders, s.names)
 	return out
 }

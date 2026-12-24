@@ -129,6 +129,32 @@ func TestService_AmbiguousIfGroup(t *testing.T) {
 	}
 }
 
+// A person whose sign-in stamp never landed is placed by their sign-in record, truncation included; a stamp wins
+// over the record, and another door's record is not read.
+func TestService_PlacesByTheSignInRecordWithoutAStamp(t *testing.T) {
+	pool := subjectkeytest.ThrowawayDB(t)
+	s := keydomain.NewService(pool, []string{"a", "b"})
+	set(t, s, "group", "eng", "a")
+	set(t, s, "group", "ops", "b")
+	if _, err := pool.Exec(t.Context(), `INSERT INTO principal_groups (principal, portal, groups, truncated) VALUES
+		('gina', '', '["eng"]', false), ('hal', '', '["eng"]', true), ('ivy', '', '["eng"]', false), ('jo', 'portal-1', '["eng"]', false)`); err != nil {
+		t.Fatal(err)
+	}
+	login(t, s, "ivy", false, "ops")
+	if got := domainOf(t, s, "gina"); got != "a" {
+		t.Errorf("no stamp, record in eng: %q, want a", got)
+	}
+	if _, err := s.Domain(t.Context(), "hal"); !errors.Is(err, keydomain.ErrGroupsTruncated) {
+		t.Errorf("no stamp, truncated record: %v, want ErrGroupsTruncated", err)
+	}
+	if got := domainOf(t, s, "ivy"); got != "b" {
+		t.Errorf("stamped in ops, record in eng: %q, want b", got)
+	}
+	if got := domainOf(t, s, "jo"); got != keydomain.Default {
+		t.Errorf("only a portal's record: %q, want default", got)
+	}
+}
+
 // A user assignment whose subject spells a group name is a person, not that group: it grants the
 // group's members nothing, and it is not a second group domain for them.
 func TestService_UserAssignmentNamedLikeAGroupIsNotTheGroup(t *testing.T) {

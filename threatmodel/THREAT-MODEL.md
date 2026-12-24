@@ -1294,7 +1294,8 @@ ADMIN pre-authorized** —
   - Truncating the newest rows leaves a shorter, valid chain and is likewise invisible to the
     chain alone.
   - The control against both is OFF-BOX and a separate promise: the audit-sink stream carries each
-    row's `prev_hash`/`row_hash` **for every event whose Postgres write succeeded**.
+    row's `prev_hash`/`row_hash` **for every event whose Postgres write succeeded** (the `otlp` sink
+    carries neither).
     - So a SIEM holds head hashes, and a chain no longer containing a recorded head has been
       rewritten or truncated.
   - That qualifier is a residual of its own.
