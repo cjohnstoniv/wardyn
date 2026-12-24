@@ -32,7 +32,8 @@ var errWorkloadRecordUnknown = errors.New("the outcome of the workload's record 
 const workloadHoldsReadTimeout = 5 * time.Second
 
 // recordWorkloadRun records runID, the run a launch under claimed's claim has just created, as the workload's
-// run, and returns the run it replaced for the caller to end. binding, set for a custom resource's launch, is the
+// run, and returns the run it replaced for the caller to end. A run that waited in its queue was recorded by its
+// insert (launch.RunID, store.WithWorkloadLaunch). launch.Binding, set for a custom resource's launch, is the
 // namespace binding the launch was authorised under: the record holds only while it exists
 // (store.ErrWorkloadBindingGone). Any other error may come from a commit that landed, since the record's
 // transaction returns its commit's own error, so the outcome is read back under the workload's row lock, on a
@@ -40,12 +41,15 @@ const workloadHoldsReadTimeout = 5 * time.Second
 // error; the run it replaced was owed its end in the record, so sweepWorkloadRunEnds ends it. So is a run the
 // workload took that a later launch has already replaced with a queued run: its end waits on that run, and
 // sweepWorkloadRunEnds settles it.
-func (s *Server) recordWorkloadRun(r *http.Request, ws store.WorkloadStore, claimed store.Workload, binding *uuid.UUID, runID uuid.UUID) (*uuid.UUID, error) {
+func (s *Server) recordWorkloadRun(r *http.Request, ws store.WorkloadStore, claimed store.Workload, launch *store.WorkloadLaunch, runID uuid.UUID) (*uuid.UUID, error) {
+	if launch.RunID == runID {
+		return launch.Replaced, nil
+	}
 	ctx := r.Context()
 	var prev *uuid.UUID
 	var err error
-	if binding != nil {
-		prev, err = ws.SetBoundWorkloadRun(ctx, claimed.ID, claimed.ClaimToken, claimed.Generation, runID, *binding)
+	if launch.Binding != nil {
+		prev, err = ws.SetBoundWorkloadRun(ctx, claimed.ID, claimed.ClaimToken, claimed.Generation, runID, *launch.Binding)
 	} else {
 		prev, err = ws.SetWorkloadRun(ctx, claimed.ID, claimed.ClaimToken, claimed.Generation, runID)
 	}
@@ -64,6 +68,38 @@ func (s *Server) recordWorkloadRun(r *http.Request, ws store.WorkloadStore, clai
 		return nil, nil
 	}
 	return nil, err
+}
+
+// refuseCreatedLaunch records a claimed launch's refusal by the create path. A create that failed after it queued
+// its run ended that run, already the workload's (store.WithWorkloadLaunch), so the claim is gone: the record is
+// taken back instead (store.WorkloadStore.RefuseRecordedLaunch), on a context the caller's going away does not end.
+// Either way the answer is a refusal and the launch is still owed, unless a newer launch was recorded.
+func (s *Server) refuseCreatedLaunch(r *http.Request, ws store.WorkloadStore, claimed store.Workload, launch *store.WorkloadLaunch, reason, msg string, pin *policyPinCheck) (client.WorkloadLaunch, error) {
+	out, err := s.refuseWorkloadLaunch(r, ws, claimed, reason, msg, pin)
+	if launch.RunID == uuid.Nil || out.State == client.WorkloadRefused {
+		return out, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), killCascadeTimeout)
+	defer cancel()
+	refused, rerr := ws.RefuseRecordedLaunch(ctx, *launch, store.WorkloadRefusal{Generation: claimed.Generation, Reason: reason, Message: msg, At: s.cfg.Now().UTC()})
+	if rerr != nil || !refused {
+		return out, errors.Join(err, rerr)
+	}
+	return s.refusedWorkloadLaunch(r.WithContext(ctx), claimed, &launch.RunID, reason, msg, pin), nil
+}
+
+// refusedWorkloadLaunch audits the recorded refusal of wl's launch, with a pin mismatch's two digests, and answers
+// it. runID is the run the launch queued before it was refused, nil when it stored none.
+func (s *Server) refusedWorkloadLaunch(r *http.Request, wl store.Workload, runID *uuid.UUID, reason, msg string, pin *policyPinCheck) client.WorkloadLaunch {
+	actorType, actor := workloadActorOf(r)
+	data := map[string]any{"name": wl.Name, "owner": wl.Owner, "generation": wl.Generation, "reason": reason}
+	if pin != nil && reason == reasonWorkloadPolicyPinMismatch {
+		// The pin the launch was held to and the digest its policy resolved to (stepPolicyPin).
+		data["policy_pin"] = pin.want
+		data["policy_digest"] = pin.got
+	}
+	s.recordAudit(r.Context(), s.auditEvent(runID, actorType, actor, "workload.launch_refused", workloadTarget(wl), "denied", mustJSON(data)))
+	return client.WorkloadLaunch{State: client.WorkloadRefused, Reason: reason, Message: msg}
 }
 
 // untakenWorkloadLaunch answers a claimed launch whose run, runID, recordWorkloadRun did not make the

@@ -386,8 +386,8 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 }
 
 // writeQueuedInsertFailure answers a failed queue insert and reports whether it did: a full queue, a stale
-// pool, a revoked portal, a create key another request holds, a booking whose schedule changed, or any other error;
-// nil answers nothing.
+// pool, a revoked portal, a create key another request holds, a booking whose schedule changed, a workload's launch
+// another one passed or whose binding is gone, or any other error; nil answers nothing.
 func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName string, err error) bool {
 	switch {
 	case errors.Is(err, store.ErrRunQueueFull):
@@ -406,6 +406,11 @@ func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName s
 		// Only a schedule's own booking meets it. The answer is one its sweep books and records nothing on; the claim
 		// is released, so the next tick books the slot under the schedule as it is then.
 		writeRunCreateKeyInFlight(w)
+	case errors.Is(err, store.ErrWorkloadSuperseded):
+		// Only launchClaimed meets it, and it answers from the workload's own state (refuseCreatedLaunch).
+		writeRunCreateKeyInFlight(w)
+	case errors.Is(err, store.ErrWorkloadBindingGone):
+		writeErrorReason(w, http.StatusConflict, reasonWorkloadBindingInactive, workloadBindingGoneMsg)
 	case err != nil:
 		writeServerError(w, r, "create run", err)
 	default:

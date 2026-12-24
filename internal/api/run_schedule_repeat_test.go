@@ -246,19 +246,19 @@ func (f *fakeScheduleStore) GetRun(_ context.Context, id uuid.UUID) (types.Agent
 	return run, nil
 }
 
-func (f *fakeScheduleStore) PauseRunSchedule(_ context.Context, id uuid.UUID, reason string, at time.Time) (bool, error) {
+func (f *fakeScheduleStore) PauseRunSchedule(_ context.Context, id uuid.UUID, reason string, at time.Time) (store.RunSchedule, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pauseErr != nil {
-		return false, f.pauseErr
+		return store.RunSchedule{}, false, f.pauseErr
 	}
 	sc, ok := f.rows[id]
 	if !ok || sc.PausedAt != nil {
-		return false, nil
+		return store.RunSchedule{}, false, nil
 	}
 	sc.PausedAt, sc.PausedReason = &at, reason
 	f.rows[id] = sc
-	return true, nil
+	return sc, true, nil
 }
 
 // ResumeRunSchedule is the store's resume: a paused row made active under authority taken at at and the next

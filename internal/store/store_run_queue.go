@@ -111,7 +111,8 @@ func jsonOrEmpty(raw json.RawMessage) json.RawMessage {
 // its queue row, e's component and harness snapshots and its kept drive in one transaction that holds the pool row FOR NO KEY UPDATE, the lock promotion
 // takes first, so the owner's waiting count and the insert cannot interleave with a promotion.
 // maxPerOwner <= 0 is unlimited; otherwise an owner with that many runs already waiting for the pool
-// gets ErrRunQueueFull and nothing is written. The queue row's pool and owner are the run's own.
+// gets ErrRunQueueFull and nothing is written. The queue row's pool and owner are the run's own. A workload's launch
+// is recorded in the same transaction (WithWorkloadLaunch).
 func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEntry, maxPerOwner int) (types.AgentRun, error) {
 	if r.ParentRunID != nil {
 		return types.AgentRun{}, errors.New("store: a child run is never queued")
@@ -288,7 +289,8 @@ func checkOwnerQueueRoom(ctx context.Context, tx pgx.Tx, poolID uuid.UUID, owner
 	return nil
 }
 
-// insertQueueRowAndSnapshots writes the run's queue row, then e's kept drive and its component and harness snapshots.
+// insertQueueRowAndSnapshots writes the run's queue row, then e's kept drive and its component and harness snapshots,
+// and records the run on the workload it was launched for, if any.
 func insertQueueRowAndSnapshots(ctx context.Context, tx pgx.Tx, runID uuid.UUID, r types.AgentRun, e RunQueueEntry) error {
 	if _, err := tx.Exec(ctx, `INSERT INTO run_queue (`+runQueueCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 		runID, *r.RunnerPoolID, r.CreatedBy, e.QueuedAt, e.DeadlineAt,
@@ -310,7 +312,7 @@ func insertQueueRowAndSnapshots(ctx context.Context, tx pgx.Tx, runID uuid.UUID,
 			return fmt.Errorf("store: put run harnesses: %w", err)
 		}
 	}
-	return nil
+	return recordQueuedWorkloadRun(ctx, tx, runID)
 }
 
 // QueueExit is what one exit from the queue writes besides the state. The zero value is UpdateRunStateIf(QUEUED, to).

@@ -32,6 +32,8 @@ var insertRefusals = []error{
 	store.ErrRunParentEnded,         // a child run's parent or ancestor ended, read under lock in the insert's transaction
 	store.ErrRunChildDepth,          // a child run's lineage check on the insert
 	store.ErrScheduleBookingStale,   // a booking's schedule, read under its row lock in the queue insert's transaction
+	store.ErrWorkloadSuperseded,     // a workload's launch, recorded in the queue insert's transaction
+	store.ErrWorkloadBindingGone,    // the namespace binding of that launch, locked in the same transaction
 }
 
 // insertRefusedBeforeCommit reports whether err is a run insert's refusal answered before anything commits: the

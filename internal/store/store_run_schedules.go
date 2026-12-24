@@ -148,14 +148,18 @@ func (s PG) GetRunSchedule(ctx context.Context, id uuid.UUID) (RunSchedule, erro
 	return sc, err
 }
 
-// PauseRunSchedule pauses an active schedule with reason; false when it is gone or already paused.
-func (s PG) PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE run_schedules SET paused_at = $3, paused_reason = $2 WHERE id = $1 AND paused_at IS NULL`,
-		id, reason, at)
-	if err != nil {
-		return false, fmt.Errorf("store: pause run schedule: %w", err)
+// PauseRunSchedule pauses an active schedule with reason and answers the row it wrote, a booking committed just
+// before it included; false when the schedule is gone or already paused.
+func (s PG) PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (RunSchedule, bool, error) {
+	row, err := scanRunSchedule(s.Pool.QueryRow(ctx, `UPDATE run_schedules SET paused_at = $3, paused_reason = $2
+		WHERE id = $1 AND paused_at IS NULL RETURNING `+runScheduleCols, id, reason, at))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return RunSchedule{}, false, nil
+	case err != nil:
+		return RunSchedule{}, false, fmt.Errorf("store: pause run schedule: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return row, true, nil
 }
 
 // PauseRunScheduleAsRead is PauseRunSchedule for the leader sweep: it pauses the schedule only while it still holds
