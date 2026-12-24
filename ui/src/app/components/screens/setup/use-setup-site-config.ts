@@ -26,7 +26,7 @@ export function useSetupSiteConfig(adminReads: boolean) {
   // already be stale (another tab's scm_hosts/egress_redirects save, or that
   // card's own sign_in_help_* save) and silently reverted it.
   const [siteConfigEtag, setSiteConfigEtag] = React.useState<string | null>(null);
-  // The last site-config read failed. The Host proxy editor shows it while no document has loaded yet.
+  // The last site-config read failed: Corporate network shows it and holds Next until a read lands.
   const [siteConfigFailed, setSiteConfigFailed] = React.useState(false);
 
   // Read-only fetch — the orchestrator only needs SiteConfig to derive the
@@ -36,16 +36,28 @@ export function useSetupSiteConfig(adminReads: boolean) {
   // the ETag-carrying snapshot (not plain getSiteConfig) so the write path
   // below always has the CURRENT document's ETag to send as If-Match, even
   // though most callers of reloadSiteConfig never write anything themselves.
+  // Reads overlap, so each is numbered: one that started before a newer answer or a landed save is dropped.
+  const readsStarted = React.useRef(0);
+  const readsDone = React.useRef(0);
   const reloadSiteConfig = React.useCallback(() => {
     if (!adminReads) return Promise.resolve();
+    const read = ++readsStarted.current;
+    const outdated = () => {
+      if (read <= readsDone.current) return true;
+      readsDone.current = read;
+      return false;
+    };
     return healthApi
       .getSiteConfigSnapshot()
       .then(({ siteConfig, etag }) => {
+        if (outdated()) return;
         setSiteConfig(siteConfig);
         setSiteConfigEtag(etag);
         setSiteConfigFailed(false);
       })
-      .catch(() => setSiteConfigFailed(true));
+      .catch(() => {
+        if (!outdated()) setSiteConfigFailed(true);
+      });
   }, [adminReads]);
 
   // The one write path into SiteConfig from within Getting Started — today
@@ -77,6 +89,9 @@ export function useSetupSiteConfig(adminReads: boolean) {
     async (next: SiteConfig) => {
       try {
         const result = await healthApi.putSiteConfig(next, siteConfigEtag);
+        // What is saved now, also when the read below fails.
+        readsDone.current = readsStarted.current;
+        setSiteConfig(next);
         await reloadSiteConfig();
         if (result.danglingSecretRefs.length > 0) {
           toast.warning(PROVIDERS_EXTRA.SAVED_DANGLING_REFS(result.danglingSecretRefs));
@@ -88,8 +103,9 @@ export function useSetupSiteConfig(adminReads: boolean) {
           toast.warning(PROVIDERS.SAVED_NARROWED(result.sourcesNoLongerAdmitted));
         }
       } catch (e) {
+        // Also a save with no answer may have landed.
+        await reloadSiteConfig();
         if (e instanceof HttpError && e.status === 412) {
-          await reloadSiteConfig();
           throw new Error(SITE.SAVED_ELSEWHERE);
         }
         throw e;

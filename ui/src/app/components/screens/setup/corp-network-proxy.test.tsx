@@ -23,8 +23,8 @@ import { SITE } from "../../wardyn/copy";
 import { HttpError } from "../../../lib/api/core";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { CorpNetworkStep } from "./corp-network-step";
-import type { CorpNetworkState } from "./steps";
 import { baseStatus } from "../../../lib/test-fixtures";
+import { useHeldGate, type GateFacts } from "../../../../test/held-gate";
 
 const testProxyMock = vi.fn();
 const testRedirectMock = vi.fn();
@@ -40,21 +40,18 @@ vi.mock("../../../lib/api/secrets", () => ({
   secrets: { setSecret: (...a: unknown[]) => setSecretMock(...a) },
 }));
 
-// The zero-value gate: nothing probed yet. Most tests don't care about gate
-// reporting, so this keeps their props terse; the tests that DO care pass
-// their own gate/onGateChange override.
-type GateSlice = Pick<CorpNetworkState, "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes">;
-function unsetGate(): GateSlice {
-  return { probeRunning: false, customDraft: "", redirectProbes: {} };
-}
 
 // Stateful mini-orchestrator: customDraft (and the rest of the gate slice) is
 // CONTROLLED from setup-screen in the real app — typing in the custom field
-// only works when onGateChange patches loop back into `gate`. Every patch is
-// also forwarded to the test's own spy when one was passed.
-function Harness(props: Partial<ComponentProps<typeof CorpNetworkStep>>) {
+// only works when onGateChange loops back into `gate`. Every change is
+// also reported to the test's own spy, as facts, when one was passed.
+type StepProps = Partial<Omit<ComponentProps<typeof CorpNetworkStep>, "gate" | "onGateChange">> & {
+  gate?: Partial<GateFacts>;
+  onGateChange?: (facts: GateFacts) => void;
+};
+function Harness(props: StepProps) {
   const { gate: initial, onGateChange: spy, ...rest } = props;
-  const [gate, setGate] = React.useState<GateSlice>({ ...unsetGate(), ...initial });
+  const held = useHeldGate(rest.siteConfig ?? null, initial, spy);
   return (
     <CorpNetworkStep
       status={baseStatus()}
@@ -62,16 +59,12 @@ function Harness(props: Partial<ComponentProps<typeof CorpNetworkStep>>) {
       reloadSiteConfig={vi.fn().mockResolvedValue(undefined)}
       saveSiteConfig={vi.fn().mockResolvedValue(undefined)}
       {...rest}
-      gate={gate}
-      onGateChange={(patch) => {
-        spy?.(patch);
-        setGate((g) => ({ ...g, ...patch }));
-      }}
+      {...held}
     />
   );
 }
 
-function renderStep(props: Partial<ComponentProps<typeof CorpNetworkStep>> = {}) {
+function renderStep(props: StepProps = {}) {
   const saveSiteConfig = vi.fn().mockResolvedValue(undefined);
   const reloadSiteConfig = vi.fn().mockResolvedValue(undefined);
   const utils = render(
@@ -587,13 +580,13 @@ describe("Custom-URL block — only after a blocked result, weaker claim on a pa
     // operator is mid-recovery, not starting over.
     expect(screen.getByText("Blocked")).toBeInTheDocument();
     expect(screen.getByText(T.TEST_BLOCKED)).toBeInTheDocument();
-    // No verdict was observed, so no proxyProbe patch ever reports upward
+    // No verdict was observed, so the held one never changes
     // (customDraft keystrokes and the probeRunning window do, and should). The window opened and
     // closed, so the loop below has real calls to look at.
-    expect(onGateChange).toHaveBeenCalledWith({ probeRunning: true });
-    expect(onGateChange).toHaveBeenCalledWith({ probeRunning: false });
+    expect(onGateChange).toHaveBeenCalledWith(expect.objectContaining({ probeRunning: true }));
+    expect(onGateChange).toHaveBeenLastCalledWith(expect.objectContaining({ probeRunning: false }));
     for (const call of onGateChange.mock.calls) {
-      expect(call[0]).not.toHaveProperty("proxyProbe");
+      expect((call[0] as GateFacts).proxyProbe).toMatchObject({ state: "blocked" });
     }
   });
 

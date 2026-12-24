@@ -566,6 +566,17 @@ describe("corp_network gate — corpNetworkGate drives the footer (head/reason/a
     expect(corpNetworkGate(corpNetwork, two).head).toBe(T.GATE_HEAD_EGRESS_UNTESTED);
   });
 
+  it("settings that could not be read hold Next and the badge, whatever was tested before", () => {
+    const status = baseStatus();
+    const readiness = deriveReadiness(status);
+    for (const proxyProbe of [reached, notRun]) {
+      const corpNetwork = { ...unset, configUnread: true, proxyProbe };
+      expect(corpNetworkGate(corpNetwork, [])).toMatchObject({ on: false, head: T.GATE_HEAD_CONFIG_UNREAD });
+      expect(stepBadges(status, readiness, [], 0, corpNetwork).corp_network).toEqual({ text: "Settings not loaded", tone: "warning" });
+      expect(stepDone(status, readiness, [], 0, corpNetwork).corp_network).toBe(false);
+    }
+  });
+
   it("failing rows are NAMED, all at once, with an Open-Egress action — a bypassed and a blocked redirect both count", () => {
     const status = baseStatus();
     const readiness = deriveReadiness(status);

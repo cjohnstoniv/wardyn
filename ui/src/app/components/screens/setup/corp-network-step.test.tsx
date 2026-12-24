@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as React from "react";
 import type { ComponentProps } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
@@ -20,8 +19,8 @@ import {
   proxyDetected,
   type CorpStepActions,
 } from "./corp-network-step";
-import type { CorpNetworkState } from "./steps";
 import { baseStatus } from "../../../lib/test-fixtures";
+import { useHeldGate, type GateFacts } from "../../../../test/held-gate";
 import { SITE } from "../../wardyn/copy";
 import { setField } from "../../../../test/set-field";
 
@@ -43,21 +42,18 @@ vi.mock("../../../lib/api/secrets", () => ({
   secrets: { setSecret: (...a: unknown[]) => setSecretMock(...a) },
 }));
 
-// The zero-value gate: nothing probed yet. Most tests don't care about gate
-// reporting, so this keeps their props terse; the tests that DO care pass
-// their own gate/onGateChange override.
-type GateSlice = Pick<CorpNetworkState, "proxyProbe" | "probeRunning" | "customDraft" | "redirectProbes">;
-function unsetGate(): GateSlice {
-  return { probeRunning: false, customDraft: "", redirectProbes: {} };
-}
 
 // Stateful mini-orchestrator: customDraft (and the rest of the gate slice) is
 // CONTROLLED from setup-screen in the real app — typing in the custom field
-// only works when onGateChange patches loop back into `gate`. Every patch is
-// also forwarded to the test's own spy when one was passed.
-function Harness(props: Partial<ComponentProps<typeof CorpNetworkStep>>) {
+// only works when onGateChange loops back into `gate`. Every change is
+// also reported to the test's own spy, as facts, when one was passed.
+type StepProps = Partial<Omit<ComponentProps<typeof CorpNetworkStep>, "gate" | "onGateChange">> & {
+  gate?: Partial<GateFacts>;
+  onGateChange?: (facts: GateFacts) => void;
+};
+function Harness(props: StepProps) {
   const { gate: initial, onGateChange: spy, ...rest } = props;
-  const [gate, setGate] = React.useState<GateSlice>({ ...unsetGate(), ...initial });
+  const held = useHeldGate(rest.siteConfig ?? null, initial, spy);
   return (
     <CorpNetworkStep
       status={baseStatus()}
@@ -65,16 +61,12 @@ function Harness(props: Partial<ComponentProps<typeof CorpNetworkStep>>) {
       reloadSiteConfig={vi.fn().mockResolvedValue(undefined)}
       saveSiteConfig={vi.fn().mockResolvedValue(undefined)}
       {...rest}
-      gate={gate}
-      onGateChange={(patch) => {
-        spy?.(patch);
-        setGate((g) => ({ ...g, ...patch }));
-      }}
+      {...held}
     />
   );
 }
 
-function renderStep(props: Partial<ComponentProps<typeof CorpNetworkStep>> = {}) {
+function renderStep(props: StepProps = {}) {
   const saveSiteConfig = vi.fn().mockResolvedValue(undefined);
   const reloadSiteConfig = vi.fn().mockResolvedValue(undefined);
   const utils = render(
@@ -253,7 +245,7 @@ describe("Test probes — real states, never a fake pass, running disables+relab
     testProxyMock.mockRejectedValueOnce(new Error("503 restarting"));
     const onGateChange = vi.fn();
     renderStep({
-      gate: { ...unsetGate(), proxyProbe: { state: "reached", detail: T.TEST_OK } },
+      gate: { proxyProbe: { state: "reached", detail: T.TEST_OK } },
       onGateChange,
     });
     expect(screen.getByText("Reached · via proxy")).toBeInTheDocument();

@@ -16,6 +16,7 @@ import type { SiteConfig } from "../../../lib/types";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { CorpNetworkStep } from "./corp-network-step";
 import { baseStatus } from "../../../lib/test-fixtures";
+import { heldGate } from "../../../../test/held-gate";
 import { setField } from "../../../../test/set-field";
 import { SITE } from "../../wardyn/copy";
 
@@ -38,7 +39,7 @@ function renderEgress(
           siteConfigFailed={load.failed}
           reloadSiteConfig={load.reload ?? vi.fn().mockResolvedValue(undefined)}
           saveSiteConfig={saveSiteConfig}
-          gate={{ probeRunning: false, customDraft: "", redirectProbes: {} }}
+          gate={heldGate()}
           onGateChange={vi.fn()}
           tab="egress"
         />

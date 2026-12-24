@@ -107,6 +107,9 @@ export const T = {
   GATE_HEAD_NOT_RUN: "The probe never started",
   GATE_HEAD_TIMED_OUT: "The probe never reported back",
   GATE_HEAD_CUSTOM_ON: "Passing on a weaker proof",
+  GATE_HEAD_CONFIG_UNREAD: "The saved settings couldn't be loaded",
+  GATE_CONFIG_UNREAD:
+    "Try again above. A test counts only for the settings as saved, so this step waits until they load.",
   GATE_EGRESS_UNTESTED:
     "Every configured redirect has to prove reached before this step hands off — test the rows above, or remove them.",
   GATE_BLOCKED:
