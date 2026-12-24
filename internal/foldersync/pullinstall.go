@@ -88,8 +88,8 @@ func (sy *Syncer) moveToTrash(rel string, walked *syncFile) error {
 	if !sy.unchangedLocally(rel, walked) {
 		return errSavedLocally
 	}
-	trash := filepath.Join(sy.Opts.Trash, filepath.FromSlash(rel))
-	if err := copyToTrash(sy.Root, rel, trash); err != nil {
+	trash, err := copyToTrash(sy.Root, rel, filepath.Join(sy.Opts.Trash, filepath.FromSlash(rel)))
+	if err != nil {
 		return err
 	}
 	deleteLooked()
@@ -122,23 +122,33 @@ func (sy *Syncer) putBack(aside, rel string, err error) error {
 	return err
 }
 
-// copyToTrash copies the laptop file name into dst, a new file outside the root.
-func copyToTrash(root *os.Root, name, dst string) error {
+// copyToTrash copies the laptop file name into dst, a new file outside the root, and answers where the copy is:
+// a watch deletes one path more than once into the same folder, so a later copy is dst.2, dst.3 and so on.
+func copyToTrash(root *os.Root, name, dst string) (string, error) {
 	src, err := openFileIn(root, name, os.O_RDONLY)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer src.Close()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
+		return "", err
 	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	kept := dst
+	out, err := os.OpenFile(kept, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	for n := 2; errors.Is(err, fs.ErrExist); n++ {
+		kept = fmt.Sprintf("%s.%d", dst, n)
+		out, err = os.OpenFile(kept, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	_, err = io.Copy(out, src)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	if err != nil {
+		_ = os.Remove(kept) // the next pass copies it again
+		return "", err
+	}
+	return kept, nil
 }
