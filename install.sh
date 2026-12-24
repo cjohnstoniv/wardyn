@@ -306,6 +306,25 @@ fi
 mkdir -p "$HOME_DIR"
 cd "$HOME_DIR"
 
+# One run at a time in one install root. A run first leaves a file named after its process, then looks for others,
+# so of two that start together neither can miss the other. macOS has no flock(1). A run that was killed leaves its
+# file behind: it counts only while that process exists and still has the program name written in the file.
+run_name() { ps -p "$1" -o comm= 2>/dev/null || true; }
+RUN_FILE=".install-run.$$"
+run_name "$$" > "${RUN_FILE}" || die "could not write in ${HOME_DIR}"
+trap 'rm -f "${RUN_FILE}"' EXIT
+for other in .install-run.*; do
+  pid=${other#.install-run.}
+  [ "${pid}" != "$$" ] || continue
+  was=$(cat "${other}" 2>/dev/null) || was=""
+  now=$(run_name "${pid}")
+  if { [ -n "${now}" ] || kill -0 "${pid}" 2>/dev/null; } \
+     && { [ -z "${was}" ] || [ -z "${now}" ] || [ "${was}" = "${now}" ]; }; then
+    die "another run of this installer (process ${pid}) is working in ${HOME_DIR}. Let it finish, then run this again."
+  fi
+  rm -f "${other}"
+done
+
 # REFUSALS COME FIRST — before the compose file is overwritten at the new tag
 # and before .env is touched — so a refusal leaves the box exactly as it was
 # found. This one used to run AFTER both rewrites, which left a stopped upgrade
@@ -393,6 +412,7 @@ on_exit() {
   [ -z "${REPLACING}" ] || put_back
   [ -z "${NEW_DIR}" ] || rm -rf "${NEW_DIR}"
   [ -n "${KEEP_PREV}" ] || rm -f "${PREV_ENV}" "${PREV_COMPOSE}"
+  rm -f "${RUN_FILE}"
 }
 trap on_exit EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP  # dash runs no EXIT trap on a signal
@@ -626,15 +646,25 @@ echo "                 tag. Nothing here checks a signature; the cosign steps ar
 
 # The database password. The compose file's default is published, and a data volume keeps the password it was
 # created with, whatever .env says. So the running database is changed first, over the image's trusted loopback,
-# and .env records the value only then. On a failure both keep the old one, and the next run tries again.
+# and .env records the value only then. The value waits in PG_PENDING until .env has it, so a run that stops
+# anywhere in between is finished by the next one, with the same value.
 unset WARDYN_PG_PASSWORD  # compose would take it over the value in .env
+PG_PENDING=.env.pg-password
+if [ -n "$(env_get WARDYN_PG_PASSWORD)" ]; then
+  rm -f "${PG_PENDING}"
 # A release before this one has no such variable in its compose file, and must keep the default.
-if grep -q WARDYN_PG_PASSWORD docker-compose.yaml && [ -z "$(env_get WARDYN_PG_PASSWORD)" ]; then
+elif grep -q WARDYN_PG_PASSWORD docker-compose.yaml; then
   say "Setting this install's database password"
-  PG_PASS=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  PG_PASS=$(cat "${PG_PENDING}" 2>/dev/null) || PG_PASS=""
+  # Only a value this script wrote goes into the SQL below.
+  if ! printf '%s' "${PG_PASS}" | grep -qxE '[0-9a-f]{48}' || [ "${#PG_PASS}" -ne 48 ]; then
+    PG_PASS=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  fi
   pg_set=""
-  if [ "${#PG_PASS}" -eq 48 ] && cp -p .env "${NEW_DIR}/env" \
-     && printf 'WARDYN_PG_PASSWORD=%s\n' "${PG_PASS}" >> "${NEW_DIR}/env" \
+  # NEW_DIR is 0700. Both files get their whole content there, and a rename puts each one in place.
+  if [ "${#PG_PASS}" -eq 48 ] && ( umask 077; printf '%s\n' "${PG_PASS}" > "${NEW_DIR}/pg" ) \
+     && cp -p .env "${NEW_DIR}/env" && printf 'WARDYN_PG_PASSWORD=%s\n' "${PG_PASS}" >> "${NEW_DIR}/env" \
+     && mv -f "${NEW_DIR}/pg" "${PG_PENDING}" \
      && docker compose up -d --no-build postgres; then
     tries=0
     while [ -z "${pg_set}" ] && [ "${tries}" -lt 60 ]; do
@@ -644,8 +674,9 @@ if grep -q WARDYN_PG_PASSWORD docker-compose.yaml && [ -z "$(env_get WARDYN_PG_P
       else tries=$((tries + 1)); sleep 1; fi
     done
   fi
-  if [ -n "${pg_set}" ]; then mv -f "${NEW_DIR}/env" .env
-  else say "Could not set it — the database keeps the password it has. Re-run this installer to try again"; fi
+  if [ -z "${pg_set}" ]; then say "Could not set it — the database keeps the password it has. Re-run this installer to try again"
+  elif mv -f "${NEW_DIR}/env" .env; then rm -f "${PG_PENDING}"
+  else die "the database has its new password but ${HOME_DIR}/.env could not be written. Fix that and re-run this installer: it finishes the change."; fi
 fi
 
 # --no-build is the guarantee: the compose file carries build stanzas for

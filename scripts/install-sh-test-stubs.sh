@@ -15,6 +15,7 @@ make_stubs() {
   cat > "${bin}/docker" <<'EOF'
 #!/usr/bin/env bash
 state="$(dirname "$0")/state"
+. "${state}/stop-at.sh"
 case "$1" in
   info) exit 0 ;;
   compose)
@@ -38,13 +39,17 @@ case "$1" in
         exit 0 ;;
       pull)
         echo "compose $*" >> "${state}/compose.log"
+        if [ -f "${state}/pull-waits" ]; then
+          : > "${state}/pull-waiting"
+          for _ in $(seq 300); do [ -f "${state}/pull-waits" ] || break; sleep 0.1; done
+        fi
         if [ -f "${state}/pull-fails" ]; then : > "${state}/pull-failed"; echo "failed to pull: no space left on device" >&2; exit 1; fi
         exit 0 ;;
       exec)
         # state/pg-fails is a database that never answers.
         echo "compose $*" >> "${state}/compose.log"
         if [ -f "${state}/pg-fails" ]; then exit 2; fi
-        cat >> "${state}/pg.sql"; exit 0 ;;
+        stop_at sql-before; cat >> "${state}/pg.sql"; stop_at sql-after; exit 0 ;;
       logs) echo "wardynd | FATAL: migration 0060 failed: constraint violated"; exit 0 ;;
       *) exit 0 ;;
     esac ;;
@@ -117,7 +122,21 @@ EOF
 #!/usr/bin/env bash
 state="$(dirname "$0")/state"
 if [ -f "${state}/mv-fails" ] && [ -f "${state}/pull-failed" ]; then echo "mv: cannot move: no space left on device" >&2; exit 1; fi
-exec "$(PATH=/usr/bin:/bin command -v mv)" "$@"
+. "${state}/stop-at.sh"
+case "$*" in */pg\ *) step=pending ;; */env\ .env) step=publish ;; *) step=other ;; esac
+stop_at "${step}-before"
+"$(PATH=/usr/bin:/bin command -v mv)" "$@" || exit
+stop_at "${step}-after"
+EOF
+  # stop_at STEP: when state/stop-at is "STEP SIGNAL", the running install.sh gets SIGNAL here, once, and the
+  # command it was waiting for fails. SIGNAL 0 is a command that only fails.
+  cat > "${bin}/state/stop-at.sh" <<'EOF'
+stop_at() {
+  [ "$(cut -d' ' -f1 "${state}/stop-at" 2>/dev/null)" = "$1" ] || return 0
+  sig="$(cut -d' ' -f2 "${state}/stop-at")"; rm "${state}/stop-at"
+  for f in .install-run.*; do kill -s "${sig}" "${f##*.}"; done
+  exit 1
+}
 EOF
   case "${mode}" in
     no-sha256sum)

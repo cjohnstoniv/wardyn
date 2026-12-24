@@ -12,6 +12,7 @@
 #           and does not claim a restore when there was no compose file
 #   T18e-f  a compose download cut short changes nothing, and a failure after the swap puts both files back
 #   T19*    the database password is set in the database before .env records it, and never half-set
+#   T19e-g  a run stopped at any step of that change is finished by the next one, and two runs never overlap
 #   T20     a wardynd or proxy pin on another registry is kept
 # Exit 0 = every case held, 1 = at least one failed.
 set -u
@@ -283,6 +284,54 @@ t="T19d a release whose compose file has no password variable keeps its default"
 d="${WORK}/t19d"; upgrade_fixture "${d}"
 if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh failed"
 elif [ -e "${d}/bin/state/pg.sql" ] || grep -q WARDYN_PG_PASSWORD "${d}/home/.wardyn/.env"; then fail "${t}" "the password was changed"
+else pass "${t}"; fi
+
+# db_pass STATE: the password the stub database has now. No such line means the one its volume was created with.
+db_pass() { sed -n "s/^ALTER ROLE wardyn PASSWORD '\(.*\)';\$/\1/p" "$1/pg.sql" 2>/dev/null | tail -1; }
+for sig in KILL TERM 0; do
+  for step in pending-before pending-after sql-before sql-after publish-before publish-after; do
+    for kind in upgrade fresh; do
+      [ "${kind}/${sig}" != fresh/TERM ] && [ "${kind}/${sig}" != fresh/0 ] || continue
+      t="T19e a ${kind} install stopped at ${step} (signal ${sig}) is finished by the next run"
+      d="${WORK}/t19e-${sig}-${step}-${kind}"; h="${d}/home/.wardyn"; upgrade_fixture "${d}"; : > "${d}/bin/state/pg-compose"
+      [ "${kind}" = upgrade ] || rm "${h}/.env"
+      printf '#!/bin/sh\n' > "${d}/bin/sleep"; chmod +x "${d}/bin/sleep"
+      echo "${step} ${sig}" > "${d}/bin/state/stop-at"
+      run_install "${d}/bin" "${d}/home" 2>/dev/null; rc=$?
+      cp "${d}/home/install.out" "${d}/first.out"
+      db="$(db_pass "${d}/bin/state")"; env="$(env_val "${h}/.env" WARDYN_PG_PASSWORD)"
+      if [ -e "${d}/bin/state/stop-at" ] || { [ "${sig}" != 0 ] && [ "${rc}" = 0 ]; }; then fail "${t}" "the run was not stopped (exit ${rc})"; continue; fi
+      if [ -n "${env}" ] && [ "${env}" != "${db}" ]; then fail "${t}" ".env has a password the database does not have"; continue; fi
+      if [ -n "${db}" ] && [ -z "${env}" ] && [ "$(cat "${h}/.env.pg-password")" != "${db}" ]; then fail "${t}" "the database's password was not kept"; continue; fi
+      if [ -e "${h}/.env.pg-password" ] && [ "$(stat -c %a "${h}/.env.pg-password")" != 600 ]; then fail "${t}" "the kept password is mode $(stat -c %a "${h}/.env.pg-password")"; continue; fi
+      if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "the next run failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; continue; fi
+      now="$(db_pass "${d}/bin/state")"; env="$(env_val "${h}/.env" WARDYN_PG_PASSWORD)"
+      if [ -z "${env}" ] || [ "${env}" != "${now}" ]; then fail "${t}" ".env and the database still differ"
+      elif [ -n "${db}" ] && [ "${now}" != "${db}" ]; then fail "${t}" "the next run did not use the password the database already had"
+      elif ls -A "${h}" | grep -q 'pg-password\|install-run'; then fail "${t}" "left behind: $(ls -A "${h}" | tr '\n' ' ')"
+      elif grep -qF "${env}" "${d}/first.out" "${d}/home/install.out" "${d}/bin/state/compose.log"; then fail "${t}" "the password is in the output or on a command line"
+      else pass "${t}"; fi
+    done
+  done
+done
+
+t="T19f a run started while another is working is refused and changes nothing"
+d="${WORK}/t19f"; h="${d}/home/.wardyn"; upgrade_fixture "${d}"; : > "${d}/bin/state/pg-compose"; : > "${d}/bin/state/pull-waits"
+run_install "${d}/bin" "${d}/home" & first=$!
+for _ in $(seq 100); do [ -e "${d}/bin/state/pull-waiting" ] && break; sleep 0.1; done
+mkdir "${d}/second"; before="$(ls -A "${h}"; cat "${h}/.env")"
+WHOMEX=none run_install "${d}/bin" "${d}/second" WARDYN_HOME="${h}"; rc=$?
+after="$(ls -A "${h}"; cat "${h}/.env")"
+rm "${d}/bin/state/pull-waits"; wait "${first}"; rc1=$?
+if [ "${rc}" = 0 ] || ! grep -q 'another run of this installer' "${d}/second/install.out"; then fail "${t}" "exit ${rc}: $(tail -1 "${d}/second/install.out")"
+elif [ "${before}" != "${after}" ]; then fail "${t}" "the refused run changed the install"
+elif [ "${rc1}" != 0 ] || [ -z "$(db_pass "${d}/bin/state")" ] || [ "$(env_val "${h}/.env" WARDYN_PG_PASSWORD)" != "$(db_pass "${d}/bin/state")" ]; then fail "${t}" "the first run did not finish: $(tail -1 "${d}/home/install.out")"
+else pass "${t}"; fi
+
+t="T19g a leftover run file whose process number now belongs to another program does not block"
+d="${WORK}/t19g"; upgrade_fixture "${d}"; echo some-other-program > "${d}/home/.wardyn/.install-run.$$"
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "refused: $(tail -1 "${d}/home/install.out")"
+elif ls -A "${d}/home/.wardyn" | grep -q install-run; then fail "${t}" "the leftover is still there"
 else pass "${t}"; fi
 
 t="T20 an upgrade keeps a wardynd or proxy pin on another registry and says so"

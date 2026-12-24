@@ -3322,6 +3322,7 @@ Other changes:
 ### `WARDYN_PG_PASSWORD`
 
 - `install.sh` sets a random one in the running database, then writes it to `~/.wardyn/.env`. It does this on a fresh install and on the first upgrade that finds none there.
+- A run that stops in between leaves the value in `~/.wardyn/.env.pg-password` (`0600`), and the next run finishes the change with it. A second run in the same install root is refused while one is working.
 - Every other compose stack keeps the published `wardyn-dev`: a checkout, whose [`scripts/run-host.sh`](../scripts/run-host.sh) uses it too, and the desktop tier, which does not publish the Postgres port.
 - To change it by hand, run `docker exec wardyn-postgres psql -U wardyn -c "ALTER ROLE wardyn PASSWORD '<new>'"`, set the same value in `.env`, then `docker compose up -d`.
 
