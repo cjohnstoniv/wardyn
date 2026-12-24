@@ -20,17 +20,17 @@ const MAX_BACKOFF_MS = 30_000;
 // answer this soon after a Wardyn stop: the pane snapshot row is written a
 // moment after the run reaches STOPPED.
 const SAVING_WINDOW_MS = 60_000;
-// A final stdout row that is incomplete or a gap is read again this many times, backing off like a blip; after that the
+// A final row the server may still replace is read again this many times, backing off like a blip; after that the
 // Output tab offers Refresh while the row is still replaceable.
 const MAX_RECHECKS = 5;
 
 /**
- * A final stdout row the server may still replace with a later complete capture of the same run: the wire
- * marks it complete with `incomplete` or `capture_gap` set (the store replaces exactly these rows). A recording
- * row or a pane snapshot is never replaced this way.
+ * A final row the server may still replace: a stdout row marked `incomplete` or `capture_gap`, which a later complete
+ * capture of the same run replaces, or a recording row a later upload can still change (`flushed` false; an older
+ * server does not say, and its row is left alone). A pane snapshot is never replaced this way.
  */
 export function replaceable(o: RunOutput): boolean {
-  return o.complete && o.source === "stdout" && (o.incomplete || o.capture_gap);
+  return o.complete && ((o.source === "stdout" && (o.incomplete || o.capture_gap)) || (o.source === "recording" && o.flushed === false));
 }
 
 /**
