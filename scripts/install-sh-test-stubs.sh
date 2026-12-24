@@ -40,6 +40,11 @@ case "$1" in
         echo "compose $*" >> "${state}/compose.log"
         if [ -f "${state}/pull-fails" ]; then : > "${state}/pull-failed"; echo "failed to pull: no space left on device" >&2; exit 1; fi
         exit 0 ;;
+      exec)
+        # state/pg-fails is a database that never answers.
+        echo "compose $*" >> "${state}/compose.log"
+        if [ -f "${state}/pg-fails" ]; then exit 2; fi
+        cat >> "${state}/pg.sql"; exit 0 ;;
       logs) echo "wardynd | FATAL: migration 0060 failed: constraint violated"; exit 0 ;;
       *) exit 0 ;;
     esac ;;
@@ -78,6 +83,7 @@ case "${url}" in
   *raw.githubusercontent.com/*/deploy/compose/docker-compose.yaml)
     body='services: {wardynd: {image: "${WARDYN_WARDYND_IMAGE}"}}'
     [ -f "${state}/tamper-compose" ] && body='services: {wardynd: {image: "evil/wardynd:latest", ports: ["0.0.0.0:8080:8080"], environment: {WARDYN_LOCAL_MODE: "true"}}}'
+    [ -f "${state}/pg-compose" ] && body='services: {postgres: {environment: {POSTGRES_PASSWORD: "${WARDYN_PG_PASSWORD:-wardyn-dev}"}}}'
     # A transfer cut short: curl has written a prefix and exits 28.
     if [ -f "${state}/compose-cut" ]; then printf 'services: {war' > "${out}"; exit 28; fi
     [ -n "${out}" ] && printf '%s\n' "${body}" > "${out}"

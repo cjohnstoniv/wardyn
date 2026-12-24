@@ -11,6 +11,8 @@
 #   T18b-d  a failed image pull puts .env and docker-compose.yaml back, keeps a copy it cannot put back,
 #           and does not claim a restore when there was no compose file
 #   T18e-f  a compose download cut short changes nothing, and a failure after the swap puts both files back
+#   T19*    the database password is set in the database before .env records it, and never half-set
+#   T20     a wardynd or proxy pin on another registry is kept
 # Exit 0 = every case held, 1 = at least one failed.
 set -u
 
@@ -253,6 +255,43 @@ for row in 'T18e|a compose download cut short changes nothing|could not fetch th
     fail "${t}" "something was left behind: $(ls -A "${d}/home/.wardyn" | tr '\n' ' ')"
   else pass "${t}"; fi
 done
+
+# An existing data volume keeps the password it was created with, so .env may name a new one only after the running
+# database has taken it, and wardynd must not start in between.
+for t in "T19a an upgrade sets the database password" "T19b a fresh install sets the database password"; do
+  d="${WORK}/${t%% *}"; upgrade_fixture "${d}"; : > "${d}/bin/state/pg-compose"
+  [ "${t%% *}" = T19a ] || rm "${d}/home/.wardyn/.env"
+  if ! run_install "${d}/bin" "${d}/home" WARDYN_PG_PASSWORD=from-the-shell; then fail "${t}" "install.sh failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; continue; fi
+  pw="$(env_val "${d}/home/.wardyn/.env" WARDYN_PG_PASSWORD)"
+  steps="$(sed -nE 's/^compose (up|exec|pull).*/\1/p' "${d}/bin/state/compose.log" | tr '\n' ' ')"
+  if ! printf '%s' "${pw}" | grep -qE '^[0-9a-f]{48}$'; then fail "${t}" ".env has the password '${pw}'"
+  elif [ "$(cat "${d}/bin/state/pg.sql")" != "ALTER ROLE wardyn PASSWORD '${pw}';" ]; then fail "${t}" "the database was sent: $(cat "${d}/bin/state/pg.sql")"
+  elif [ "${steps}" != 'pull up exec up ' ]; then fail "${t}" "the steps ran as: ${steps}"
+  elif [ "$(stat -c %a "${d}/home/.wardyn/.env")" != 600 ]; then fail "${t}" ".env is mode $(stat -c %a "${d}/home/.wardyn/.env")"
+  elif ! run_install "${d}/bin" "${d}/home" || [ "$(grep -c . "${d}/bin/state/pg.sql")" != 1 ] || [ "$(env_val "${d}/home/.wardyn/.env" WARDYN_PG_PASSWORD)" != "${pw}" ]; then
+    fail "${t}" "a second run changed the password again"
+  else pass "${t}"; fi
+done
+t="T19c a database that does not take the password leaves .env without one and the stack still starts"
+d="${WORK}/t19c"; upgrade_fixture "${d}"; : > "${d}/bin/state/pg-compose"; : > "${d}/bin/state/pg-fails"
+printf '#!/bin/sh\n' > "${d}/bin/sleep"; chmod +x "${d}/bin/sleep"
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"
+elif grep -q WARDYN_PG_PASSWORD "${d}/home/.wardyn/.env"; then fail "${t}" ".env names a password the database does not have"
+elif ! grep -q 'Could not set it' "${d}/home/install.out"; then fail "${t}" "nothing said so"
+else pass "${t}"; fi
+t="T19d a release whose compose file has no password variable keeps its default"
+d="${WORK}/t19d"; upgrade_fixture "${d}"
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh failed"
+elif [ -e "${d}/bin/state/pg.sql" ] || grep -q WARDYN_PG_PASSWORD "${d}/home/.wardyn/.env"; then fail "${t}" "the password was changed"
+else pass "${t}"; fi
+
+t="T20 an upgrade keeps a wardynd or proxy pin on another registry and says so"
+d="${WORK}/t20"; upgrade_fixture "${d}" 'WARDYN_WARDYND_IMAGE="mirror.example/wardynd:0.6.5"' 'WARDYN_PROXY_IMAGE=mirror.example/wardyn-proxy@sha256:aa'
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"
+elif ! grep -qx 'WARDYN_WARDYND_IMAGE="mirror.example/wardynd:0.6.5"' "${d}/home/.wardyn/.env" || ! grep -qx 'WARDYN_PROXY_IMAGE=mirror.example/wardyn-proxy@sha256:aa' "${d}/home/.wardyn/.env"; then
+  fail "${t}" "a pin changed: $(grep _IMAGE= "${d}/home/.wardyn/.env" | tr '\n' ' ')"
+elif [ "$(grep -c 'Kept WARDYN_.*_IMAGE=mirror.example' "${d}/home/install.out")" != 2 ]; then fail "${t}" "the kept pins were not both named"
+else pass "${t}"; fi
 
 echo
 echo "passed=${#PASSED[@]} failed=${#FAILED[@]} skipped=${#SKIPPED[@]}"
