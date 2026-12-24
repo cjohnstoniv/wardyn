@@ -125,7 +125,7 @@ func (s *Server) revokeRunner(ctx context.Context, id uuid.UUID, actorType types
 	if !ok {
 		return store.RunnerRevocation{}, 0, errRunnerRevokeUnavailable
 	}
-	s.unrouteRunner(id)
+	routed, wasRouted := s.unrouteRunner(id)
 	live, lerr := st.ListLiveRunnerRuns(ctx, id)
 	if lerr != nil {
 		slog.WarnContext(ctx, "wardynd: could not list a revoked runner's runs; revoking without fencing their command starts",
@@ -136,7 +136,11 @@ func (s *Server) revokeRunner(ctx context.Context, id uuid.UUID, actorType types
 	release()
 	if err != nil {
 		if cur, gerr := st.GetRunner(context.WithoutCancel(ctx), id); gerr == nil && cur.State == types.RunnerClaimed {
-			s.runnerEndpoint(id)
+			if wasRouted {
+				s.rerouteRunner(id, routed)
+			} else {
+				s.runnerEndpoint(id)
+			}
 		}
 		return store.RunnerRevocation{}, 0, err
 	}
@@ -317,8 +321,8 @@ func (s *Server) revokedRunKillTail(ctx context.Context, k store.RunnerKilledRun
 	return errors.New("run kill cascade incomplete for " + k.ID.String())
 }
 
-// unrouteRunner forgets the runner's endpoint and removes it from the orchestrator.
-func (s *Server) unrouteRunner(id uuid.UUID) {
+// unrouteRunner forgets the runner's endpoint, removes it from the orchestrator and returns it.
+func (s *Server) unrouteRunner(id uuid.UUID) (runnerEndpoint, bool) {
 	s.runnerStreams.subsMu.Lock()
 	ep, ok := s.runnerStreams.subs[id]
 	delete(s.runnerStreams.subs, id)
@@ -326,5 +330,20 @@ func (s *Server) unrouteRunner(id uuid.UUID) {
 	s.runnerStreams.subsMu.Unlock()
 	if reg, isReg := s.cfg.Runner.(substrateRegistry); ok && isReg {
 		reg.Remove(ep.sub)
+	}
+	return ep, ok
+}
+
+// rerouteRunner puts back ep, the endpoint unrouteRunner returned: its link still holds the runner's live
+// session. One made since stays only when the runner reconnected to it.
+func (s *Server) rerouteRunner(id uuid.UUID, ep runnerEndpoint) {
+	s.runnerStreams.subsMu.Lock()
+	defer s.runnerStreams.subsMu.Unlock()
+	if cur, ok := s.runnerStreams.subs[id]; ok && cur.link.HeldHere() {
+		return
+	}
+	s.runnerStreams.subs[id] = ep
+	if reg, ok := s.cfg.Runner.(substrateRegistry); ok {
+		reg.Add(ep.sub)
 	}
 }

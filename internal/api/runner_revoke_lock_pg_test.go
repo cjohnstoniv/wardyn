@@ -42,6 +42,7 @@ func TestPG_RevokeBehindAHeldRunnerLockAnswersARetry(t *testing.T) {
 	if _, err := holder.Exec(ctx, `SELECT 1 FROM runners WHERE id = $1 FOR SHARE`, a); err != nil {
 		t.Fatal(err)
 	}
+	link := e.srv.runnerEndpoint(a).link
 	start := time.Now()
 	w := e.call(e.person, http.MethodDelete, "/api/v1/me/runners/"+a.String(), "")
 	if took := time.Since(start); w.Code != http.StatusServiceUnavailable || wireReason(t, w) != reasonLockUnavailable || w.Header().Get("Retry-After") != "5" {
@@ -52,10 +53,12 @@ func TestPG_RevokeBehindAHeldRunnerLockAnswersARetry(t *testing.T) {
 		t.Fatalf("after the refused revoke the runner is %s (%v), want claimed", got.State, err)
 	}
 	e.srv.runnerStreams.subsMu.Lock()
-	_, routed := e.srv.runnerStreams.subs[a]
+	ep, routed := e.srv.runnerStreams.subs[a]
 	e.srv.runnerStreams.subsMu.Unlock()
 	if !routed {
 		t.Error("the refused revoke left the runner unrouted")
+	} else if ep.link != link {
+		t.Error("the refused revoke routed the runner to a link without its session")
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
