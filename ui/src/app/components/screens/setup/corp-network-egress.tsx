@@ -211,6 +211,9 @@ function RedirectRowExpanded({
   const [from, setFrom] = React.useState(r.from);
   const [to, setTo] = React.useState(r.to);
   const [token, setToken] = React.useState(r.token_secret_ref ?? "");
+  // A new From is a new source: its ecosystem is derived as for a new row, and the Go checksum choice does not carry over.
+  const newFrom = from.trim() !== r.from;
+  const ecosystem = newFrom ? rowEcosystem(from.trim()) : r.ecosystem;
   return (
     <div className="space-y-2.5 bg-primary/5 p-3">
       <div className="flex items-center gap-2">
@@ -235,8 +238,8 @@ function RedirectRowExpanded({
           writes a tool config file; everything else is network-only, and
           needs nothing more (the mock's expanded-row mechanism line). */}
       <p className="text-meta leading-snug text-muted-foreground">
-        {r.ecosystem && ECOSYSTEM_CONFIG_FILE[r.ecosystem]
-          ? `Runs also get a generated ${ECOSYSTEM_CONFIG_FILE[r.ecosystem]} pointing at the mirror — the network substitution covers anything that ignores it.`
+        {ecosystem && ECOSYSTEM_CONFIG_FILE[ecosystem]
+          ? `Runs also get a generated ${ECOSYSTEM_CONFIG_FILE[ecosystem]} pointing at the mirror — the network substitution covers anything that ignores it.`
           : T.NET_ONLY_TIP}
       </p>
       <div className="flex items-center gap-2">
@@ -253,6 +256,8 @@ function RedirectRowExpanded({
               ...r,
               from: from.trim(),
               to: to.trim(),
+              ecosystem,
+              go_checksum_db_off: newFrom ? undefined : r.go_checksum_db_off,
               token_secret_ref: bareToken || undefined,
               token_integration_ref: bareToken ? undefined : r.token_integration_ref,
             });
@@ -348,8 +353,9 @@ function FromCombobox({ id, value, onChange }: { id?: string; value: string; onC
 // The mock's ecosystem behavior: a redirect emits a per-tool config file only
 // when `from` is exactly one of the well-known ecosystem registries; anything
 // else (free text, a bare host/IP, a container registry) is network-only.
-function ecosystemFor(from: string): string | undefined {
-  return EGRESS_SUGGEST.find(([url]) => url === from)?.[1];
+function rowEcosystem(from: string): string | undefined {
+  const eco = EGRESS_SUGGEST.find(([url]) => url === from)?.[1];
+  return eco === "container images" ? undefined : eco;
 }
 
 // The server's duplicate-From key (internal/api/site_config.go: lowercased, trimmed, the whole string, path
@@ -391,10 +397,9 @@ function AddRedirectForm({
     const f = trimmedFrom;
     const t = to.trim();
     if (!f || !t || collision) return;
-    const eco = ecosystemFor(f);
     // #492: a refused save (a 412 from another tab's write, or any failure)
     // keeps what the operator typed — mutate() already toasted why.
-    if (!(await onAdd({ from: f, to: t, token_secret_ref: token.trim() || undefined, ecosystem: eco && eco !== "container images" ? eco : undefined }))) return;
+    if (!(await onAdd({ from: f, to: t, token_secret_ref: token.trim() || undefined, ecosystem: rowEcosystem(f) }))) return;
     setFrom("");
     setTo("");
     setToken("");

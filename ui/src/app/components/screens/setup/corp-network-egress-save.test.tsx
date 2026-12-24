@@ -103,6 +103,31 @@ describe("Egress redirection — a refused save keeps the draft (#492)", () => {
 });
 
 // #2562: only a From the server would call a duplicate (lowercased, whole string) is flagged; a different path is not.
+describe("Egress redirection: an edited From is a new source", () => {
+  const row = { from: "https://proxy.golang.org", to: "https://mirror.corp.internal/go", ecosystem: "go", go_checksum_db_off: true };
+  const edit = async (label: string, value: string) => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const save = vi.fn().mockResolvedValue(undefined);
+    renderEgress({ egress_redirects: [row] }, save);
+    await user.click(screen.getByText("proxy.golang.org"));
+    setField(screen.getByLabelText(label, { selector: "[id^=eg-edit]" }), value);
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    return save.mock.calls[0][0].egress_redirects[0];
+  };
+
+  it.each([
+    ["git.corp.internal", undefined],
+    ["https://registry.npmjs.org", "npm"],
+  ])("From %s is saved with ecosystem %s and without the Go checksum choice", async (from, ecosystem) => {
+    expect(await edit("From", from)).toEqual({ from, to: row.to, ecosystem });
+  });
+
+  it("the same From keeps both", async () => {
+    expect(await edit("To", "https://other.corp.internal/go")).toEqual({ ...row, to: "https://other.corp.internal/go" });
+  });
+});
+
 describe("Egress redirection: a different From is not a collision", () => {
   const typeFrom = async (user: ReturnType<typeof userEvent.setup>, value: string) => {
     await user.click(screen.getByRole("combobox"));
