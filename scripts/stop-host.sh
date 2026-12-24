@@ -5,7 +5,8 @@
 # stop-host.sh <repo-root>: stop the host-mode wardynd that `make setup` started from this checkout.
 # The pid comes from ~/.wardyn/host-wardynd.pid. It is signalled only when host_wardynd_check
 # (scripts/lib/host-daemon.sh) says it is this checkout's daemon. A pidfile that names anything else is stale
-# and is removed without a signal; a process whose owner cannot be read is left running, pidfile and all.
+# and is removed without a signal. A live wardynd of another checkout, or one whose directory cannot be read, is
+# left running with its pidfile, which reset-all reads, and the exit is 1: what follows a stop must not run.
 set -euo pipefail
 
 root="$(cd "${1:?usage: stop-host.sh <repo-root>}" && pwd -P)"
@@ -23,8 +24,8 @@ case "$rc" in
     exit 0
     ;;
   2)
-    echo "PID $pid looks like wardynd but its directory cannot be read, so it is not signalled; stop it by hand."
-    exit 0
+    echo "PID $pid looks like wardynd but its directory cannot be read, so it is not signalled; stop it by hand." >&2
+    exit 1
     ;;
   3)
     echo "PID $pid in ~/.wardyn/host-wardynd.pid is not this checkout's host-mode wardynd; left running, pidfile removed."
@@ -32,9 +33,8 @@ case "$rc" in
     exit 0
     ;;
   4)
-    echo "PID $pid is a wardynd of another checkout (${HOST_WARDYND_CWD}); left running, pidfile removed."
-    rm -f "$pidfile"
-    exit 0
+    echo "PID $pid is a wardynd of another checkout; left running. Stop it with \`make stop-host\` in ${HOST_WARDYND_CWD}." >&2
+    exit 1
     ;;
 esac
 
