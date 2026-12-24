@@ -792,7 +792,7 @@ func (r *recordingMaskReader) finish(eof bool) error {
 	if i := recording.LogCutAt(held); eof && i >= 0 {
 		_, err := r.masker.Write(held[:i])
 		err = cmp.Or(err, r.masker.CloseCut())
-		r.output.Write(r.mask.Mask(held[i:]))
+		r.output.Write(r.mask.Mask(recording.StoredLogMarker(held[i:])))
 		return err
 	}
 	_, err := r.masker.Write(held)

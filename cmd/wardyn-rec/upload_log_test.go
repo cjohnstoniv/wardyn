@@ -316,3 +316,58 @@ func TestUploadLogSoFar_SendsOnlyWhenThereIsMore(t *testing.T) {
 		t.Fatalf("again = %d, %v after %d uploads; want nothing sent", again, err, len(ps.uploads()))
 	}
 }
+
+// While the agent runs, a log with nothing new goes up again once logRefresh has passed, so retention, which goes by the
+// last write, does not take the recording of a run still going. Mutation: skip every upload that adds nothing, and the
+// second never comes.
+func TestStartLogUploader_RefreshesALogThatDoesNotGrow(t *testing.T) {
+	ps := newPartServer(t)
+	orig, origPoll, origRefresh := firstPartInterval, tailPoll, logRefresh
+	firstPartInterval, tailPoll, logRefresh = 10*time.Millisecond, 10*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { firstPartInterval, tailPoll, logRefresh = orig, origPoll, origRefresh })
+	log := filepath.Join(t.TempDir(), "run.log")
+	if err := os.WriteFile(log, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	finish := startLogUploader(log, ps.srv.URL)
+	start := time.Now()
+	for len(ps.uploads()) < 3 && time.Since(start) < 20*time.Second {
+		time.Sleep(5 * time.Millisecond)
+	}
+	took := time.Since(start)
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	ups, finals := ps.uploads(), ps.finalMarks()
+	if len(ups) < 4 || ups[0] != ups[2] || finals[2] != "" {
+		t.Fatalf("uploads = %+v (final %q); want the same log again while the agent runs", ups, finals)
+	}
+	if took < 2*logRefresh {
+		t.Fatalf("two refreshes in %s; want them %s apart", took, logRefresh)
+	}
+}
+
+// A log under the cap that is still being written is marked as the log so far; one past the cap is marked cut.
+// Mutation: pass the file's size for both, and a partial last line reads as a truncated log.
+func TestUploadLogSoFar_OnlyALogPastTheCapIsMarkedCut(t *testing.T) {
+	ps := newPartServer(t)
+	log := filepath.Join(t.TempDir(), "run.log")
+	if err := os.WriteFile(log, []byte("one\ntw"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uploadLogSoFar(log, ps.srv.URL, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(log, maxLogUploadBytes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uploadLogSoFar(log, ps.srv.URL, 0); err != nil {
+		t.Fatal(err)
+	}
+	keep := int64(maxLogUploadBytes - logMarkerReserve)
+	for i, want := range []string{recording.LogCutMarker(4, 4), recording.LogCutMarker(keep, maxLogUploadBytes)} {
+		if body := ps.uploads()[i].body; !strings.HasSuffix(body, want) {
+			t.Errorf("upload %d ends %q, want %q", i+1, body[max(0, len(body)-120):], want)
+		}
+	}
+}
