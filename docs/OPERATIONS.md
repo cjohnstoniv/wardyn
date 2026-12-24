@@ -4238,6 +4238,7 @@ With `local.allow_on_laptop_runners: true` (off by default; set it with the swit
 > That strip also means **`set` never restores an integration** — the ones in the file are dropped, the stored ones carried forward untouched.
 
 - `wardyn site-config set` prints a warning naming how many it dropped.
+- `set` leaves the assistant settings as stored too, and warns when the file's differ.
 - Manage integrations through their own routes (`GET /api/v1/integrations`, `PUT`/`DELETE /api/v1/integrations/{id}`).
 - `set` also decodes the file strictly (`DisallowUnknownFields`, the same validator the server runs).
 - On a whole-document replace a typo'd key would leave the real setting out of the body and delete it, so a misspelled field fails on the host, before anything is sent.

@@ -230,3 +230,27 @@ func TestSiteConfigCaptureRestoresThroughTheSDKWhateverTheStoredRecording(t *tes
 		})
 	}
 }
+
+// A captured document that names the assistant block applies twice through the SDK while its first apply removes a
+// marked provider: the server drops the mark, so the block the file still names is no longer the stored one.
+func TestSiteConfigCaptureAppliesAgainAfterItDropsAnAssistantMark(t *testing.T) {
+	block := &types.AssistantSettings{Compose: true, Providers: []types.AssistantProviderMark{assistantTestMark("direct", true, false)}}
+	srv, fake, _ := egressBaselineServer(t, assistantSiteConfig(block, assistantTestProvider("direct", "uid-1", types.ModelProviderAnthropicAPIKey, "m")))
+	ts := httptest.NewServer(panicFails(t, srv.Handler()))
+	t.Cleanup(ts.Close)
+	c := &client.Client{BaseURL: ts.URL, Token: adminToken, HTTPClient: ts.Client()}
+	doc, err := c.GetSiteConfig(context.Background())
+	if err != nil || doc.Assistant == nil {
+		t.Fatalf("GetSiteConfig = %+v, %v, want the assistant block in the document", doc, err)
+	}
+	doc.ModelProviders = &types.ModelProviders{Providers: []types.ModelProvider{}}
+	for i := range 2 {
+		res, err := c.PutSiteConfigResult(context.Background(), doc)
+		if err != nil {
+			t.Fatalf("apply %d: %v", i+1, err)
+		}
+		if a := fake.cfg.Assistant; !res.AssistantIgnored || a == nil || !a.Compose || len(a.Providers) != 0 {
+			t.Fatalf("apply %d: ignored = %v, stored block = %+v, want the mark gone, the rest kept and the difference reported", i+1, res.AssistantIgnored, a)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -258,8 +259,9 @@ func (c *Client) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
 //
 // The egress baseline is NOT stripped: a body that changes it is refused 400
 // site_config_egress_via_own_route, because only PUT /governance/egress-baseline may change it.
-// Nor is the recording block (400 site_config_recording_via_own_route; PUT /governance/recording).
-// PutSiteConfigResult is the one that drops both, for restoring a captured document.
+// Nor is the recording block (400 site_config_recording_via_own_route; PUT /governance/recording) or the
+// assistant block (400 assistant_settings_via_own_route; PUT /assistant/settings).
+// PutSiteConfigResult is the one that drops all three, for restoring a captured document.
 func (c *Client) PutSiteConfig(ctx context.Context, cfg types.SiteConfig) (
 	out types.SiteConfig, danglingSecretRefs []string, onboardingMarkIgnored bool, err error,
 ) {
@@ -290,6 +292,9 @@ type SiteConfigPutResult struct {
 	// recording block that differs from the stored one, and PutSiteConfigResult did not send it. Only
 	// PUT /governance/recording writes it.
 	RecordingIgnored bool `json:"-"`
+	// AssistantIgnored is set by the SDK, not the server, on the same terms: the document named an
+	// assistant block that differs from the stored one. Only PUT /assistant/settings writes it.
+	AssistantIgnored bool `json:"-"`
 	// ModelProviderWarnings are advisories on the model_providers block, such as an azure_foundry
 	// endpoint that resolves to a private address no internal_hosts entry covers.
 	ModelProviderWarnings []string `json:"model_provider_warnings,omitempty"`
@@ -303,9 +308,10 @@ type SiteConfigPutResult struct {
 // refuses a body that changes the baseline (only PUT /governance/egress-baseline may), so a
 // document captured before a reset, or before the security tier moved the baseline, would
 // otherwise be refused whole. The recording block is stripped on the same terms (only
-// PUT /governance/recording may change it). The server's refusals stay for PutSiteConfig and every
-// other caller; EgressBaselineIgnored and RecordingIgnored report a baseline or recording block in cfg
-// that the stored one does not match.
+// PUT /governance/recording may change it), and so is the assistant block (only PUT /assistant/settings
+// may), whose provider marks the server also drops when a provider goes. The server's refusals stay for
+// PutSiteConfig and every other caller; EgressBaselineIgnored, RecordingIgnored and AssistantIgnored
+// report a block in cfg that the stored one does not match.
 func (c *Client) PutSiteConfigResult(ctx context.Context, cfg types.SiteConfig) (SiteConfigPutResult, error) {
 	return c.PutSiteConfigClearing(ctx, cfg, nil)
 }
@@ -336,6 +342,7 @@ func (c *Client) PutSiteConfigClearing(ctx context.Context, cfg types.SiteConfig
 	cfg.Runners = nil
 	cfg.Egress = nil
 	cfg.Recording = nil
+	cfg.Assistant = nil
 	cfg.InternalHosts = slices.Clone(cfg.InternalHosts)
 	for i := range cfg.InternalHosts {
 		cfg.InternalHosts[i].Baseline = false
@@ -360,6 +367,7 @@ func (c *Client) PutSiteConfigClearing(ctx context.Context, cfg types.SiteConfig
 	if err == nil {
 		resp.EgressBaselineIgnored = baselineAsserted(sent, resp.SiteConfig)
 		resp.RecordingIgnored = recordingAsserted(sent, resp.SiteConfig)
+		resp.AssistantIgnored = assistantAsserted(sent, resp.SiteConfig)
 	}
 	return resp, err
 }
@@ -402,6 +410,18 @@ func recordingAsserted(sent, stored types.SiteConfig) bool {
 		have = *stored.Recording
 	}
 	return *sent.Recording != have
+}
+
+// assistantAsserted is recordingAsserted for the assistant block.
+func assistantAsserted(sent, stored types.SiteConfig) bool {
+	if sent.Assistant == nil {
+		return false
+	}
+	var have types.AssistantSettings
+	if stored.Assistant != nil {
+		have = *stored.Assistant
+	}
+	return !reflect.DeepEqual(sent.Assistant.Normalized(), have.Normalized())
 }
 
 // normalizedHost lowercases a host name and drops a trailing dot. The server's normalizeHostName
