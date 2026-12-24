@@ -45,6 +45,8 @@ type boundSession struct {
 	mu    sync.Mutex
 	calls map[string]int
 	sent  []string
+	// replace, when set before the call, is the runner's answer to a proxy replacement.
+	replace func() error
 }
 
 func (b *boundSession) reached(method string) int {
@@ -102,6 +104,9 @@ func attachSilent(t *testing.T, ctx context.Context, sub *Substrate, link *Link)
 		case runnerwire.MethodCreateSandbox:
 			return runnerwire.CreateSandboxResult{Sandbox: runner.Sandbox{Ref: placement.RunnerRefPrefix(sub.RunnerID()) + "sb"}}, nil
 		case runnerwire.MethodReplaceProxy:
+			if b.replace != nil {
+				return nil, b.replace()
+			}
 			return runnerwire.ReplaceProxyResult{}, nil
 		case runnerwire.MethodStopProxy, runnerwire.MethodEnd:
 			return runnerwire.TeardownResult{}, nil
@@ -617,5 +622,42 @@ func TestHolderCapsAnswerIsThePinnedSessions(t *testing.T) {
 	}
 	if _, ok := sub.HeldCaps(ctx); ok {
 		t.Fatal("a call with no pinned session answered caps")
+	}
+}
+
+// Only the runner's own answer says a refused replace left the old proxy untouched. A replace whose answer never came,
+// because the link dropped or the call's time ran out, says the proxy may be gone, and keeps its cause.
+func TestAReplaceWithoutTheRunnersAnswerMayHaveReplacedTheProxy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer   func(b *boundSession, cancel context.CancelFunc) error
+		mayBe    bool
+		wantAlso error
+	}{
+		"the runner refused it":  {answer: func(*boundSession, context.CancelFunc) error { return errors.New("the image cannot be pulled") }},
+		"the runner is stopping": {answer: func(*boundSession, context.CancelFunc) error { return runner.ErrRunnerOffline }, wantAlso: runner.ErrRunnerOffline},
+		"the link dropped": {mayBe: true, wantAlso: runner.ErrRunnerOffline, answer: func(b *boundSession, _ context.CancelFunc) error {
+			b.org.Close()
+			return nil
+		}},
+		"the call ended first": {mayBe: true, wantAlso: context.Canceled, answer: func(b *boundSession, cancel context.CancelFunc) error {
+			cancel()
+			<-b.org.Done()
+			return nil
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			link := &Link{}
+			sub := New(uuid.NewString(), link, Options{})
+			b := attachBound(t, ctx, sub, link, doorCaps(runnerwire.ProxySettings))
+			call, end := context.WithCancel(ctx)
+			defer end()
+			b.replace = func() error { return tc.answer(b, end) }
+			err := sub.ReplaceProxy(call, placement.RunnerRefPrefix(sub.RunnerID())+"sb", []byte(`{}`))
+			if err == nil || errors.Is(err, runner.ErrProxyReplaceFailed) != tc.mayBe || (tc.wantAlso != nil && !errors.Is(err, tc.wantAlso)) {
+				t.Fatalf("replace = %v; want runner.ErrProxyReplaceFailed %v, and %v", err, tc.mayBe, tc.wantAlso)
+			}
+		})
 	}
 }

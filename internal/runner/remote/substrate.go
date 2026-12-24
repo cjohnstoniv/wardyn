@@ -797,7 +797,7 @@ func (s *Substrate) replaceProxyAt(ctx context.Context, ref string, cfgJSON []by
 	}
 	var res runnerwire.ReplaceProxyResult
 	err = sess.Call(ctx, runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: ref, CfgJSON: cfgJSON, PolicyGeneration: gen}, &res)
-	return res.ConfigSHA256, err
+	return res.ConfigSHA256, replaceOutcome(err)
 }
 
 func (s *Substrate) EnsureProxyImage(ctx context.Context) error {

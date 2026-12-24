@@ -26,17 +26,23 @@ import (
 )
 
 // revivingSub is a runner's substrate whose start and proxy replace answer startErr and replaceErr. during, when set,
-// runs inside the call.
+// runs inside the call, and onStop inside a proxy stop.
 type revivingSub struct {
 	substrate.Substrate
 	startErr, replaceErr error
-	during               func()
+	during, onStop       func()
 	starts, stops        int
 }
 
 func (s *revivingSub) Name() string { return "docker" }
 
-func (s *revivingSub) StopProxy(context.Context, string) error { s.stops++; return nil }
+func (s *revivingSub) StopProxy(context.Context, string) error {
+	s.stops++
+	if s.onStop != nil {
+		s.onStop()
+	}
+	return nil
+}
 
 func (s *revivingSub) StartSandbox(context.Context, string) error {
 	if s.during != nil {
@@ -70,6 +76,7 @@ type refusedCalls struct {
 	d        *runneragent.Dispatcher
 	peer     *runnerwire.Peer
 	lease    runnerwire.Lease
+	answered func() // set by a test whose substrate waits for the call's answer
 }
 
 func newRefusedCalls(t *testing.T) *refusedCalls {
@@ -155,6 +162,25 @@ func (f *refusedCalls) blockSaves() (unblock func()) {
 		if err := os.RemoveAll(tmp); err != nil {
 			f.t.Fatal(err)
 		}
+	}
+}
+
+// lapse lets the run's lease run out.
+func (f *refusedCalls) lapse() {
+	f.t.Helper()
+	short := f.lease
+	short.EndsAt = time.Now().Add(20 * time.Millisecond)
+	if err := f.m.Lease(f.t.Context(), short); err != nil {
+		f.t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond)
+}
+
+// renew leases the run anew, as the organisation does before a replace.
+func (f *refusedCalls) renew() {
+	f.t.Helper()
+	if err := f.m.Lease(f.t.Context(), f.lease); err != nil {
+		f.t.Fatal(err)
 	}
 }
 
@@ -335,5 +361,76 @@ func TestAReplaceAfterWhichTheProxyIsStoppedSaysSo(t *testing.T) {
 				t.Fatalf("the next replace = %v, want runner.ErrProxyReplaceFailed while the run is contained", err)
 			}
 		})
+	}
+}
+
+// A replace refused before the old proxy was touched says the proxy may be gone when the runner's own lease check
+// stopped that proxy meanwhile, is still stopping it, or is due to, whether or not the lease was renewed since.
+func TestAReplaceRefusedWhileALapseStopsTheProxySaysSo(t *testing.T) {
+	check := func(f *refusedCalls) {
+		if err := f.m.CheckLapses(f.t.Context()); err != nil {
+			f.t.Error(err)
+		}
+	}
+	// stopping lapses the lease and returns with the check's stop of the proxy under way until the test's replace is
+	// answered.
+	stopping := func(f *refusedCalls) {
+		begun, answered, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		f.sub.onStop = func() { close(begun); <-answered }
+		f.lapse()
+		go func() { defer close(done); check(f) }()
+		<-begun
+		f.answered = func() { close(answered); <-done; f.sub.onStop = nil }
+	}
+	for name, tc := range map[string]struct{ before, during func(f *refusedCalls) }{
+		"stopped while the replace was prepared":               {during: func(f *refusedCalls) { f.lapse(); check(f) }},
+		"stopped while it was prepared, then leased anew":      {during: func(f *refusedCalls) { f.lapse(); check(f); f.renew() }},
+		"being stopped as it is refused":                       {during: stopping},
+		"being stopped as it is refused, leased anew":          {during: func(f *refusedCalls) { stopping(f); f.renew() }},
+		"being stopped since before it, leased anew":           {before: func(f *refusedCalls) { stopping(f); f.renew() }},
+		"stopped before it, leased anew":                       {before: func(f *refusedCalls) { f.lapse(); check(f); f.renew() }},
+		"lapsed while it was prepared, the stop still to come": {during: (*refusedCalls).lapse},
+		"not admitted while the proxy is being stopped":        {before: stopping},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRefusedCalls(t)
+			f.sub.replaceErr = errors.New("docker: replace proxy: the image of the run's proxy cannot be pulled")
+			if tc.before != nil {
+				tc.before(f)
+			}
+			if tc.during != nil {
+				f.sub.during = func() { tc.during(f) }
+			}
+			err := f.replace()
+			if f.answered != nil {
+				f.answered()
+			}
+			if !errors.Is(err, runner.ErrProxyReplaceFailed) {
+				t.Fatalf("replace = %v, want runner.ErrProxyReplaceFailed", err)
+			}
+			if check(f); f.sub.stops == 0 {
+				t.Fatal("the proxy was not stopped")
+			}
+			f.sub.replaceErr, f.sub.during = nil, nil
+			f.renew()
+			if err := f.replace(); err != nil {
+				t.Fatalf("the replace once the run is leased again = %v", err)
+			}
+		})
+	}
+}
+
+// A substrate that cannot replace a proxy this way says so for a run whose proxy is stopped too: the organisation
+// then replaces it another way.
+func TestAnUnsupportedReplaceOfAStoppedProxyStaysUnsupported(t *testing.T) {
+	f := newRefusedCalls(t)
+	f.lapse()
+	if err := f.m.CheckLapses(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.renew()
+	f.sub.replaceErr = runner.ErrReviveUnsupported
+	if err := f.replace(); !errors.Is(err, runner.ErrReviveUnsupported) {
+		t.Fatalf("replace = %v, want runner.ErrReviveUnsupported", err)
 	}
 }
