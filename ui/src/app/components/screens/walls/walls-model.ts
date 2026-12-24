@@ -516,12 +516,26 @@ export function buildRunModel(body: RunWalls): RunScene {
 const hostKey = (host: string, port: number | undefined): string => `path:${host}:${port ?? 0}`;
 const hostText = (host: string, port: number | undefined): string => (port && port !== 80 && port !== 443 ? `${host}:${port}` : host);
 
-// The one spelling of an entry's or a sampled row's destination, as the server keys its exits: lower case, no root dot,
-// and no port when it is 80 or 443. An IPv6 literal keeps the spelling it has.
+// An IPv6 literal in the server's canonical form (domainmatch.CanonHost); anything else as it is.
+function canonHost(host: string): string {
+  if (!host.includes(":")) return host;
+  let ip: string;
+  try {
+    ip = new URL(`http://[${host}]`).hostname.slice(1, -1);
+  } catch {
+    return host;
+  }
+  const v4 = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(ip);
+  return v4 ? v4.slice(1).flatMap((h) => [parseInt(h, 16) >> 8, parseInt(h, 16) & 255]).join(".") : ip;
+}
+
+// The one key of an entry's or a sampled row's destination, never shown: the canonical host, a space, then the port
+// unless it is 80 or 443. An IPv6 host has colons of its own, so host:port could name two destinations.
 function destOf(entry: string, port?: number): string {
   const spelled = port === undefined ? /^(\[.*\]|[^:]*):(\d+)$/.exec(entry.trim()) : null;
   const host = (spelled ? spelled[1] : entry.trim()).replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
-  return hostText(host, spelled ? Number(spelled[2]) : port);
+  const p = spelled ? Number(spelled[2]) : port;
+  return `${canonHost(host)} ${p && p !== 80 && p !== 443 ? p : ""}`;
 }
 
 function hostPath(host: string, port: number | undefined, source: string): SceneNode {

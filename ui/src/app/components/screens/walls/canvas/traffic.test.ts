@@ -355,7 +355,7 @@ describe("walls comets", () => {
   });
 
   it("a sample finds its line by host and port, however the entry is spelled, and an allowed host with no line moves nothing", () => {
-    const entries = ["Files.Example.org:443", "web.example:80", "api.example.:8443", `${"long-label.".repeat(8)}example`];
+    const entries = ["Files.Example.org:443", "web.example:80", "api.example.:8443", `${"long-label.".repeat(8)}example`, "[2001:db8::1]:8443", "2001:db8::1:8443", "[2001:DB8:0:0::2]:8443", "[::ffff:192.0.2.7]:8443"];
     const spelled = {
       ...body(),
       paths: [...body().paths, ...entries.map((entry) => ({ entry, kind: "host" as const }))],
@@ -375,6 +375,11 @@ describe("walls comets", () => {
     expect(on("api.example", 443, first).live!.sampled).toEqual([]);
     expect(on(entries[3], 443, first).live!.sampled).toHaveLength(2);
     expect(on("new.example", 443, first).live!.sampled).toEqual([]);
+    // Port 8443 of one address, and another address that ends in 8443, on the default port.
+    expect(on("2001:db8::1", 8443, first).live!.sampled).toEqual(["exit:[2001:db8::1]:8443", "path:[2001:db8::1]:8443"]);
+    expect(on("2001:db8::1:8443", 443, first).live!.sampled).toEqual(["exit:2001:db8::1:8443", "path:2001:db8::1:8443"]);
+    expect(on("2001:db8::2", 8443, first).live!.sampled).toHaveLength(2);
+    expect(on("192.0.2.7", 8443, first).live!.sampled).toHaveLength(2);
   });
 
   it("walls comets 5: the unit view has no danger or warning mesh, in the traffic or the paths", () => {
