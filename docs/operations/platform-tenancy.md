@@ -77,6 +77,7 @@ The table is for a unit admin who governs the unit. A security admin's writes fo
 
 1. Register the portal with `"run_in_under":"<the platform root>"` ([delegated run management](api-tokens.md#delegated-run-management-portals)).
 2. A run it launches must resolve to the root or a unit below it, or `POST /runs` answers `403` `portal_unit_scope`.
+3. The pin of a console portal (one with no `issuer`) limits launches only. It still lists, reads, extends, stops and opens the person's runs in every unit, so do not use it to keep other units' runs from a platform's portal: an issuer portal's pin does that.
 
 ### The platform's own file
 
