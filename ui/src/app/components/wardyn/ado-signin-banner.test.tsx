@@ -51,6 +51,30 @@ describe("AdoSignInBanner", () => {
     expect(screen.queryByText(ADO_SIGNIN.CONNECTED)).toBeNull();
   });
 
+  it("a failed read of the stored sign-in is made again, and stops after the last wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const getMine = vi.spyOn(scmAccess, "getMine").mockReset().mockRejectedValueOnce(new Error("503")).mockRejectedValueOnce(new Error("503"));
+      getMine.mockResolvedValue([{ state: "live" } as SCMAccess]);
+      setURL("/?ado_signin=connected");
+      const { unmount } = render(<AdoSignInBanner />);
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(screen.queryByText(ADO_SIGNIN.CONNECTED)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
+      expect(screen.getByText(ADO_SIGNIN.CONNECTED)).toBeInTheDocument();
+      unmount();
+
+      getMine.mockReset().mockRejectedValue(new Error("503"));
+      setURL("/?ado_signin=connected");
+      render(<AdoSignInBanner />);
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(getMine).toHaveBeenCalledTimes(5);
+      expect(screen.queryByText(ADO_SIGNIN.CONNECTED)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("dismissing the success banner removes it", async () => {
     setURL("/?ado_signin=connected");
     render(<AdoSignInBanner />);
