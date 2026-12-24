@@ -1092,6 +1092,9 @@ metrics:
     labels: {}
     # Scrape interval (e.g. "30s"). Unset: the Prometheus default applies.
     interval: ""
+    # With wardynd's own TLS (WARDYN_TLS_CERT and WARDYN_TLS_KEY) the scrape uses HTTPS,
+    # and this is the endpoint's tlsConfig: what verifies that certificate (ca, serverName).
+    tlsConfig: {}
   # Opt-in dedicated listener (WARDYN_METRICS_LISTEN) that serves ONLY
   # GET /metrics, in plain HTTP, with NO credential, for a stock Prometheus that
   # scrapes without a bearer token. Off by default. /metrics on the console port

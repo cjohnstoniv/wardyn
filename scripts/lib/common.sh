@@ -273,7 +273,7 @@ wardyn_mint_age_key() {
   key="$(docker run --rm "$1" -gen-age-key 2>/dev/null | grep -E '^AGE-SECRET-KEY-' | head -1 || true)"
   # Into a directory ln would link inside it. mktemp makes the file 0600.
   if [ -n "${key}" ] && [ ! -d "$2" ]; then
-    if tmp="$(mktemp "$2.XXXXXX")" && printf '%s\n' "${key}" >"${tmp}"; then err="$(ln "${tmp}" "$2" 2>&1)" || true; fi
+    if tmp="$(mktemp "$2.tmp.XXXXXX")" && printf '%s\n' "${key}" >"${tmp}"; then err="$(ln "${tmp}" "$2" 2>&1)" || true; fi
     [ -z "${tmp}" ] || rm -f "${tmp}"
   fi
   if [ -f "$2" ] && [ -s "$2" ]; then return 0; fi

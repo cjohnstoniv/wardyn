@@ -235,7 +235,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := startApprovalNotify(rootCtx, *f.approvalNotify, pool, maskedRec, maskReg, *f.approvalExpiryAfter,
+	if err := startApprovalNotify(rootCtx, *f.approvalNotify, pool, maskedRec, maskReg, sweptApprovalExpiry(*f.approvalExpiryInterval, *f.approvalExpiryAfter),
 		notifyDeadAudit(pool, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc, siemSink(fan))); err != nil {
 		return err
 	}

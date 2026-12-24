@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"maps"
@@ -32,7 +33,8 @@ type unitAuditScope struct {
 // unitAuditScopeFor is the caller's unit scope, for a caller below the security tier whose request
 // auditScope did not settle as their own run: nil for no scope (the member collapse follows); a scope
 // when they hold a unit-admin grant and either asked for no run or asked for a run frozen to one of their
-// units (run is that run as auditScope read it, zero for none or an unknown id). A grant only a stale or
+// units (run is that run as auditScope read it, zero for none or an unknown id, only the tombstone's unit for a
+// deleted one). A grant only a stale or
 // truncated group snapshot would vouch for counts as none (unitAdminSubjects), as do the callers no admin
 // tier answers for. A grant, tree or depth read that fails is also no scope, logged: the caller gets the
 // member's empty 200, the answer the design keeps for every request it does not serve.
@@ -67,6 +69,20 @@ func (s *Server) unitAuditScopeFor(r *http.Request, runAsked bool, run types.Age
 		return nil
 	}
 	return &unitAuditScope{units: units, reader: reader}
+}
+
+// retainedRunUnit is the unit on a deleted run's tombstone, nil when there is none or it cannot be read.
+func (s *Server) retainedRunUnit(ctx context.Context, runID uuid.UUID) *uuid.UUID {
+	reader, ok := s.cfg.Store.(store.UnitAuditReader)
+	if !ok {
+		return nil
+	}
+	unit, err := reader.RetainedRunUnit(ctx, runID)
+	if err != nil {
+		slog.ErrorContext(ctx, "wardyn: audit scope could not read a retained run", slog.String("run_id", runID.String()), slog.Any("err", err))
+		return nil
+	}
+	return unit
 }
 
 // unitTargetFilterOK is whether a unit admin's ?target= can be applied, and the 400 when it cannot: only

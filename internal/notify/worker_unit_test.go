@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -204,12 +203,12 @@ func TestEnqueueCarriesThePlanAsThreeParallelArrays(t *testing.T) {
 		t.Fatal("a matching route did not turn the outbox insert on")
 	}
 	args := e.Args()
-	want := []any{[]int16{0, 0, 1}, []string{"a", "b", "red"}, []int32{0, 0, 90}}
+	want := []any{[]int16{0, 0, 1}, []string{"a", "b", "red"}, []float64{0, 0, 90}}
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("Args = %#v, want %#v", args, want)
 	}
 	tail := e.Tail(4)
-	for _, p := range []string{"$4::smallint[]", "$5::text[]", "$6::int[]"} {
+	for _, p := range []string{"$4::smallint[]", "$5::text[]", "$6::float8[]"} {
 		if !strings.Contains(tail, p) {
 			t.Errorf("Tail(4) does not number its parameters: missing %s", p)
 		}
@@ -220,10 +219,10 @@ func TestEnqueueCarriesThePlanAsThreeParallelArrays(t *testing.T) {
 	}
 }
 
-func TestEnqueueArgsClampADelayPastInt32Seconds(t *testing.T) {
-	e := Enqueue{planned: []Planned{{Tier: 1, Channel: "a", After: 700000 * time.Hour}}}
-	if got := e.Args()[2].([]int32)[0]; got != math.MaxInt32 {
-		t.Errorf("after_sec = %d, want it clamped to %d rather than wrapped", got, int32(math.MaxInt32))
+func TestEnqueueArgsKeepAFractionOfASecond(t *testing.T) {
+	e := Enqueue{planned: []Planned{{Tier: 0, Channel: "a"}, {Tier: 1, Channel: "a", After: 500 * time.Millisecond}}}
+	if got := e.Args()[2].([]float64); !reflect.DeepEqual(got, []float64{0, 0.5}) {
+		t.Errorf("after_s = %v, want [0 0.5]", got)
 	}
 }
 

@@ -309,7 +309,8 @@ fi
 [ "${MINTED}" = 1 ] || { printf '%s\n' "${IMG}" > "${MINT_PENDING}"; chmod 0644 "${MINT_PENDING}"; }
 # Looked at after the marker is written: a converge job may have minted the key meanwhile, and a marker left beside a
 # key would let the job replace that key if it were ever lost.
-if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PENDING}"; fi
+# With the key saved, a temporary a killed mint left beside it (wardyn_mint_age_key) is only a second copy.
+if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PENDING}" "${AGE_FILE}".tmp.??????; fi
 
 if [ "${OS}" = "Darwin" ]; then
   echo "==> Registering ${PLIST_DEST}"

@@ -36,6 +36,13 @@ spec:
       {{- with $mon.interval }}
       interval: {{ . | quote }}
       {{- end }}
+      {{- if include "wardyn.nativeTLS" . }}
+      scheme: https
+      {{- with $mon.tlsConfig }}
+      tlsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- end }}
       authorization:
         type: Bearer
         credentials:

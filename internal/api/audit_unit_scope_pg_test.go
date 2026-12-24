@@ -205,6 +205,28 @@ func TestAuditUnitAdminForeignRunIsEmpty200(t *testing.T) {
 	}
 }
 
+// A run the retention sweep deleted is still opened from the feed, by its tombstone's unit and no other's.
+func TestAuditUnitAdminOpensARetainedRun(t *testing.T) {
+	e := newUnitAuditEnv(t)
+	for _, run := range []uuid.UUID{e.runA, e.runB} {
+		for _, q := range []string{
+			`INSERT INTO run_history_tombstones (run_id, unit_id, created_by, created_at, ended_at)
+				SELECT id, unit_id, created_by, created_at, now() FROM agent_runs WHERE id = $1`,
+			`DELETE FROM agent_runs WHERE id = $1`,
+		} {
+			if _, err := e.pool.Exec(context.Background(), q, run); err != nil {
+				t.Fatalf("retire run: %v", err)
+			}
+		}
+	}
+	const path = "/api/v1/audit"
+	if got := e.read(e.adminA, path, "?run_id="+e.runA.String()); len(got) != 3 {
+		t.Errorf("adminA got %d rows of a retained subtree run's trail, want 3", len(got))
+	}
+	q := "?run_id=" + e.runB.String()
+	uaSame(t, "ua-b's retained run", e.call(e.adminA, http.MethodGet, path+q, ""), e.call(e.member, http.MethodGet, path+q, ""))
+}
+
 func TestAuditUnitViewDropsPrivateKeys(t *testing.T) {
 	e := newUnitAuditEnv(t)
 	for _, path := range uaViewPaths {

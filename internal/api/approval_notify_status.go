@@ -44,21 +44,23 @@ type approvalNotifyStatusResponse struct {
 	Channels []approvalNotifyChannelStatus `json:"channels"`
 }
 
-// approvalNotifyStats reads each configured channel's delivery history. ok is false when
+// approvalNotifyStats reads each configured channel's delivery history. failed counts the last hour's
+// dead rows on every channel, including one since removed from the config. ok is false when
 // notifications are off or the backend cannot read the outbox.
-func (s *Server) approvalNotifyStats(ctx context.Context) (rows []approvalNotifyChannelStatus, ok bool, err error) {
+func (s *Server) approvalNotifyStats(ctx context.Context) (rows []approvalNotifyChannelStatus, failed int, ok bool, err error) {
 	infos := notify.ChannelInfos()
 	rd, capable := s.cfg.Approvals.(store.ApprovalNotifyReader)
 	if len(infos) == 0 || !capable {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	stats, err := rd.ApprovalNotifyChannelStats(ctx, s.cfg.Now())
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	byChannel := make(map[string]types.ApprovalNotifyChannelStat, len(stats))
 	for _, st := range stats {
 		byChannel[st.Channel] = st
+		failed += st.FailedLastHour
 	}
 	rows = make([]approvalNotifyChannelStatus, 0, len(infos))
 	for _, in := range infos {
@@ -72,7 +74,7 @@ func (s *Server) approvalNotifyStats(ctx context.Context) (rows []approvalNotify
 		}
 		rows = append(rows, row)
 	}
-	return rows, true, nil
+	return rows, failed, true, nil
 }
 
 // handleApprovalNotifyStatus (securityOps) reports each configured channel's id, type, destination
@@ -80,7 +82,7 @@ func (s *Server) approvalNotifyStats(ctx context.Context) (rows []approvalNotify
 // query, userinfo or a secret: the host is parsed from the configured URL, and a chat webhook's
 // credential lives in its path. Unconfigured, it answers an empty channel list.
 func (s *Server) handleApprovalNotifyStatus(w http.ResponseWriter, r *http.Request) {
-	rows, _, err := s.approvalNotifyStats(r.Context())
+	rows, _, _, err := s.approvalNotifyStats(r.Context())
 	if err != nil {
 		writeServerError(w, r, "read approval notify status", err)
 		return
@@ -92,10 +94,10 @@ func (s *Server) handleApprovalNotifyStatus(w http.ResponseWriter, r *http.Reque
 }
 
 // approvalNotifyCheck is the non-blocking approval_notify setup row. Present only when notifications
-// are configured: warn when any channel has a dead row in the last hour, otherwise ok. An unreadable
+// are configured: warn when any row went dead in the last hour, otherwise ok. An unreadable
 // outbox drops the row rather than failing /setup/status, which nothing else here depends on.
 func (s *Server) approvalNotifyCheck(ctx context.Context) (SetupCheck, bool) {
-	rows, ok, err := s.approvalNotifyStats(ctx)
+	rows, failed, ok, err := s.approvalNotifyStats(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "setup status: approval notify check skipped", slog.Any("error", err))
 		return SetupCheck{}, false
@@ -103,15 +105,18 @@ func (s *Server) approvalNotifyCheck(ctx context.Context) (SetupCheck, bool) {
 	if !ok {
 		return SetupCheck{}, false
 	}
-	failed := 0
-	for _, row := range rows {
-		failed += row.FailedLastHour
-	}
 	chk := SetupCheck{ID: "approval_notify", Label: "Approval notifications", Status: "ok", Detail: "No channel has failed in the last hour."}
 	if failed > 0 {
 		chk.Status = "warn"
 		chk.Detail = fmt.Sprintf("%d approval notifications failed in the last hour. Check Approvals for any requests that still need a decision.", failed)
 		chk.Fix = "See Settings → Approval notifications for each channel's last error."
+		listed := 0
+		for _, row := range rows {
+			listed += row.FailedLastHour
+		}
+		if failed > listed {
+			chk.Fix += " A channel no longer configured is not listed there; see approval.notify.failed in the audit trail."
+		}
 	}
 	return chk, true
 }

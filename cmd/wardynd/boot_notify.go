@@ -65,3 +65,11 @@ func notifyDeadAudit(pool *pgxpool.Pool, mask maskingRecorder, seal *auditSealSo
 		Sink:   siem,
 	}
 }
+
+// sweptApprovalExpiry is the approval expiry the sweeper applies: 0 when its interval turns it off.
+func sweptApprovalExpiry(interval, after time.Duration) time.Duration {
+	if interval <= 0 {
+		return 0
+	}
+	return after
+}

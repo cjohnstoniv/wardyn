@@ -293,7 +293,7 @@ if [ ! -f "${AGE_FILE}" ] || [ ! -s "${AGE_FILE}" ]; then
     || die "wardyn-desktop.sh: enrolment is still incomplete: '${_img} -gen-age-key' gave no key that could be saved, so ${AGE_FILE} holds none. Check the message above, if any, and that this host can pull that image; this job tries again every 300s, or re-run install.sh (WARDYN_INSTALL_IMAGE names another image)"
   unset _img
 fi
-rm -f "${MINT_PENDING}"
+rm -f "${MINT_PENDING}" "${AGE_FILE}".tmp.??????  # the second: a killed mint's copy of the key
 # Read from the file, not from the mint: install.sh running at the same time may have been the one to write it.
 [ "${AGE_LOADED}" = 1 ] || load_age_key
 

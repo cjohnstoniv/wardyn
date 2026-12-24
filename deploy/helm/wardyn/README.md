@@ -947,6 +947,7 @@ podAnnotations:
 
 - `metrics.serviceMonitor.enabled=true` renders one `monitoring.coreos.com/v1` `ServiceMonitor`.
 - It selects this chart's Service, scrapes the named `http` port at `/metrics` under `basePath`, and sends the Secret you name as the bearer credential.
+- With wardynd's own TLS it scrapes HTTPS; set `metrics.serviceMonitor.tlsConfig` to what verifies the certificate.
 - It is off by default, it renders on the flag alone (no `.Capabilities` gate, so offline and GitOps renders carry it),
 - and the chart never creates the Secret: a Secret built from values would put an admin credential in the Helm release history.
 
