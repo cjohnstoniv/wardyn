@@ -128,6 +128,61 @@ func TestExecStream_AnEndedAgentsFolderOffASharedVolumeIsRefused(t *testing.T) {
 	}
 }
 
+// The two containers' mounts are each resolved to their own deepest: a mount only one of them has, over the folder or
+// below it, means the main container shows other files than the agent wrote.
+func TestExecStream_AnEndedAgentsFolderNeedsTheSameMountsInBothContainers(t *testing.T) {
+	inner := func(volume string) *corev1.VolumeMount {
+		return &corev1.VolumeMount{Name: volume, MountPath: scratchWorkPath + "/inner"}
+	}
+	for _, tc := range []struct {
+		name        string
+		main, agent *corev1.VolumeMount
+		dir         string
+		shared      bool
+	}{
+		{"main-only mount over the folder", inner("a"), nil, "/inner/x", false},
+		{"main-only mount at the folder", inner("a"), nil, "/inner", false},
+		{"main-only mount below the folder", inner("a"), nil, "", false},
+		{"agent-only mount below the folder", nil, inner("a"), "", false},
+		{"different volumes over the folder", inner("a"), inner("b"), "/inner/x", false},
+		{"the same mount over the folder", inner("a"), inner("a"), "/inner/x", true},
+		{"the same mount below the folder", inner("a"), inner("a"), "", true},
+		{"a main-only mount beside the folder", inner("a"), nil, "/other", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := newTestDriver(t, Config{})
+			ref := agentDirPod(t, d, cs, agentEnded)
+			obj, err := cs.Tracker().Get(podsGVR, testNamespace, ref)
+			if err != nil {
+				t.Fatalf("tracker get: %v", err)
+			}
+			pod := obj.(*corev1.Pod).DeepCopy()
+			if tc.main != nil {
+				pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, *tc.main)
+			}
+			if tc.agent != nil {
+				pod.Spec.EphemeralContainers[0].VolumeMounts = append(pod.Spec.EphemeralContainers[0].VolumeMounts, *tc.agent)
+			}
+			if err := cs.Tracker().Update(podsGVR, pod, testNamespace); err != nil {
+				t.Fatalf("tracker update: %v", err)
+			}
+			fe := newFakeExecutor()
+			d.execFactory = fe.execFactory
+			sess, err := d.ExecStream(context.Background(), ref, runner.ExecSpec{Argv: []string{"cat", "x"}, AgentDir: scratchWorkPath + tc.dir})
+			if tc.shared {
+				if err != nil {
+					t.Fatalf("ExecStream: %v", err)
+				}
+				sess.Close()
+				return
+			}
+			if !errors.Is(err, runner.ErrAgentDirUnshared) || fe.container != "" {
+				t.Fatalf("ExecStream = %v in container %q, want runner.ErrAgentDirUnshared and no exec", err, fe.container)
+			}
+		})
+	}
+}
+
 // Controls: AgentDir changes nothing for an agent still running, for an exec that names no folder, or before the
 // agent's container exists for a folder on a volume the main container mounts (the folder's first copy in runs in the
 // main container, and Exec gives the agent that mount).
