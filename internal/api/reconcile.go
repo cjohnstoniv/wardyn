@@ -565,7 +565,7 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 	claim := watcherClaim{stamp: stamp, graceEnds: time.Now().Add(cmp.Or(s.strandGrace, strandedDispatchGrace))}
 	base := s.watcherBaseCtx()
 	var reattached, finalized int
-	runs = s.failInterruptedMacPreps(ctx, runs) // a macOS VM run whose prep a restart cut short is ended, not adopted
+	runs = s.failInterruptedMacPreps(runs, claim) // a macOS VM run whose prep a restart cut short is ended, not adopted
 	for _, run := range runs {
 		if s.endInterruptedGatedStart(ctx, run, claim) { // a start held for the policy readback (run_gated_strand.go)
 			continue

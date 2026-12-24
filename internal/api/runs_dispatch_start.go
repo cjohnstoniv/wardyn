@@ -384,14 +384,17 @@ func macPrepInterrupted(run types.AgentRun) bool {
 		run.StatusDetail == statusDetailMacPrepRunning
 }
 
-// failInterruptedMacPreps ends each run of runs that macPrepInterrupted names and returns the rest. The sweep
-// that adopts runs calls it first: an interrupted run has no setup to wait for, and left adopted it would
-// stay RUNNING with its window refused as "preparing" for good.
-func (s *Server) failInterruptedMacPreps(ctx context.Context, runs []types.AgentRun) []types.AgentRun {
+// failInterruptedMacPreps hands each run of runs that macPrepInterrupted names to endLostStart and returns the
+// rest. The sweep that adopts runs calls it first: left adopted, an interrupted run would stay RUNNING with its
+// window refused as "preparing" for good. The dispatch that runs a prep holds the run's lease throughout, so one
+// still alive stamps it again within claim's grace and keeps its run.
+func (s *Server) failInterruptedMacPreps(runs []types.AgentRun, claim watcherClaim) []types.AgentRun {
 	rest := make([]types.AgentRun, 0, len(runs))
 	for _, run := range runs {
 		if macPrepInterrupted(run) {
-			s.failInterruptedMacPrep(ctx, run)
+			s.endLostStart(run.ID, claim, func(ctx context.Context) bool {
+				return s.failInterruptedMacPrep(ctx, run, claim.stamp)
+			})
 			continue
 		}
 		rest = append(rest, run)
@@ -403,22 +406,23 @@ func (s *Server) failInterruptedMacPreps(ctx context.Context, runs []types.Agent
 // RUNNING -> FAILED transition, the sentence as its failure hint, then the shared terminal tail (run.reconcile
 // audit, revoke cascade, sandbox teardown). reconcileFinalize itself leaves a run its runner holds to the
 // runner, and an interactive macOS VM run has no execution row to receive an exit from, so this ends it here.
-func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun) {
+// claimed is the heartbeat the sweep's claim wrote. It reports whether it ended the run.
+func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun, claimed time.Time) bool {
 	ctx, unlock, locked := s.lockRunEnd(ctx, run.ID, endHoldSweep) // through the tail's computer folder pass
 	if !locked {
-		return
+		return false
 	}
 	defer unlock()
 	ctx, cancel := context.WithTimeout(ctx, reconcileFinalizeTimeout)
 	defer cancel()
-	applied, err := s.casRunStatePrepRunning(ctx, run.ID)
+	applied, err := s.casRunStatePrepRunning(ctx, run.ID, claimed)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: reconcile finalize failed",
 			slog.String("run_id", run.ID.String()), slog.Any("err", err))
-		return
+		return false
 	}
 	if !applied {
-		return // someone else won the transition
+		return false // the prep recorded done, its dispatch stamped the lease, or someone else won the transition
 	}
 	if herr := s.cfg.Store.SetRunFailureHint(ctx, run.ID, macPrepInterruptedMsg); herr != nil {
 		slog.WarnContext(ctx, "wardynd: could not persist reconciled run failure hint",
@@ -426,23 +430,26 @@ func (s *Server) failInterruptedMacPrep(ctx context.Context, run types.AgentRun)
 	}
 	s.finalizeRunTail(ctx, run.ID, run.SandboxRef, "run.reconcile", "success",
 		map[string]any{"to": string(types.RunFailed), "reason": macPrepInterruptedMsg})
+	return true
 }
 
-// runStateDetailEnder is the store's RUNNING-to-terminal move that also requires the stored status_detail.
+// runStateDetailEnder is the store's RUNNING-to-terminal move that also requires the stored status_detail and the
+// watcher heartbeat a claim wrote.
 type runStateDetailEnder interface {
-	UpdateRunStateIfDetail(ctx context.Context, id uuid.UUID, from, to types.RunState, detail string) (bool, error)
+	UpdateRunStateIfDetail(ctx context.Context, id uuid.UUID, from, to types.RunState, detail string, claimed time.Time) (bool, error)
 }
 
 // casRunStatePrepRunning moves a run from RUNNING to FAILED only while its stored row still says its prep is
-// running: a prep that has since recorded done is not ended. The end holds the run's start lock around the
-// write, as casRunState does. A store without the conditional write ends on the state alone.
-func (s *Server) casRunStatePrepRunning(ctx context.Context, runID uuid.UUID) (bool, error) {
+// running and its lease still carries claimed: a prep that has since recorded done, or whose dispatch has since
+// stamped the lease, is not ended. The end holds the run's start lock around the write, as casRunState does. A
+// store without the conditional write ends on the state alone.
+func (s *Server) casRunStatePrepRunning(ctx context.Context, runID uuid.UUID, claimed time.Time) (bool, error) {
 	ender, ok := s.cfg.Store.(runStateDetailEnder)
 	if !ok {
 		return s.casRunState(ctx, runID, types.RunRunning, types.RunFailed)
 	}
 	release := s.FenceRunStarts(ctx, runID)
-	applied, err := ender.UpdateRunStateIfDetail(ctx, runID, types.RunRunning, types.RunFailed, statusDetailMacPrepRunning)
+	applied, err := ender.UpdateRunStateIfDetail(ctx, runID, types.RunRunning, types.RunFailed, statusDetailMacPrepRunning, claimed)
 	release()
 	s.runStateMoved(runID, types.RunRunning, types.RunFailed, applied)
 	return applied, err
