@@ -53,7 +53,7 @@ func newForwardOrgFixture(t *testing.T) *forwardOrgFixture {
 	f.check = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	f.mint = func(n int, w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"ticket":"ticket-%d"}`, n)
+		fmt.Fprintf(w, `{"ticket":"ticket-%d","purpose":"attach-forward"}`, n)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -444,36 +444,43 @@ func TestRunForward_TransportErrorNeverPrintsTheTicket(t *testing.T) {
 }
 
 // TestRunForward_OrganisationMintsAttachForward: every mint asks for an attach-forward ticket for the port it
-// serves, so no terminal slot is taken; the ticket is used with the server's echo and, from an older server that
-// echoes nothing, without it.
+// serves, so no terminal slot is taken, and each connection dials with its own.
 func TestRunForward_OrganisationMintsAttachForward(t *testing.T) {
-	for _, echo := range []string{`,"purpose":"attach-forward"`, ""} {
-		t.Run("echo "+strconv.Quote(echo), func(t *testing.T) {
-			f := newForwardOrgFixture(t)
-			f.mint = func(n int, w http.ResponseWriter) {
-				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprintf(w, `{"ticket":"ticket-%d"%s}`, n, echo)
-			}
-			port, stderr, cancel, done := startForwardFree(t, f, "4000")
-			waitForText(t, stderr, "through the organisation (Ctrl-C to stop)")
-			echoOnce(t, port, "hello")
-			cancel()
-			if err := <-done; err != nil {
-				t.Fatalf("Ctrl-C ended with %v, want nil", err)
-			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if len(f.mintQ) < 2 {
-				t.Fatalf("mints = %q, want the check's and the connection's", f.mintQ)
-			}
-			for i, q := range f.mintQ {
-				if q != "ports=4000&purpose=attach-forward" {
-					t.Errorf("mint %d query = %q, want purpose=attach-forward for port 4000", i, q)
-				}
-			}
-			if len(f.tickets) != 1 || f.tickets[0] != "ticket-2" {
-				t.Errorf("dial tickets = %q, want the connection's own ticket-2", f.tickets)
-			}
-		})
+	f := newForwardOrgFixture(t)
+	port, stderr, cancel, done := startForwardFree(t, f, "4000")
+	waitForText(t, stderr, "through the organisation (Ctrl-C to stop)")
+	echoOnce(t, port, "hello")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Ctrl-C ended with %v, want nil", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.mintQ) < 2 {
+		t.Fatalf("mints = %q, want the check's and the connection's", f.mintQ)
+	}
+	for i, q := range f.mintQ {
+		if q != "ports=4000&purpose=attach-forward" {
+			t.Errorf("mint %d query = %q, want purpose=attach-forward for port 4000", i, q)
+		}
+	}
+	if len(f.tickets) != 1 || f.tickets[0] != "ticket-2" {
+		t.Errorf("dial tickets = %q, want the connection's own ticket-2", f.tickets)
+	}
+}
+
+// TestRunForward_TerminalTicketIsNeverUsed: a server that knows no purposes answers the mint with a terminal
+// ticket and no echo. The command ends as it does for any older server, and the ticket is sent nowhere.
+func TestRunForward_TerminalTicketIsNeverUsed(t *testing.T) {
+	f := newForwardOrgFixture(t)
+	f.mint = func(n int, w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"ticket":"ticket-%d"}`, n)
+	}
+	if _, err := runForwardSync(t, f, "1:4000"); err == nil || err.Error() != forwardOlderServer {
+		t.Fatalf("err = %v, want the older-server sentence", err)
+	}
+	if f.checks.Load() != 0 || f.dials.Load() != 0 {
+		t.Errorf("%d checks and %d dials, want none: a terminal ticket is not sent", f.checks.Load(), f.dials.Load())
 	}
 }
