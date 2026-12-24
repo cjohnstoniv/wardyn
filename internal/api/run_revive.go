@@ -552,7 +552,7 @@ func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver,
 		}
 		if errors.Is(err, runner.ErrAgentNotStarted) {
 			return nil, nil, reviveRefused(http.StatusBadGateway, reasonReviveSubstrateUnreadable, loggedMsg(ctx,
-				"the run's agent cannot be started now: a host folder mounted in it is not where it was when the run was created; put it back, then revive the run again", err))
+				"the run's agent cannot be started now: a host folder mounted in it has moved since the run was created, or its recorded details could not be read. If the folder moved, put it back, then revive the run again; otherwise see the server log for the cause", err))
 		}
 		return nil, nil, reviveRefused(http.StatusBadGateway, reasonReviveSubstrateUnreadable, loggedMsg(ctx, "resolve the run's substrate", err))
 	}
