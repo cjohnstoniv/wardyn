@@ -263,7 +263,7 @@ func (p *Proxy) handleGitBroker(w http.ResponseWriter, r *http.Request) {
 	if scope != nil && scope.body != nil {
 		reqBody = bytes.NewReader(scope.body) // what was validated, not what arrived
 	}
-	outReq, err := http.NewRequestWithContext(
+	outReq, err := newForwardRequest(
 		context.WithValue(r.Context(), vettedIPKey{}, target),
 		r.Method, upstreamURL, reqBody)
 	if err != nil {

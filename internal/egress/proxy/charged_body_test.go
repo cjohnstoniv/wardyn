@@ -314,8 +314,7 @@ func TestAWSSigV4_BodyLetGoWhileTheAnswerStreams(t *testing.T) {
 func TestChargedBody_FreedOnceSentAndAnswered(t *testing.T) {
 	released := 0
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
-	b := holdChargedBody(r, []byte("0123456789"))
-	b.freeAfterAnswer(r, func() { released++ })
+	b := holdChargedBody(r, []byte("0123456789"), func() { released++ })
 	half := make([]byte, 5)
 	if _, err := io.ReadFull(r.Body, half); err != nil {
 		t.Fatal(err)
@@ -340,8 +339,7 @@ func TestChargedBody_FreedOnceSentAndAnswered(t *testing.T) {
 func TestChargedBody_EndStopsAnOpenReader(t *testing.T) {
 	released := 0
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
-	b := holdChargedBody(r, []byte("0123456789"))
-	b.freeAfterAnswer(r, func() { released++ })
+	b := holdChargedBody(r, []byte("0123456789"), func() { released++ })
 	half := make([]byte, 5)
 	if _, err := io.ReadFull(r.Body, half); err != nil {
 		t.Fatal(err)
@@ -421,7 +419,7 @@ func TestAWSSigV4_BodyEndsWithTheDoor(t *testing.T) {
 				}
 				if tc.hangsUp {
 					cancel()
-					return
+					panic(http.ErrAbortHandler) // no answer that could come in ahead of the cancel
 				}
 				w.WriteHeader(http.StatusBadRequest)
 			}
@@ -442,5 +440,30 @@ func TestAWSSigV4_BodyEndsWithTheDoor(t *testing.T) {
 				t.Error("bytes still charged after the door returned")
 			}
 		})
+	}
+}
+
+// A checked body is sent as a *bytes.Reader is: with its length, and again after a send that failed. An unchecked
+// one keeps neither.
+func TestNewForwardRequest_ChargedBody(t *testing.T) {
+	for _, body := range []string{"0123456789", ""} {
+		b := &chargedBody{buf: []byte(body), release: func() {}}
+		req, err := newForwardRequest(t.Context(), http.MethodPost, "http://up.test/", b.checked())
+		if err != nil || req.ContentLength != int64(len(body)) || (req.Body == http.NoBody) != (body == "") {
+			t.Fatalf("%q: length %d, body %T, %v", body, req.ContentLength, req.Body, err)
+		}
+		_, _ = io.ReadAll(req.Body)
+		again, err := req.GetBody()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(again); err != nil || string(got) != body {
+			t.Fatalf("sent again as %q (%v), want %q", got, err, body)
+		}
+	}
+	b := &chargedBody{buf: []byte("0123456789"), release: func() {}}
+	req, err := newForwardRequest(t.Context(), http.MethodPost, "http://up.test/", b.reader())
+	if err != nil || req.ContentLength != 0 || req.GetBody != nil {
+		t.Fatalf("an unchecked body: length %d, GetBody set %v, %v", req.ContentLength, req.GetBody != nil, err)
 	}
 }

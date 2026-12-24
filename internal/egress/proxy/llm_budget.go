@@ -4,7 +4,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -143,11 +142,11 @@ func (b *scanBudget) chargeMore(ctx context.Context, had, n int64) (func(), erro
 // would wait on the request's own bytes until scanQueueWait.
 type chargedBodyKey struct{}
 
-// holdChargedBody makes buf, read and charged by the caller, r's body; the caller keeps
-// the charge until r is done.
-func holdChargedBody(r *http.Request, buf []byte) *chargedBody {
-	b := &chargedBody{buf: buf}
-	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(buf)), int64(len(buf))
+// holdChargedBody makes buf, read by the caller and charged until release, r's body. The caller ends it (end)
+// when r is done.
+func holdChargedBody(r *http.Request, buf []byte, release func()) *chargedBody {
+	b := &chargedBody{buf: buf, release: release}
+	r.Body, r.ContentLength = b.reader(), int64(len(buf))
 	*r = *r.WithContext(context.WithValue(r.Context(), chargedBodyKey{}, b))
 	return b
 }
@@ -163,26 +162,43 @@ func heldBodyOf(ctx context.Context) (buf []byte, ok bool) {
 	return b.buf, !b.freed
 }
 
-// chargedBody is a body held charged. The request's context, and through it the upstream's request and answer,
-// point here and not at the bytes, so a door that calls freeAfterAnswer lets the bytes and their
-// charge go while the answer still streams.
+// chargedBody is a body held charged. The upstream's request, its context and its answer point here and not at
+// the bytes, so the bytes go with their charge whatever still holds those: when the door returns (end), or
+// while the answer still streams for a door that calls answer.
 type chargedBody struct {
 	mu       sync.Mutex
 	buf      []byte
-	release  func() // the charge, set by freeAfterAnswer
+	release  func() // gives the charge back
 	sending  int    // the readers that have not handed out every byte or been closed
 	answered bool
 	freed    bool
 }
 
-// freeAfterAnswer makes r's body one that gives the bytes and release, their charge, back once answer was
-// called and the transport is done with them.
-func (b *chargedBody) freeAfterAnswer(r *http.Request, release func()) {
-	b.release = release
-	r.Body = b.reader()
+// newForwardRequest is http.NewRequestWithContext, which knows a *bytes.Reader's length and sends it again with
+// GetBody, doing the same for a charged body the door has checked whole.
+func newForwardRequest(ctx context.Context, method, url string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	c, ok := body.(*chargedBodyReader)
+	if err != nil || !ok || !c.whole {
+		return req, err
+	}
+	if req.ContentLength = c.size; c.size == 0 {
+		_ = c.Close()
+		req.Body, req.GetBody = http.NoBody, func() (io.ReadCloser, error) { return http.NoBody, nil }
+		return req, nil
+	}
+	req.GetBody = func() (io.ReadCloser, error) { return c.b.reader(), nil }
+	return req, nil
 }
 
-func (b *chargedBody) reader() io.ReadCloser {
+// checked is a reader of a body the door has checked whole (newForwardRequest).
+func (b *chargedBody) checked() *chargedBodyReader {
+	r := b.reader()
+	r.whole, r.size = true, int64(len(b.buf))
+	return r
+}
+
+func (b *chargedBody) reader() *chargedBodyReader {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.freed {
@@ -223,6 +239,8 @@ type chargedBodyReader struct {
 	b            *chargedBody
 	off          int
 	done, closed bool
+	whole        bool // from checked, with the body's size
+	size         int64
 }
 
 func (c *chargedBodyReader) Read(p []byte) (int, error) {

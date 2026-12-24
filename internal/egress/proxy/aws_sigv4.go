@@ -453,8 +453,8 @@ func (p *Proxy) serveAWSSigV4(w http.ResponseWriter, r *http.Request, host strin
 	var body []byte
 	var held *chargedBody
 	if (plan.payload == "" || guarded || route != nil) && r.Body != nil && r.Body != http.NoBody {
-		// Charged to the engine's retained-bytes budget until it is sent and answered (freeAfterAnswer), or
-		// this door returns (end).
+		// Charged to the engine's retained-bytes budget until it is sent and answered (answer), or this
+		// door returns (end).
 		buf, release, err := p.scan.readBody(r.Context(), r.Body, r.ContentLength, awsSigV4MaxHashedBody)
 		defer release()
 		switch {
@@ -474,8 +474,7 @@ func (p *Proxy) serveAWSSigV4(w http.ResponseWriter, r *http.Request, host strin
 			return
 		}
 		body = buf
-		held = holdChargedBody(r, body)
-		held.freeAfterAnswer(r, release)
+		held = holdChargedBody(r, body, release)
 		defer held.end() // runs before the release above, which then does nothing
 		r.Header.Del("Transfer-Encoding")
 	}

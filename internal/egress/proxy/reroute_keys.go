@@ -4,7 +4,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -147,15 +146,16 @@ func (p *Proxy) rerouteKeysRefused(w http.ResponseWriter, r *http.Request, host 
 		if len(body) > maxLLMScanBody {
 			// Oversize: the prefix stays charged and the rest is read on, so the scan and the
 			// forward see the whole body, and nothing is read twice.
-			unread := src
+			unread, b := src, &chargedBody{buf: body, release: done}
+			done = b.end
 			r.Body = struct {
 				io.Reader
 				io.Closer
-			}{io.MultiReader(bytes.NewReader(body), unread), unread}
-			*r = *r.WithContext(context.WithValue(context.WithValue(r.Context(), chargedBodyKey{}, &chargedBody{buf: body}), chargedRestKey{}, unread))
+			}{io.MultiReader(b.reader(), unread), unread}
+			*r = *r.WithContext(context.WithValue(context.WithValue(r.Context(), chargedBodyKey{}, b), chargedRestKey{}, unread))
 			ok, oversize = false, true
 		} else {
-			holdChargedBody(r, body)
+			done = holdChargedBody(r, body, done).end
 			found, ok = rerouteKeysIn(body)
 		}
 	}

@@ -10,7 +10,6 @@ package proxy
 // scanned.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -303,7 +302,7 @@ func (p *Proxy) forwardInspectedLLM(w http.ResponseWriter, r *http.Request, host
 		if gatewayRoute != nil {
 			callID = uuid.NewString()
 		}
-		outReq, err := http.NewRequestWithContext(context.WithValue(r.Context(), vettedIPKey{}, target), r.Method, upstreamURL.String(), body)
+		outReq, err := newForwardRequest(context.WithValue(r.Context(), vettedIPKey{}, target), r.Method, upstreamURL.String(), body)
 		if err != nil {
 			if p.sink != nil {
 				log := decisionLog(p.reqOf(r, host, port), egress.Deny, ruleSource)
@@ -664,10 +663,13 @@ func (p *Proxy) scanBufferedBodyWith(w http.ResponseWriter, r *http.Request, hos
 	unread := r.Body
 	buffered, held := heldBodyOf(r.Context())
 	release, rerr := noRelease, error(nil)
+	body, _ := r.Context().Value(chargedBodyKey{}).(*chargedBody)
 	if held {
-		unread = http.NoBody
 		if rest, ok := r.Context().Value(chargedRestKey{}).(io.ReadCloser); ok { // the held body is a prefix (reroute_keys.go)
 			unread = rest
+		} else {
+			_ = r.Body.Close() // the reader returned below is sent in its place
+			unread = http.NoBody
 		}
 	} else {
 		buffered, release, rerr = p.scan.readBody(r.Context(), r.Body, r.ContentLength, int64(maxLLMScanBody))
@@ -681,6 +683,10 @@ func (p *Proxy) scanBufferedBodyWith(w http.ResponseWriter, r *http.Request, hos
 		p.scanFault(w, shape, readErrMsg, rerr, status)
 		return nil, nil, noRelease, true
 	}
+	if !held {
+		body = &chargedBody{buf: buffered, release: release}
+		release = body.end
+	}
 	if len(buffered) > maxLLMScanBody {
 		if eng.BlocksOnError() {
 			release()
@@ -688,7 +694,7 @@ func (p *Proxy) scanBufferedBodyWith(w http.ResponseWriter, r *http.Request, hos
 			writeScanBlockedShaped(w, shape, 0, nil, "body_oversize")
 			return nil, nil, noRelease, true
 		}
-		return io.MultiReader(bytes.NewReader(buffered), unread),
+		return io.MultiReader(body.reader(), unread),
 			p.skipSummary("skip", "body_oversize", channel), release, false
 	}
 	// The scan budget (scanOverhead), charged by the body's size, bounds
@@ -714,7 +720,7 @@ func (p *Proxy) scanBufferedBodyWith(w http.ResponseWriter, r *http.Request, hos
 	if len(res.Findings) > 0 || res.Skipped || serr != nil {
 		sum = scanSummaryFrom(res, serr, eng, "", channel)
 	}
-	return bytes.NewReader(buffered), sum, release, false
+	return body.checked(), sum, release, false
 }
 
 // skipSummary builds a content-free "scanning did not run" summary

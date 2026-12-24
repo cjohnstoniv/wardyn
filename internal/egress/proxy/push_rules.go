@@ -65,7 +65,6 @@ package proxy
 // (a directory: unchanged) in a commit the push builds on, and refused otherwise.
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -425,6 +424,7 @@ func (p *Proxy) applyPushRules(w http.ResponseWriter, r *http.Request, body io.R
 	if !ok {
 		return nil, noRelease, false
 	}
+	b := &chargedBody{buf: buf, release: release}
 	// Held outside the inspection slot (already released by inspectPush): a
 	// hold lasts minutes and the slot belongs to the whole engine.
 	if len(review.paths) > 0 {
@@ -437,14 +437,14 @@ func (p *Proxy) applyPushRules(w http.ResponseWriter, r *http.Request, body io.R
 		if len(buf) > maxHeldPushBytes {
 			// Not kept for the hold: the run's LLM inspection shares the budget it is charged to. Given back
 			// before the approval is asked for, so no wait on the control plane holds the charge.
-			target.dropPush = func() { buf = nil; release() }
+			target.dropPush = func() { buf = nil; b.end() }
 		}
 		if !p.holdPush(w, r, rules, review, target, subject, deny) {
-			release()
+			b.end()
 			return nil, noRelease, false
 		}
 	}
-	return bytes.NewReader(buf), release, true
+	return b.checked(), b.end, true
 }
 
 // inspectPush is applyPushRules' work inside the inspection slot: the buffer,
