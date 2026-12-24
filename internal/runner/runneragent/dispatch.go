@@ -426,6 +426,7 @@ func (d *Dispatcher) refCall(ctx context.Context, method string, args json.RawMe
 		return nil, err
 	}
 	if changing {
+		ctx = runner.WithCallID(ctx)
 		if err := d.cfg.BeforeRefCall(ctx, method, ref, generation); err != nil {
 			return nil, err
 		}

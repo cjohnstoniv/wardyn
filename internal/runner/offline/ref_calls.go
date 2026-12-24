@@ -109,7 +109,7 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 	id, r, ok := m.findRef(ref)
 	if !ok {
 		if isContainmentMethod(method) {
-			m.beginMutation(method, ref, generation)
+			m.beginMutation(mutationKey{method, ref, generation, runner.CallID(ctx)})
 			return nil
 		}
 		return errors.New("runner reference has no durable binding")
@@ -143,7 +143,7 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 			return err
 		}
 	}
-	m.beginMutation(method, ref, generation)
+	m.beginMutation(mutationKey{method, ref, generation, runner.CallID(ctx)})
 	return nil
 }
 
@@ -255,7 +255,7 @@ func (m *Manager) AfterRefCall(ctx context.Context, method, ref, execID string, 
 			m.overtakeStops(ref)
 		case runnerwire.MethodStopProxy, runnerwire.MethodStop, runnerwire.MethodKill, runnerwire.MethodEnd:
 			// A stop a revive overtook may have stopped only the proxy the revive replaced (#4656).
-			if !m.overtaken[mutationKey{method, ref, generation}] {
+			if !m.overtaken[mutationKey{method, ref, generation, runner.CallID(ctx)}] {
 				at := m.now().UTC()
 				r.ProxyStoppedAt = &at
 			}

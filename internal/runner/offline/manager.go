@@ -387,7 +387,7 @@ func (m *Manager) BeforeCreate(ctx context.Context, spec runner.SandboxSpec) err
 		return err
 	}
 	delete(m.pending, spec.RunID)
-	m.beginMutation(runnerwire.MethodCreateSandbox, ref, uuid.Nil)
+	m.beginMutation(mutationKey{method: runnerwire.MethodCreateSandbox, ref: ref})
 	return nil
 }
 

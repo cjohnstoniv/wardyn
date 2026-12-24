@@ -16,13 +16,14 @@ import (
 type mutationKey struct {
 	method, ref string
 	generation  uuid.UUID
+	call        *byte // the call admitted (runner.CallID), so two stops of one ref are two keys; nil for none
 }
 
-func (m *Manager) beginMutation(method, ref string, generation uuid.UUID) {
+func (m *Manager) beginMutation(key mutationKey) {
 	if m.inflight == nil {
 		m.inflight = map[mutationKey]int{}
 	}
-	m.inflight[mutationKey{method, ref, generation}]++
+	m.inflight[key]++
 }
 
 func mutationFailure(r localRun, method string) *types.RunnerMutationFailure {
@@ -51,7 +52,7 @@ func (m *Manager) MutationFinished(ctx context.Context, method, ref string, runI
 	if runner.RefusedForNewerGeneration(cause) {
 		cause = nil
 	}
-	key := mutationKey{method, ref, generation}
+	key := mutationKey{method, ref, generation, runner.CallID(ctx)}
 	m.mu.Lock()
 	if m.inflight[key] == 0 {
 		m.mu.Unlock()
@@ -109,8 +110,8 @@ func (m *Manager) finishMutation(key mutationKey) {
 
 // overtakeStops marks every stop, end or kill of ref still in flight as overtaken by the proxy replace whose
 // success AfterRefCall is recording: such a stop may have acted only on the proxy the replace removed, so its
-// success records no ProxyStoppedAt over the new proxy's (#4656). A stop admitted later under the same key
-// while one is still in flight is marked too, which records nothing a lapse check would not. Callers hold m.mu.
+// success records no ProxyStoppedAt over the new proxy's (#4656). The mark is each call's own, so a stop admitted
+// after the replace records its own. Callers hold m.mu.
 func (m *Manager) overtakeStops(ref string) {
 	for key := range m.inflight {
 		if key.ref == ref && isContainmentMethod(key.method) {

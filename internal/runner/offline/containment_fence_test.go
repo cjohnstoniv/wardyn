@@ -154,8 +154,8 @@ func TestContainmentRecoveryDefersWhileAMutationIsInFlight(t *testing.T) {
 	if result, err := m.apply(t.Context(), pendingContainment(m, id, types.RunnerActionStopProxy)); err != nil || result.Outcome != "success" {
 		t.Fatalf("stop not settled: %+v %v", result, err)
 	}
-	key := mutationKey{runnerwire.MethodReplaceProxy, m.expectedRef(id), uuid.Nil}
-	m.beginMutation(key.method, key.ref, key.generation)
+	key := mutationKey{method: runnerwire.MethodReplaceProxy, ref: m.expectedRef(id)}
+	m.beginMutation(key)
 	recover := pendingContainment(m, id, types.RunnerActionRecoverContainment)
 	proof := *m.state.Runs[id].Containment
 	recover.Recovery = &proof
