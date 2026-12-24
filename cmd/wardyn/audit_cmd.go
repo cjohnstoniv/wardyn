@@ -62,7 +62,7 @@ func auditCmd(client clientFn) *cobra.Command {
 			// still has its history, so a missing run is refused only when the
 			// trail is empty too.
 			_, runErr := c.GetRun(cmd.Context(), id)
-			if runErr != nil && !isNotFound(runErr) {
+			if runErr != nil && !runMissing(runErr) {
 				return runErr
 			}
 			events, truncated, err := c.AuditEventsPage(cmd.Context(), id, filter, opts...)
