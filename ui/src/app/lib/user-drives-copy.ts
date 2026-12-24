@@ -296,7 +296,7 @@ export const DRIVES = {
   ALLOC_TITLE: "Allocations",
   ALLOC_LEAD: "Who gets a drive. A person's own row beats their group's; a group's beats everyone's. A person can be given more than one drive.",
   PRECEDENCE:
-    "The most specific allocation wins: a person beats a group, and a group beats everyone. Within a person, the sign-in subject beats the email. Between groups, the higher priority wins, then the drive name.",
+    "The most specific allocation wins: a person beats a group, a group beats a user type, and a user type beats everyone. Within a person, the sign-in subject beats the email. Between groups, the higher priority wins, then the drive name, then the group that sorts first.",
   // EFFECT_NOTE and SIGNIN_NOTE are two halves of ONE fact and render
   // together, the governance round's lesson carried over with the object
   // changed: an ALLOCATION is a row the resolver re-reads every run, so it

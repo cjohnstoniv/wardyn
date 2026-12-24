@@ -161,8 +161,9 @@ given **more than one drive** (`ALLOC_LEAD`, section 7.3); a person's first driv
 `/home/agent/drive` and any others beside it (`LEAD`, section 7.2).
 
 Precedence is `governanceTierOrder` verbatim, rendered as `PRECEDENCE` (§7.3): a person beats a
-group beats everyone; within a person the sign-in subject beats the email; between groups the
-higher priority wins, then the drive **name**. `priority` is meaningful only inside the group
+group beats a user type beats everyone; within a person the sign-in subject beats the email;
+between groups the higher priority wins, then the drive **name**, then the group.
+`priority` is meaningful only inside the group
 tier — user and everyone rows show `GOV.PRIORITY_NA`.
 
 The drive name is not the LAST key, because it cannot separate two allocations naming the SAME
@@ -170,8 +171,7 @@ drive — two groups one person is in, each granted one drive, both at the defau
 resolver's floor is therefore the allocation's **subject**, ascending: the alphabetically first
 group's row wins. It matters because this resolver returns the ALLOCATION, and the allocation
 carries the size, mode and directory overrides and the paused flag, so the tie decides whether
-an admin's read-only narrowing applies. `PRECEDENCE` (§7.3) stops at the drive name and is
-FROZEN; naming the last key in the console is a copy change for a later round.
+an admin's read-only narrowing applies, and `PRECEDENCE` (§7.3) names it.
 
 Overrides are columns on the allocation row. A size override replaces the drive's size; a
 writable override replaces the drive's mode **for that subject** (it may widen or narrow — an
@@ -719,7 +719,7 @@ With the switch off nothing else on the screen changes.
 |---|---|
 | `ALLOC_TITLE` | Allocations |
 | `ALLOC_LEAD` | Who gets a drive. A person's own row beats their group's; a group's beats everyone's. A person can be given more than one drive. |
-| `PRECEDENCE` | The most specific allocation wins: a person beats a group, and a group beats everyone. Within a person, the sign-in subject beats the email. Between groups, the higher priority wins, then the drive name. |
+| `PRECEDENCE` | The most specific allocation wins: a person beats a group, a group beats a user type, and a user type beats everyone. Within a person, the sign-in subject beats the email. Between groups, the higher priority wins, then the drive name, then the group that sorts first. |
 | `EFFECT_NOTE` | Takes effect on their next run. A run already dispatched keeps what it mounted. |
 | `SIGNIN_NOTE` | Groups are read when someone signs in. A change in your identity provider reaches Wardyn at their next sign-in, or when their API token is re-minted. |
 | `ADD_TITLE` | Allocate a drive |
