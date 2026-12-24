@@ -27,7 +27,7 @@ The assistant drafts runs, unit changes and templates from a chat, and explains 
 6. Save.
 
 - A provider that leaves prompt inspection to its gateway cannot be marked. Neither can a Bedrock provider, because Wardyn can't inspect its prompts.
-- A change that widens what the assistant may do is held until a second super admin approves it, or the shared admin token decides it. A change that only narrows applies at once.
+- A change that widens what the assistant may do is held until another super admin approves it (or as many as [`WARDYN_GOVERNANCE_MIN_APPROVALS`](operations/governance-writes.md#several-approvers-wardyn_governance_min_approvals) sets), or the shared admin token decides it. In local mode only the token can widen it. A change that only narrows applies at once.
 - Turning something off ends a live session on its next message or tool call.
 - A unit can only deny. Its model provider deny list and its allowed models narrow what its people may use, and a unit cannot add a provider.
 - In local mode a widening is refused unless the admin token makes it, because no second super admin can decide it.
