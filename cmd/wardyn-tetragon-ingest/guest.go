@@ -175,7 +175,7 @@ func runGuest(exportPath, endpoint, readyFile string, heartbeat, stats time.Dura
 		sink.onAccepted = (&guestReady{path: readyFile, probe: groundtruth.GuestProbe(tok)}).accepted
 	}
 	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
 		defer cancel()
 		sink.close(shutCtx)
 	}()

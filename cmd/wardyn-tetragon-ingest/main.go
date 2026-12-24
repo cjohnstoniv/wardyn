@@ -165,7 +165,7 @@ func run() error {
 	blind := &blindRows{}
 	sink.onDropped = blind.batchDropped
 	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
 		defer cancel()
 		sink.close(shutCtx)
 	}()
@@ -260,10 +260,6 @@ func run() error {
 
 	// Tail the export. Returns on ctx cancellation.
 	tailExport(ctx, *exportPath, mapper, sink)
-	slog.Info("wardyn-tetragon-ingest: shutdown",
-		slog.Uint64("posted", sink.postedCount()),
-		slog.Uint64("dropped", sink.droppedCount()),
-	)
 	return nil
 }
 
