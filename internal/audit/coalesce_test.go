@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -103,6 +106,45 @@ func TestDenialCoalescerSummarisesRepeatedDryRunDenials(t *testing.T) {
 	c.Flush(context.Background())
 	if n := len(inner.events()); n != 2 {
 		t.Errorf("second flush wrote rows: %d, want 2", n)
+	}
+}
+
+// The summary names the details that differ from the first row's, each once, up to the cap.
+func TestDenialCoalescerSummaryNamesOtherDetails(t *testing.T) {
+	probe := func(provider string) types.AuditEvent {
+		ev := denial("sub-a", "runs.model_provider", "model_provider_not_granted")
+		ev.Data, _ = json.Marshal(map[string]any{"reason": "model_provider_not_granted", "method": "POST", "provider": provider})
+		return ev
+	}
+	run := func(providers ...string) map[string]any {
+		inner, c := &syncRecorder{}, &DenialCoalescer{}
+		rec := chain(inner, c)
+		for _, p := range providers {
+			if err := rec.Record(WithDryRun(context.Background()), probe(p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.Flush(context.Background())
+		got := inner.events()
+		if len(got) != 2 || got[1].Action != CoalesceAction {
+			t.Fatalf("rows = %d, want the first refusal and one summary", len(got))
+		}
+		return dataOf(t, got[1])
+	}
+	d := run("a", "b", "a", "b", "c")
+	want := []any{map[string]any{"method": "POST", "provider": "b"}, map[string]any{"method": "POST", "provider": "c"}}
+	if !reflect.DeepEqual(d["other_details"], want) || d["details_truncated"] != nil || d["count"] != float64(5) {
+		t.Errorf("summary = %v, want other_details %v and no truncation", d, want)
+	}
+	many := []string{"first"}
+	for i := range maxDenialDetails + 1 {
+		many = append(many, fmt.Sprint("p", i))
+	}
+	if d := run(many...); len(d["other_details"].([]any)) != maxDenialDetails || d["details_truncated"] != true {
+		t.Errorf("past the cap: %v, want %d details and details_truncated", d, maxDenialDetails)
+	}
+	if d := run("a", strings.Repeat("x", maxDenialDetailBytes)); d["other_details"] != nil || d["details_truncated"] != true {
+		t.Errorf("an oversized detail: %v, want it left out and details_truncated", d)
 	}
 }
 

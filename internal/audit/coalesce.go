@@ -19,8 +19,9 @@ import (
 
 // A member editing against a closed door re-resolves Review on every
 // keystroke, and each refused dry run writes the gate's authz.denied row.
-// DenialCoalescer keeps the first row in full, counts the identical repeats
-// inside a window, then APPENDS one summary row when the window closes. Nothing
+// DenialCoalescer keeps the first row in full, counts the repeats inside a
+// window and keeps the details that differ from the first row's, then APPENDS one
+// summary row when the window closes. Nothing
 // already recorded is ever changed: the chain is append-only.
 
 const (
@@ -35,6 +36,11 @@ const (
 	DefaultCoalesceWindow = 10 * time.Minute
 	// DefaultCoalesceMaxKeys bounds the open windows.
 	DefaultCoalesceMaxKeys = 1024
+
+	// maxDenialDetails and maxDenialDetailBytes bound the differing details one
+	// summary names: a detail can hold what a person typed.
+	maxDenialDetails     = 10
+	maxDenialDetailBytes = 512
 )
 
 // denialKey also holds the delegation stamps the head of the chain put on the row
@@ -47,11 +53,16 @@ type denialWindow struct {
 	reason string
 	// stamps are the first row's via, sponsor and proxy_peer, carried onto the summary.
 	stamps denialStamps
+	// detail is the first row's denialDetail.
+	detail string
 	seq    uint64
 	timer  *time.Timer
-	// count includes first; both are guarded by DenialCoalescer.mu.
+	// count includes first. It and the fields to landed are guarded by DenialCoalescer.mu.
 	count  int
 	lastAt time.Time
+	// others are the distinct details of repeats that differ from detail; truncated says one was left out.
+	others    []json.RawMessage
+	truncated bool
 	// landed is set, under DenialCoalescer.mu, once the first row is written. Until then a repeat is
 	// written in full rather than counted against a row that may never land.
 	landed bool
@@ -75,7 +86,7 @@ type DenialCoalescer struct {
 	pending sync.WaitGroup
 }
 
-// Record passes ev on, or counts it when an identical refused dry run is
+// Record passes ev on, or counts it when a refused dry run with the same key is
 // already inside its window.
 func (c *DenialCoalescer) Record(ctx context.Context, ev types.AuditEvent) error {
 	if !DryRunFrom(ctx) || ev.Action != DenialAction || ev.Outcome != DenialOutcome {
@@ -96,6 +107,7 @@ func (c *DenialCoalescer) Record(ctx context.Context, ev types.AuditEvent) error
 		}
 		w.count++
 		w.lastAt = ev.Time
+		w.noteDetail(denialDetail(ev.Data))
 		c.mu.Unlock()
 		return nil
 	}
@@ -110,7 +122,7 @@ func (c *DenialCoalescer) Record(ctx context.Context, ev types.AuditEvent) error
 		c.open = map[denialKey]*denialWindow{}
 	}
 	c.seq++
-	w := &denialWindow{first: ev, reason: d.Reason, stamps: d.denialStamps, seq: c.seq, count: 1, lastAt: ev.Time}
+	w := &denialWindow{first: ev, reason: d.Reason, stamps: d.denialStamps, detail: denialDetail(ev.Data), seq: c.seq, count: 1, lastAt: ev.Time}
 	w.timer = time.AfterFunc(cmp.Or(c.Window, DefaultCoalesceWindow), func() { c.closeWindow(k, w) })
 	c.open[k] = w
 	c.mu.Unlock()
@@ -140,6 +152,29 @@ type denialStamps struct {
 	Via       json.RawMessage `json:"via,omitempty"`
 	Sponsor   json.RawMessage `json:"sponsor,omitempty"`
 	ProxyPeer json.RawMessage `json:"proxy_peer,omitempty"`
+}
+
+// denialDetail is a refusal row's data without what the summary names itself, as JSON with sorted keys.
+func denialDetail(data json.RawMessage) string {
+	m := map[string]json.RawMessage{}
+	_ = json.Unmarshal(data, &m)
+	for _, k := range []string{"reason", "dry_run", "via", "sponsor", "proxy_peer"} {
+		delete(m, k)
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// noteDetail keeps a repeat's detail when no row of the window names it yet. DenialCoalescer.mu is held.
+func (w *denialWindow) noteDetail(detail string) {
+	same := func(o json.RawMessage) bool { return string(o) == detail }
+	switch {
+	case detail == w.detail || slices.ContainsFunc(w.others, same):
+	case len(w.others) >= maxDenialDetails || len(detail) > maxDenialDetailBytes:
+		w.truncated = true
+	default:
+		w.others = append(w.others, json.RawMessage(detail))
+	}
 }
 
 // evictOldestLocked removes and returns the oldest open window. c.mu is held.
@@ -201,7 +236,7 @@ func (c *DenialCoalescer) summarise(ctx context.Context, w *denialWindow) {
 		return
 	}
 	c.mu.Lock()
-	count, last := w.count, w.lastAt
+	count, last, others, truncated := w.count, w.lastAt, w.others, w.truncated
 	c.mu.Unlock()
 	if count < 2 {
 		return
@@ -214,8 +249,11 @@ func (c *DenialCoalescer) summarise(ctx context.Context, w *denialWindow) {
 		Suppressed int       `json:"suppressed"`
 		FirstAt    time.Time `json:"first_at"`
 		LastAt     time.Time `json:"last_at"`
+		// OtherDetails are the repeats' details that differ from the first row's, at most maxDenialDetails.
+		OtherDetails     []json.RawMessage `json:"other_details,omitempty"`
+		DetailsTruncated bool              `json:"details_truncated,omitempty"`
 		denialStamps
-	}{true, w.reason, count, count - 1, w.first.Time, last, w.stamps})
+	}{true, w.reason, count, count - 1, w.first.Time, last, others, truncated, w.stamps})
 	ev := types.AuditEvent{
 		ID:        uuid.New(),
 		Time:      time.Now().UTC(),
