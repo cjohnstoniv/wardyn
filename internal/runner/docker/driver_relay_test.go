@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -172,7 +173,7 @@ func TestRelayedURLsReadsTheRunningProxies(t *testing.T) {
 	f := newFakeDocker()
 	f.images["busybox:latest"] = true
 	d := newTestDriver(f)
-	d.cfg.RunnerID = "r-1"
+	d.cfg.RunnerID, d.cfg.DecisionSink, d.cfg.Evidence = "r-1", newFakeSink(), &memEvidence{m: map[uuid.UUID][]byte{}}
 	d.cfg.ControlPlaneRelay = func(*url.URL) (string, error) { return "host-gateway", nil }
 	spec := testSpec()
 	spec.ProxyConfig.ControlPlaneURL = "https://wardynd.internal:8443"
