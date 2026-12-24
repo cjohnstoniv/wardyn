@@ -58,6 +58,30 @@ func newHeaderBoundTransport() *http.Transport {
 	return t
 }
 
+// waitingClient is a copy of c, an orgClient or one wrapping it, that waits d for a response: its
+// Timeout and its transport's header wait.
+func waitingClient(c *http.Client, d time.Duration) *http.Client {
+	cp := *c
+	cp.Timeout = d
+	switch t := c.Transport.(type) {
+	case *http.Transport:
+		cp.Transport = withHeaderWait(t, d)
+	case sessionTransport:
+		if base, ok := t.base.(*http.Transport); ok {
+			t.base = withHeaderWait(base, d)
+			cp.Transport = t
+		}
+	}
+	return &cp
+}
+
+// withHeaderWait is a copy of t that waits d for a response's headers.
+func withHeaderWait(t *http.Transport, d time.Duration) *http.Transport {
+	t = t.Clone()
+	t.ResponseHeaderTimeout = d
+	return t
+}
+
 // orgClientTrusting is orgClient with extra anchors beside the stored ones:
 // `wardyn ca add` reads /healthz through the anchors it is about to store.
 func orgClientTrusting(origin string, timeout time.Duration, extra []*x509.Certificate) *http.Client {

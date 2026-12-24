@@ -112,7 +112,7 @@ func main() {
 }
 ```
 
-- `KillRun` answers 202 with the run `KILLED`. On Kubernetes, in process or on a Kubernetes runner, `resp.Teardown` is `"confirming"` when the sandbox's pods were still terminating at the end of the kill's wait.
+- `KillRun` answers 202 with the run `KILLED`, after teardown and revocation. That can take 45 seconds, longer for a run with child runs: an `HTTPClient` with a `Timeout` needs one longer than that. On Kubernetes, in process or on a Kubernetes runner, `resp.Teardown` is `"confirming"` when the sandbox's pods were still terminating at the end of the kill's wait.
 - The run is `KILLED` in that case. Wardyn revokes the run's credentials; a revoke step that failed or is still owed is a `run.revoke` `failure` row. Wardyn confirms the stop in the background and writes one `run.kill.confirm` audit row per confirm, within 60 seconds of the kill; a kill made on the same server replica while one runs adds none.
 
 ## Naming server types
