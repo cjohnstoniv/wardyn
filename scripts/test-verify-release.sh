@@ -455,6 +455,49 @@ rc=0; PATH="${bin}:${PATH}" LOG="${dir}/log" "${VERIFY}" '' >/dev/null 2>&1 || r
 [ "${rc}" = 2 ] || fail "an empty version exited ${rc}, want 2"
 pass "a malformed version is refused with exit 2 before any network call"
 
+# --assets prints exactly the names a passing release holds, and reads nothing online.
+for v in 0.8.3 0.10.0 0.12.0; do
+  run "${v}" "v${v}" bundle
+  held="$(PATH="${bin}:${PATH}" LOG="${dir}/log" DIR="${dir}" VER="${v}" gh release view x | tail -n +2 | sort -u)"
+  : > "${dir}/log"
+  got="$(PATH="${bin}:${PATH}" LOG="${dir}/log" "${VERIFY}" --assets "${v}")" || fail "--assets ${v} exited non-zero"
+  [ "${got}" = "${held}" ] || fail "--assets ${v} differs from the files a passing release holds: $(diff <(echo "${got}") <(echo "${held}"))"
+  [ ! -s "${dir}/log" ] || fail "--assets ${v} read something online: $(head -1 "${dir}/log")"
+done
+rc=0; "${VERIFY}" --assets 0.12 >/dev/null 2>&1 || rc=$?
+[ "${rc}" = 2 ] || fail "--assets with a malformed version exited ${rc}, want 2"
+
+# release.yml's release-assets job holds its own files to that list by name, before it signs them and again on the Release.
+ra_step() { N="$1" yq -r '.jobs["release-assets"].steps[] | select(.name == strenv(N)) | .run' "${RELEASE_YML}"; }
+ra="${dir}/ra"; mkdir -p "${ra}/bin"
+ra_step 'Assemble the asset set' > "${ra}/assemble.sh"; ra_step 'Assert every required asset actually landed' > "${ra}/landed.sh"
+"${VERIFY}" --assets 0.12.0 > "${ra}/all"
+cat > "${ra}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[ "$1 $2 $3" = "release view v0.12.0" ] || exit 99
+grep -vxF "${DROP:-}" "${RA}/all"
+STUB
+chmod +x "${ra}/bin/gh"
+assemble() { # DROP [EXTRA]: the collected files without DROP and with EXTRA -> sets rc
+  local p n
+  rm -rf "${ra}/tree"; mkdir -p "${ra}/tree/assets"
+  for n in .github scripts deploy licenses install.sh LICENSE NOTICE THIRD-PARTY-NOTICES.md; do ln -s "${REPO_ROOT}/${n}" "${ra}/tree/${n}"; done
+  for n in $(grep -E '^(sbom-|wardyn-.*\.tgz$|wardyn-runnerd|wardyn-windows-)' "${ra}/all"); do echo "bytes of ${n}" > "${ra}/tree/assets/${n}"; done
+  for p in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do sha256sum < "${ra}/tree/assets/wardyn-runnerd-${p}" > "${ra}/tree/assets/wardyn-${p}"; done
+  [ -z "$1" ] || rm "${ra}/tree/assets/$1"
+  [ -z "${2:-}" ] || echo x > "${ra}/tree/assets/$2"
+  rc=0; (cd "${ra}/tree" && TAG=v0.12.0 bash -e "${ra}/assemble.sh") > "${ra}/out" 2>&1 || rc=$?
+}
+landed() { rc=0; (cd "${REPO_ROOT}" && PATH="${ra}/bin:${PATH}" RA="${ra}" DROP="$1" TAG=v0.12.0 bash -e "${ra}/landed.sh") > "${ra}/out" 2>&1 || rc=$?; }
+assemble ''; [ "${rc}" = 0 ] && [ -s "${ra}/tree/assets/SHA256SUMS" ] || fail "the release-assets job refuses a complete set: $(tail -5 "${ra}/out")"
+landed 'none'; [ "${rc}" = 0 ] || fail "the release-assets job refuses a complete Release: $(tail -5 "${ra}/out")"
+for n in wardyn-0.12.0.tgz wardyn-runnerd-0.12.0.tgz sbom-wardynd.cdx.json; do
+  assemble "${n}"; [ "${rc}" != 0 ] && grep -qF "< ${n}" "${ra}/out" || fail "the release-assets job signs a set without ${n} (rc ${rc})"
+  landed "${n}"; [ "${rc}" != 0 ] && grep -qxF "MISSING RELEASE ASSET: ${n}" "${ra}/out" || fail "the release-assets job passes a Release without ${n} (rc ${rc})"
+done
+assemble sbom-wardynd.cdx.json sbom-wardyn-other.cdx.json; [ "${rc}" != 0 ] || fail "the release-assets job takes a misnamed SBOM for the one it lacks"
+pass "every required file, the charts and SBOMs included, is checked by name before and after the upload"
+
 # 5. read-only: nothing mutating was ever attempted (the stubs exit 99 on one).
 run 0.8.3 v0.8.3 bundle
 ! grep -qE '^(gh (release (create|edit|delete|upload)|api)|docker (push|tag|rmi|login))' "${dir}/log" || fail "verify-release attempted a mutating command: $(grep -E '^(gh|docker)' "${dir}/log")"

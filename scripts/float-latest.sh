@@ -3,22 +3,24 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # float-latest.sh REF_NAME IMAGE... (with DRY_RUN=true|false): point ghcr.io/cjohnstoniv/<IMAGE>:latest at the
-# highest final release that is published, for each IMAGE. release.yml's float-latest job runs it.
+# highest final release that is complete, the same one for every IMAGE. release.yml's float-latest job runs it.
 #
 # The rule: `:latest` names the highest final X.Y.Z across every release line, so a patch to an older
 # line never moves it back. A final is a candidate when its vX.Y.Z tag is on origin (read now, with
-# git ls-remote) and it is at or above REF_NAME (every final, for a ref that is not a final tag). It is published
-# for IMAGE when ghcr.io/cjohnstoniv/IMAGE:X.Y.Z exists (an anonymous registry read) and that digest carries the
-# signature of release.yml's run for vX.Y.Z. The highest published candidate is the target: the run that writes
-# last leaves the same answer whatever order the runs finish in, and a run that finds a higher final already
-# published moves :latest up to it, never down.
+# git ls-remote) and it is at or above REF_NAME (every final, for a ref that is not a final tag). A version tag on an
+# image does not make a final complete: the agent images are published before their conformance job. Complete is:
+#   - REF_NAME itself, because the job runs only after every publishing job of its run, release-assets included;
+#   - a final whose GitHub Release is published, which happens only after its whole run succeeded;
+#   - a final that every IMAGE's :latest already names: its own run put it there, and its Release is still a draft.
+# The highest complete candidate is the target of every IMAGE, whichever line's run gets here last. Each image's
+# X.Y.Z tag (an anonymous registry read) must carry the signature of release.yml's run for vX.Y.Z.
 #
 # A prerelease tag ref (vX.Y.Z-...) is skipped: it prints a notice and exits 0 before any read, so an RC never
 # floats `:latest` and never stops a publish. A non-tag ref (the dry-run proof on a branch) still prints the plan.
 #
-# Fails closed, before any write: a registry answer other than 200 or 404, a published candidate whose
-# signature does not verify, or no published final at or above REF_NAME. Writes only for a final REF_NAME with
-# DRY_RUN=false; otherwise it prints the plan and writes nothing.
+# Fails closed, before any write: an unreadable release list, a registry answer other than 200 or 404, no complete
+# final, or a target that lacks an IMAGE or whose signature does not verify. Writes only for a final REF_NAME with
+# DRY_RUN=false; otherwise it prints the plan and writes nothing. Needs gh with GH_TOKEN (read only).
 set -euo pipefail
 die() { echo "float-latest: $*" >&2; exit 1; }
 [ "$#" -ge 2 ] || { echo "usage: DRY_RUN=true|false $0 REF_NAME IMAGE..." >&2; exit 2; }
@@ -41,6 +43,16 @@ manifest() {
     "$(tr -d '\r' <<<"$out" | awk 'tolower($1) == "docker-content-digest:" { print $2 }' | head -n 1)"
 }
 
+# digest IMAGE REF: prints the digest the tag names, or nothing when the registry has no such tag.
+digest() {
+  local out code d
+  out="$(manifest "$1" "$2")" || die "$1:$2: the registry read failed"
+  read -r code d <<<"$out"
+  case "$code" in 200) ;; 404) return 0 ;; *) die "$1:$2: the registry answered ${code}" ;; esac
+  [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || die "$1:$2: no digest in the registry's answer"
+  echo "$d"
+}
+
 mapfile -t finals < <(git ls-remote --tags --refs origin 'refs/tags/v*' | awk '{ sub("^refs/tags/", "", $2); print $2 }' \
   | grep -E "$FINAL_RE" | sort -V -r)
 [ "${#finals[@]}" -gt 0 ] || die "no final release tag on origin"
@@ -55,33 +67,35 @@ for t in "${finals[@]}"; do
   cands+=("$t")
 done
 
+published="$(gh api --paginate "repos/${OWNER}/wardyn/releases?per_page=100" \
+  --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')" || die "the release list could not be read"
+declare -A latest
+for img in "$@"; do latest[$img]="$(digest "$img" latest)"; done
+target=""
+for t in "${cands[@]}"; do
+  if [ "$t" != "$REF" ] && ! grep -qxF "$t" <<<"$published"; then
+    for img in "$@"; do
+      d="$(digest "$img" "${t#v}")"
+      [ -n "$d" ] && [ "$d" = "${latest[$img]}" ] || { echo "skip ${t}: its Release is not published"; continue 2; }
+    done
+  fi
+  target="$t"
+  break
+done
+[ -n "$target" ] || die "no complete final release"
+
 plan=()
 for img in "$@"; do
-  target="" tdigest=""
-  for t in "${cands[@]}"; do
-    out="$(manifest "$img" "${t#v}")" || die "${img}:${t#v}: the registry read failed"
-    read -r code digest <<<"$out"
-    case "$code" in
-      404) echo "skip ${img}:${t#v}: not published"; continue ;;
-      200) ;;
-      *) die "${img}:${t#v}: the registry answered ${code}" ;;
-    esac
-    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "${img}:${t#v}: no digest in the registry's answer"
-    cosign verify "ghcr.io/${OWNER}/${img}@${digest}" \
-      --certificate-identity "https://github.com/${OWNER}/wardyn/.github/workflows/release.yml@refs/tags/${t}" \
-      --certificate-oidc-issuer "$ISS" >/dev/null 2>&1 \
-      || die "${img}:${t#v} (${digest}) does not carry the signature of release.yml's run for ${t}"
-    target="$t" tdigest="$digest"
-    break
-  done
-  [ -n "$target" ] || die "${img}: no published final at or above ${REF}"
-  out="$(manifest "$img" latest)" || die "${img}:latest: the registry read failed"
-  read -r code cur <<<"$out"
-  case "$code" in 200) ;; 404) cur=none ;; *) die "${img}:latest: the registry answered ${code}" ;; esac
+  d="$(digest "$img" "${target#v}")"
+  [ -n "$d" ] || die "${img}:${target#v}: no such image, and ${target} is the highest complete final"
+  cosign verify "ghcr.io/${OWNER}/${img}@${d}" \
+    --certificate-identity "https://github.com/${OWNER}/wardyn/.github/workflows/release.yml@refs/tags/${target}" \
+    --certificate-oidc-issuer "$ISS" >/dev/null 2>&1 \
+    || die "${img}:${target#v} (${d}) does not carry the signature of release.yml's run for ${target}"
   action=keep
-  [ "$cur" = "$tdigest" ] || action=move
-  echo "PLAN ${img} latest=${cur} target=${target} ${tdigest} action=${action}"
-  plan+=("${img} ${tdigest} ${action}")
+  [ "${latest[$img]}" = "$d" ] || action=move
+  echo "PLAN ${img} latest=${latest[$img]:-none} target=${target} ${d} action=${action}"
+  plan+=("${img} ${d} ${action}")
 done
 
 [ "$is_final" = 1 ] || { echo "float-latest: ${REF} is not a final release tag: no write"; exit 0; }
@@ -90,8 +104,7 @@ for p in "${plan[@]}"; do
   read -r img digest action <<<"$p"
   if [ "$action" = keep ]; then echo "kept ghcr.io/${OWNER}/${img}:latest -> ${digest}"; continue; fi
   cosign copy --force "ghcr.io/${OWNER}/${img}@${digest}" "ghcr.io/${OWNER}/${img}:latest"
-  out="$(manifest "$img" latest)" || die "${img}:latest: the registry read failed after the copy"
-  read -r code got <<<"$out"
-  { [ "$code" = 200 ] && [ "$got" = "$digest" ]; } || die "${img}:latest is ${got:-unreadable} after the copy, expected ${digest}"
+  got="$(digest "$img" latest)"
+  [ "$got" = "$digest" ] || die "${img}:latest is ${got:-unreadable} after the copy, expected ${digest}"
   echo "moved ghcr.io/${OWNER}/${img}:latest -> ${digest}"
 done

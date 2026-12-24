@@ -1788,23 +1788,25 @@ jobs:
               docker buildx imagetools create --tag "$tag" "ghcr.io/cjohnstoniv/${name}@${digest}"
               now="$(bash scripts/release-tag-digest.sh "$tag")"
             fi
-            [ "$now" = "$digest" ] || { echo "::error::$tag names $now, want the signed $digest; a published tag is never moved"; exit 1; }
+            [ "$now" = "$digest" ] || { echo "::error::$tag names $now, want the signed $digest; a published tag is never moved. An earlier run promoted another nightly's images: finish that run (gh run rerun <its id> --failed), or build the missing images at the tag (gh workflow run release.yml --ref $REF_NAME -f path=build -f dry_run=false)"; exit 1; }
           done
 
-  # `:latest` on each float-latest row names the highest FINAL release across every line. Every
+  # `:latest` on each float-latest row names the highest complete FINAL release across every line, one release for
+  # all rows. It runs after release-assets, so its own tag is complete; a tag run whose release-assets did not
+  # succeed never writes. Every
   # :latest write is here. Only a run that can write joins the release-floating-aliases group: preflight-green's
   # `writer` step decides it once, with float-latest.sh's own final-tag shape (a vX.Y.Z tag ref, not a dry run).
   # Two finals' writes never overlap, and an RC, a dry run or an undashed tag such as v1.2, for which
   # float-latest.sh writes nothing, runs in a group of its own and cannot replace a final's pending job. A newer
-  # final can still replace an older final's pending job; its run points :latest at the highest published final,
-  # never just its own tag, so :latest never moves down, and the cancelled job is rerun (RELEASING.md step 6).
+  # final can still replace an older final's pending job; its run points :latest at the highest complete final,
+  # never just its own tag, and the cancelled job is rerun (RELEASING.md step 6).
   # scripts/float-latest.sh holds the rule; scripts/test-release-image-tag.sh tests it.
   float-latest:
     name: Float latest to the highest final release
     runs-on: ubuntu-26.04
-    needs: [preflight-green, agent-images, images, images-ui-sandbox, images-ui-sandbox-signin, promote]
+    needs: [preflight-green, agent-images, images, images-ui-sandbox, images-ui-sandbox-signin, promote, release-assets]
     # !failure() lets this run when the path choice skipped images or promote; any job that FAILED stops it.
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && (needs.preflight-green.outputs.float_writer != 'true' || needs.release-assets.result == 'success') }}
     timeout-minutes: 15
     concurrency:
       group: ${{ needs.preflight-green.outputs.float_writer == 'true' && 'release-floating-aliases' || format('release-floating-aliases-plan-{0}', github.run_id) }}
@@ -1822,8 +1824,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Point each floating alias at the highest published final
+      - name: Point each floating alias at the highest complete final
         env:
+          GH_TOKEN: ${{ github.token }}
           # Writes only on a vX.Y.Z tag ref and not under dry_run (guard 29).
           DRY_RUN: ${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}
           REF_NAME: ${{ github.ref_name }}
@@ -2319,7 +2322,6 @@ jobs:
           path: assets
       - name: Assemble the asset set
         env:
-          RELEASE_PATH: ${{ needs.preflight-green.outputs.path }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -2341,17 +2343,11 @@ jobs:
           chmod +x assets/wardyn-{linux,darwin}-* assets/wardyn-runnerd-{linux,darwin}-* 2>/dev/null || true
           # The runner's per-user service files and installer, one download.
           tar -czf assets/wardyn-runner-units.tar.gz -C deploy runner
+          # Exactly the files this release must hold, by name: one SBOM per image, both charts and the list below.
+          # The SHA256SUMS files are written next.
+          want=$(bash scripts/verify-release.sh --assets "$ver" | grep -v '^SHA256SUMS')
           cd assets
-          # One SBOM per published image, counted from the matrix of the path
-          # that ran. If the matrix grows and this does not, the count assertion
-          # below is what says so.
-          if [ "$RELEASE_PATH" = promote ]; then
-            want=$(yq -r '.jobs.promote.env.IMAGES' ../.github/workflows/release.yml | yq 'length')
-          else
-            want=$(yq '[.jobs.images.strategy.matrix.include[], .jobs["agent-images"].strategy.matrix.include[], .jobs["proxy-image"].strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]] | length' ../.github/workflows/release.yml)
-          fi
-          have=$(ls -1 sbom-*.cdx.json | wc -l)
-          test "$have" -eq "$want" || { echo "expected $want image SBOMs, found $have"; ls -1; exit 1; }
+          diff <(sort <<<"$want") <(ls -1 | sort) || { echo "::error::the asset set is not the required one (< required, > collected)"; exit 1; }
           sha256sum ./* > SHA256SUMS
           # Each CLI must carry the SHA-256 that this very SHA256SUMS lists for its
           # platform's runner. -a: the CLI is a binary. This job holds the release
@@ -2393,5 +2389,10 @@ jobs:
                       wardyn-runnerd-linux-amd64 wardyn-runnerd-linux-arm64 wardyn-runnerd-darwin-amd64 wardyn-runnerd-darwin-arm64 \
                       wardyn-runner-units.tar.gz wardyn-runnerd.pkg wardyn-licenses.tar.gz; do
             grep -qx "$want" <<<"$have" || { echo "MISSING RELEASE ASSET: $want"; exit 1; }
+          done
+          # The same list with this version's SBOMs and charts added.
+          all=$(bash scripts/verify-release.sh --assets "${TAG#v}")
+          for name in $all; do
+            grep -qxF "$name" <<<"$have" || { echo "MISSING RELEASE ASSET: $name"; exit 1; }
           done
           echo "$have"
