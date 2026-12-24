@@ -1295,6 +1295,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - So a symlink *inside* a root pointing *out* of every root is refused
 - And never if it is or traverses a credential dotfile path (`.ssh`, `.aws`, `.azure`, `.claude`, `.wardyn`, `.gnupg`, `.docker`, `.kube`, `.config/gh`, `.config/gcloud`, `.netrc`, `.git-credentials`, `.git/config`, `Library/Keychains`), even when a root is too wide.
 - The same list covers `.codex`, `.gemini`, `.npmrc`, `.pypirc` and `macos-vm.noindex`.
+- A folder that directly holds a login is refused as well, at onboarding and at the bind, because the bind would carry it: a home folder, or a home's `.config` or `Library`. The refusal names what it holds; mount the project folder itself.
+- What counts as a login is a `.ssh` or `.gnupg` folder, `.netrc`, `.git-credentials`, or the file another tool's sign-in writes (such as `.aws/credentials`), so a project's own `.aws` or `.claude` folder does not. A folder further up, such as `/home`, is not looked into: keep it out of the roots.
 - Checked at onboarding, again at run-create on the resolved spec, and a **third** time in the docker driver immediately before the bind.
 - A member's folder scan opens every folder from the top of the drive down to the member's folder, so the server's user needs read access to each one.
 - Where the server's user can only pass through one of them (execute without read), the scan is refused as outside the member's roots and the server log says why.

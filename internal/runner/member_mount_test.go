@@ -195,6 +195,50 @@ func TestMemberMount_DotfileDenyUnderWideRoot(t *testing.T) {
 	}
 }
 
+// A bind carries everything below its source, so a folder that holds a login is refused at both gates,
+// while a project's own dot folders are ordinary.
+func TestMemberMount_RefusesAFolderThatHoldsCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, src, held string
+		refused         bool
+	}{
+		{"a home with ssh keys", "home", "home/.ssh/id_ed25519", true},
+		{"a home with AWS keys", "home", "home/.aws/credentials", true},
+		{"a home with a gh login", "home", "home/.config/gh/hosts.yml", true},
+		{"the .config of that home", "home/.config", "home/.config/gh/hosts.yml", true},
+		{"the Library of a Mac home", "home/Library", "home/Library/Keychains/login.keychain-db", true},
+		{"a project inside that home", "home/app", "home/.ssh/id_ed25519", false},
+		{"a project's git config", "app", "app/.git/config", false},
+		{"a project's harness settings", "app", "app/.claude/settings.json", false},
+		{"a project's deploy files", "app", "app/.aws/task-definition.json", false},
+		{"a project's registry settings", "app", "app/.npmrc", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			src, held := filepath.Join(root, tc.src), filepath.Join(root, tc.held)
+			for _, dir := range []string{src, filepath.Dir(held)} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(held, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for gate, err := range map[string]error{
+				"authoring": UserMountPolicy{Roots: []string{root}}.ValidateUserMount("alice", src, false),
+				"bind":      ValidateUserMountSource(src, []string{root}, nil, nil),
+			} {
+				if refused := err != nil && strings.Contains(err.Error(), "holds the credential path"); refused != tc.refused || (err != nil) != tc.refused {
+					t.Errorf("%s = %v, want refused %v", gate, err, tc.refused)
+				}
+			}
+		})
+	}
+}
+
 // The dotfile deny-list compares case-folded: on a case-insensitive filesystem
 // ".SSH" is ~/.ssh, and EvalSymlinks keeps the spelling it was given. A Unicode
 // look-alike that folds to the same name (the Kelvin sign for "k") is the same

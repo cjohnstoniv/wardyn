@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -38,7 +39,9 @@ import (
 //  3. DOTFILE DENY. The real path may neither BE nor TRAVERSE a credential
 //     dotfile dir (~/.ssh, ~/.aws, ~/.claude, ...), belt-and-braces with (1):
 //     an operator who points a root at $HOME still can't let a member mount
-//     their own ~/.ssh.
+//     their own ~/.ssh. A folder that directly HOLDS a login is refused too
+//     (refuseHeldCredentials), so neither can $HOME itself be mounted; one two
+//     levels up, such as /home, is not looked into.
 //
 // WRITABLE is a separate, narrower allowlist (WARDYN_USER_WRITABLE_ROOTS
 // minus WARDYN_USER_WRITABLE_DENY, deny winning) because a writable bind
@@ -91,6 +94,38 @@ var memberDeniedPairs = [][2]string{
 	{"Library", "Keychains"}, // macOS keychains
 }
 
+// memberHeldCredentials are what marks a folder as one that holds a person's logins, relative to that
+// folder: a bind of a home, or of its .config, carries all of them. Only names a project does not carry:
+// a project's own .aws, .azure, .claude or .docker folder is ordinary, so those are told by the file a
+// login writes. The folder's own names are read, not the ones below it.
+var memberHeldCredentials = []string{
+	".ssh", ".gnupg", ".netrc", ".git-credentials", ".aws/credentials", ".aws/sso", ".azure/msal_token_cache.json",
+	".claude/.credentials.json", ".codex/auth.json", ".config/gcloud/credentials.db", ".config/gh/hosts.yml",
+	".docker/config.json", ".gemini/oauth_creds.json", ".kube/config", "Library/Keychains",
+}
+
+// refuseHeldCredentials refuses to bind src, resolved to real, when it holds one of memberHeldCredentials:
+// the deny-list reads the names on the way to a source, and a bind carries everything below it as well.
+func refuseHeldCredentials(src, real string) error {
+	var unread error
+	for _, held := range memberHeldCredentials {
+		rel := held
+		if first, rest, ok := strings.Cut(held, "/"); ok && strings.EqualFold(filepath.Base(real), first) {
+			rel = rest // real is the .config or Library itself
+		}
+		switch _, err := os.Lstat(filepath.Join(real, filepath.FromSlash(rel))); {
+		case err == nil:
+			return fmt.Errorf("mount source %q holds the credential path %q; denied: mount the project folder itself, not a folder above it", src, rel)
+		case errors.Is(err, fs.ErrPermission):
+			unread = err
+		}
+	}
+	if unread != nil {
+		slog.Warn("runner: this server's user cannot see whether a member mount source holds credentials", slog.String("source", src), slog.Any("err", unread))
+	}
+	return nil
+}
+
 // UserMountPolicy is the operator/MDM-set posture for MEMBER-authored
 // local_dir binds. The zero value means "no member local_dir mounts at all",
 // the fail-closed default.
@@ -141,6 +176,9 @@ func (p UserMountPolicy) RootsFor(principal string) []string {
 func (p UserMountPolicy) ValidateUserMount(principal, src string, writable bool) error {
 	real, err := validateUserSource(src, p.RootsFor(principal))
 	if err != nil {
+		return err
+	}
+	if err := refuseHeldCredentials(src, real); err != nil {
 		return err
 	}
 	if !writable {
@@ -450,6 +488,9 @@ func ValidateUserMountSource(src string, roots []string, writable *UserWritableC
 		return err
 	}
 	if err := withinOwnRoots(src, real, ownRoots); err != nil {
+		return err
+	}
+	if err := refuseHeldCredentials(src, real); err != nil {
 		return err
 	}
 	if writable == nil {
