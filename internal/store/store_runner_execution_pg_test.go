@@ -405,3 +405,33 @@ func TestPG_RunnerExecutionAdmitsAnswersAsBeginWould(t *testing.T) {
 	}
 	refused(other.ID, uuid.Nil, "while a runner action is unsettled")
 }
+
+// An execution counts as never sent only on an inventory begun after it was issued. The dispatcher's own heartbeat may
+// have failed since long before, so issuing the execution stamps the run's heartbeat: an inventory from before then,
+// however long after that old heartbeat, says nothing of this execution, and a later one that lacks the run does.
+func TestPG_RunnerExecutionUnsentNeedsAnInventoryBegunAfterIt(t *testing.T) {
+	pool, st, rn, run, _ := spoolPGFixture(t)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unsent := func(want bool, when string) {
+		t.Helper()
+		if got, err := st.RunnerExecutionUnsent(ctx, run.ID, 90*time.Second); err != nil || got != want {
+			t.Errorf("%s: unsent = %v, %v; want %v", when, got, err, want)
+		}
+	}
+	exec(`UPDATE agent_runs SET watcher_heartbeat = now() - interval '1 hour' WHERE id = $1`, run.ID)
+	exec(`INSERT INTO runner_inventories(runner_id, session_id, owner, complete, created_at)
+		VALUES ($1, $2, $3, true, now() - interval '10 minutes')`, rn.ID, uuid.New(), rn.Owner)
+	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, uuid.Nil, uuid.New(), runnerwire.MethodExec); err != nil {
+		t.Fatal(err)
+	}
+	unsent(false, "an inventory from before the execution")
+	exec(`UPDATE agent_runs SET watcher_heartbeat = watcher_heartbeat - interval '1 hour' WHERE id = $1`, run.ID)
+	exec(`UPDATE runner_inventories SET created_at = now() - interval '30 minutes' WHERE runner_id = $1`, rn.ID)
+	unsent(true, "an inventory begun half an hour after the execution")
+}
