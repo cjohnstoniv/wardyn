@@ -265,7 +265,7 @@ func TestGroundtruthBatchCountsEventsFirst(t *testing.T) {
 // by decodeStrict: a json.Decoder made on the body stream reads its first value only and keeps the
 // last of a key written twice.
 func TestNoRequestBodyIsDecodedOffTheStream(t *testing.T) {
-	stream := regexp.MustCompile(`json\.NewDecoder\((http\.MaxBytesReader|io\.LimitReader)\(`)
+	stream := regexp.MustCompile(`json\.NewDecoder\((http\.MaxBytesReader|cappedBody|io\.LimitReader)\(`)
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)

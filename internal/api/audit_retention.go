@@ -68,7 +68,7 @@ func (s *Server) handleDropAuditPartition(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body dropAuditPartitionRequest
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &body, false); err != nil ||
+	if err := types.DecodeOneJSON(cappedBody(w, r, maxJSONBody), &body, false); err != nil ||
 		strings.TrimSpace(body.Partition) == "" {
 		writeErrorReason(w, http.StatusBadRequest, reasonAuditRetentionBodyInvalid, `the body is {"partition": "<name>", "digest": "<64 hex>"}`)
 		return

@@ -380,6 +380,7 @@ func (s *Server) handleUploadDesktopFile(w http.ResponseWriter, r *http.Request)
 	}
 	defer start.release()
 	sum := sha256.New()
+	ownsBodyWindow(r)
 	body := uploadBody{io.TeeReader(io.LimitReader(r.Body, r.ContentLength), sum), w, r.ProtoMajor == 1}
 	code, err := s.desktopExec(r.Context(), run, start, desktopUploadScript, body, nil, name, strconv.FormatInt(r.ContentLength, 10))
 	// A stopped read (uploadBody.stopRead) or a browser that left cancels the request's context on HTTP/1.x; the
