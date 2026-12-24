@@ -45,7 +45,7 @@ func assistantRunPolicy(cc types.ConfinementClass) types.RunPolicySpec {
 			DetectSecrets:         true,
 			DetectSecretPatterns:  true,
 			DetectEntropy:         false, // lockfile integrity hashes in build files would block every repository draft
-			DetectPII:             false, // a visibility signal, never a control; letters cover names
+			DetectPII:             false, // too noisy to block on; letters cover names
 			OnScannerError:        "block",
 			RequireInspectableLLM: true,
 			InterceptTLS:          true, // only TLS interception inspects an opaque CONNECT
