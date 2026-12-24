@@ -238,8 +238,9 @@ function useTopology(edges: "summary" | "full", scope: string, on: boolean, stop
 
 /** One read of the topology key, as the list and the organisation stop share it. `error` is the reason of the last
  *  read when it failed, whether or not an earlier read still shows. `stale` is true when an earlier read still shows
- *  and the last one failed for a reason other than a refusal, a stop or an expired snapshot (which is read again at
- *  once); the query clears its error when a read succeeds, so it is false again from then on. */
+ *  and the last one failed for a reason other than a refusal or a stop. An expired snapshot counts: it is read again
+ *  at once, and that read can fail the same way. The query clears its error when a read succeeds, so it is false again
+ *  from then on. */
 function useTopologyRead(): WallsListStore & { error: string | null } {
   const unitKey = useWallsProjection() === "unit";
   const { scope } = useWallsScope();
@@ -267,7 +268,7 @@ function useTopologyRead(): WallsListStore & { error: string | null } {
   else if (q.error && !(q.error instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(q.error) };
   else status = { kind: "loading" };
   const error = q.error && !(q.error instanceof WallsStopped) ? reasonOf(q.error) : null;
-  const stale = topology !== null && error !== null && error !== SNAPSHOT_GONE;
+  const stale = topology !== null && error !== null;
   return { projection, status, topology, stale, error };
 }
 
