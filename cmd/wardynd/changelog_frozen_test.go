@@ -74,6 +74,8 @@ var changelogPreexistingCorrections = map[string]string{
 	"0.4.0": "66aa886f2a0703c8c05435cd205d42e3c850a7f6", // docs: consolidate the doc set and fix the claims that were wrong
 	"0.4.1": "66aa886f2a0703c8c05435cd205d42e3c850a7f6", // (same commit)
 	"0.4.2": "66aa886f2a0703c8c05435cd205d42e3c850a7f6", // (same commit)
+	// 0.4.5 was never tagged, so its section is held to a commit that carries it, not skipped for want of a tag.
+	"0.4.5": "909d7c8fdfe771043955a954d6ab27feb6390888", // Merge pull request #3535
 	"0.6.2": "7fc9d85f68b10169a9077ac82a66497dae7ff6a1", // fix(sbom): merge the UI lockfile, and correct what 0.6.2 claimed
 	// rc.1 cited docs/build-images.md, which had moved to docs/operations/.
 	"0.9.3-rc.1": "565fd76784b3802175db427c2ebf048ca3326ec1", // docs(changelog): rc.1 line cites docs/operations/build-images.md (#2464)
