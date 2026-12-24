@@ -40,7 +40,7 @@ func watchedRun(t *testing.T, ctx context.Context, pool *pgxpool.Pool, state typ
 // sweepClaims runs one sweep as owner and reports whether it claimed runID.
 func sweepClaims(t *testing.T, st store.PG, owner string, staleAfter time.Duration, runID uuid.UUID) bool {
 	t.Helper()
-	runs, err := st.ClaimStaleRunWatchers(context.Background(), owner, staleAfter, nil)
+	runs, _, err := st.ClaimStaleRunWatchers(context.Background(), owner, staleAfter, nil)
 	if err != nil {
 		t.Fatalf("sweep as %s: %v", owner, err)
 	}
@@ -119,7 +119,7 @@ func TestPG_RunWatcherLease_TwoProcessAdoption(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			runs, err := st.ClaimStaleRunWatchers(context.Background(), owner, stale, nil)
+			runs, _, err := st.ClaimStaleRunWatchers(context.Background(), owner, stale, nil)
 			if err != nil {
 				t.Errorf("concurrent sweep as %s: %v", owner, err)
 				return
@@ -149,7 +149,7 @@ func TestPG_RunWatcherLease_TwoProcessAdoption(t *testing.T) {
 	// And the adopted run carries what the adopter probes with (ref + exec id),
 	// so a claim is enough to re-derive state without a second read.
 	stopHeartbeating(t, pool, run.ID, 5*time.Minute)
-	runs, err := st.ClaimStaleRunWatchers(ctx, "D", stale, nil)
+	runs, _, err := st.ClaimStaleRunWatchers(ctx, "D", stale, nil)
 	if err != nil {
 		t.Fatalf("sweep as D: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestPG_RunWatcherLease_RunnerRunGoesToItsSessionHolder(t *testing.T) {
 	claims := func(owner string, runID uuid.UUID, holds ...uuid.UUID) bool {
 		t.Helper()
 		stopHeartbeating(t, pool, runID, 5*time.Minute)
-		runs, err := st.ClaimStaleRunWatchers(ctx, owner, stale, holds)
+		runs, _, err := st.ClaimStaleRunWatchers(ctx, owner, stale, holds)
 		if err != nil {
 			t.Fatalf("sweep as %s: %v", owner, err)
 		}

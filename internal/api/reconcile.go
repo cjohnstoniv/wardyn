@@ -34,10 +34,10 @@ const (
 	watcherHeartbeatInterval = 30 * time.Second
 	watcherLeaseStaleAfter   = 90 * time.Second
 	watcherSweepInterval     = 60 * time.Second
-	// strandedDispatchGrace is how long the sweep waits, after it claims a run whose agent was never started,
-	// for a dispatcher that is still alive to stamp the lease again: over one watcherHeartbeatInterval, and
-	// under watcherLeaseStaleAfter, so no other sweep claims the run meanwhile.
-	strandedDispatchGrace = 45 * time.Second
+	// strandedDispatchGrace is how long the sweep waits, after it claims a run whose start is unfinished, for a
+	// dispatcher that is still alive to stamp the lease again: over two watcherHeartbeatIntervals, so one missed
+	// stamp does not end a live start, and under watcherLeaseStaleAfter, so no other sweep claims the run meanwhile.
+	strandedDispatchGrace = 75 * time.Second
 )
 
 // watcherOwner identifies THIS control-plane process in agent_runs.watcher_owner.
@@ -530,9 +530,13 @@ func (s *Server) finalizeUndispatchedRuns(ctx context.Context) error {
 				continue
 			}
 		}
-		s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed, "never dispatched: no sandbox and no live watcher past the dispatch-grace ceiling",
-			strandedSnapshot{ref: "", execID: run.AgentExecID, checkWatcher: hasLease, staleAfter: watcherLeaseStaleAfter})
-		finalized++
+		snap := strandedSnapshot{ref: "", execID: run.AgentExecID}
+		if hasLease {
+			snap.staleAfter = watcherLeaseStaleAfter
+		}
+		if s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed, "never dispatched: no sandbox and no live watcher past the dispatch-grace ceiling", snap) {
+			finalized++
+		}
 	}
 	if finalized > 0 {
 		slog.InfoContext(ctx, "wardynd: boot reconciliation", slog.Int("finalized", finalized))
@@ -554,15 +558,16 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	runs, err := leaser.ClaimStaleRunWatchers(ctx, s.leaseOwner(), watcherLeaseStaleAfter, s.heldRunnerSessions())
+	runs, stamp, err := leaser.ClaimStaleRunWatchers(ctx, s.leaseOwner(), watcherLeaseStaleAfter, s.heldRunnerSessions())
 	if err != nil {
 		return err
 	}
+	claim := watcherClaim{stamp: stamp, graceEnds: time.Now().Add(cmp.Or(s.strandGrace, strandedDispatchGrace))}
 	base := s.watcherBaseCtx()
 	var reattached, finalized int
 	runs = s.failInterruptedMacPreps(ctx, runs) // a macOS VM run whose prep a restart cut short is ended, not adopted
 	for _, run := range runs {
-		if s.endInterruptedGatedStart(ctx, run, &finalized) { // a start held for the policy readback (run_gated_strand.go)
+		if s.endInterruptedGatedStart(ctx, run, claim) { // a start held for the policy readback (run_gated_strand.go)
 			continue
 		}
 		// Strand guard: a crash between SetSandboxRef and Exec leaves a non-interactive task run with a sandbox_ref but no persisted
@@ -576,13 +581,17 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 		//
 		// No age gate: dispatch HOLDS the watcher lease from just before SetSandboxRef until the completion watcher takes over
 		// (runs_dispatch.go), so a STALE lease means its dispatcher is gone, or could not stamp (a database outage, a suspended host).
-		// finalizeNeverExeced tells them apart. (An age>undispatchedGrace gate left the fast-crash/multi-replica case stranded forever.)
+		// endLostStart tells them apart. (An age>undispatchedGrace gate left the fast-crash/multi-replica case stranded forever.)
 		if !run.Interactive && run.Task != "" && run.AgentExecID == "" {
-			s.goBackground(func() { s.finalizeNeverExeced(base, run) })
+			s.endLostStart(run.ID, claim, func(ctx context.Context) bool {
+				return s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed,
+					"reconciled: dispatched a sandbox but the agent was never exec'd (dispatcher lost mid-dispatch)",
+					strandedSnapshot{ref: run.SandboxRef, claimed: claim.stamp})
+			})
 			continue
 		}
 		st, serr := s.probeAgent(ctx, run.SandboxRef, run.AgentExecID)
-		if serr == nil && s.endGatedSample(ctx, run, st, &finalized) { // a held start first seen on this probe
+		if serr == nil && s.endGatedSample(run, st, claim) { // a held start first seen on this probe
 			continue
 		}
 		if errors.Is(serr, runner.ErrRunnerOffline) && onRunner(run.SandboxRef) {
@@ -615,8 +624,9 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 			if st.ExitCode != nil && *st.ExitCode == 0 {
 				final = types.RunCompleted
 			}
-			s.reconcileFinalizeExit(ctx, run.ID, final, run.SandboxRef, "reconciled after watcher lease expired", st)
-			finalized++
+			if s.reconcileFinalizeExit(ctx, run.ID, final, run.SandboxRef, "reconciled after watcher lease expired", st) {
+				finalized++
+			}
 			continue
 		}
 		// Still alive (or momentarily unreachable): attach a watcher so the run
@@ -632,25 +642,38 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 	return nil
 }
 
-// finalizeNeverExeced ends a claimed run whose agent was never started, unless its dispatcher stamps the lease
-// within strandedDispatchGrace of the claim, whose own stamp is older than that by then. A run it leaves, on
-// shutdown or a failed write, is claimed again once the lease goes stale.
-func (s *Server) finalizeNeverExeced(ctx context.Context, run types.AgentRun) {
-	defer func() {
-		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "wardynd: PANIC ending a run whose agent never started (contained; a later sweep retries)",
-				slog.String("run_id", run.ID.String()), slog.Any("panic", r))
+// watcherClaim is one sweep's claim of the leases it took.
+type watcherClaim struct {
+	// stamp is the heartbeat the claim wrote, on the database's clock: a run that still carries it has been stamped by
+	// no live process since.
+	stamp time.Time
+	// graceEnds is when, on this process's clock, a run whose start is unfinished may be ended by that.
+	graceEnds time.Time
+}
+
+// endLostStart ends, in the background, a claimed run whose start its dispatcher left unfinished, once claim's grace
+// has passed: end makes the write, held to claim's stamp, and reports whether it landed. The grace counts from the
+// claim, not from this call, so slow probes of the batch's earlier runs do not push an end past the next sweep's
+// claim, which would refuse it. A run left as it is, on shutdown or a failed write, is claimed again once the lease
+// goes stale.
+func (s *Server) endLostStart(runID uuid.UUID, claim watcherClaim, end func(context.Context) bool) {
+	ctx := s.watcherBaseCtx()
+	s.goBackground(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(ctx, "wardynd: PANIC ending a run whose start was interrupted (contained; a later sweep retries)",
+					slog.String("run_id", runID.String()), slog.Any("panic", r))
+			}
+		}()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(claim.graceEnds)):
 		}
-	}()
-	grace := cmp.Or(s.strandGrace, strandedDispatchGrace)
-	select {
-	case <-ctx.Done():
-		return
-	case <-time.After(grace):
-	}
-	s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed,
-		"reconciled: dispatched a sandbox but the agent was never exec'd (dispatcher lost mid-dispatch)",
-		strandedSnapshot{ref: run.SandboxRef, execID: "", checkWatcher: true, staleAfter: grace})
+		if end(ctx) {
+			slog.InfoContext(ctx, "wardynd: ended a run whose start was interrupted", slog.String("run_id", runID.String()))
+		}
+	})
 }
 
 // watcherProbeTimeout bounds ONE AgentStatus probe. Both probe sites run on the

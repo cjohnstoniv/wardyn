@@ -14,21 +14,27 @@ import (
 )
 
 // UpdateRunStateIfStranded is UpdateRunStateIf for a sweep's end of a run it judged stranded from a snapshot: it
-// lands only while the run still has the sandbox reference and agent exec id the snapshot read, and, with
-// checkWatcher, no watcher heartbeat younger than staleAfter (RunWatcherFresh's predicate). A dispatcher that
-// recorded its sandbox or exec after the read, or a watcher that beat since, keeps the run. Never from QUEUED.
-func (s PG) UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, fromState, toState types.RunState, ref, execID string, checkWatcher bool, staleAfter time.Duration) (bool, error) {
+// lands only while the run still has the sandbox reference and agent exec id the snapshot read, and no watcher
+// heartbeat younger than staleAfter (RunWatcherFresh's predicate; 0 asks for no age). claimed, when set, is the
+// heartbeat ClaimStaleRunWatchers wrote, which must still be the run's: any stamp since, whatever its age now, is a
+// live process's. A dispatcher that recorded its sandbox or exec after the read keeps the run too. Never from QUEUED.
+func (s PG) UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, fromState, toState types.RunState, ref, execID string, claimed time.Time, staleAfter time.Duration) (bool, error) {
 	if fromState == types.RunQueued {
 		return false, errQueuedLeave
 	}
 	if staleAfter < 0 {
 		staleAfter = 0
 	}
+	var stamp *time.Time
+	if !claimed.IsZero() {
+		stamp = &claimed
+	}
 	tag, err := s.execRunWrite(ctx,
 		`UPDATE agent_runs SET state=$1, updated_at=now(), ended_at=CASE WHEN $4 THEN COALESCE(ended_at, now()) ELSE ended_at END
 		 WHERE id=$2 AND state=$3 AND sandbox_ref=$5 AND agent_exec_id=$6
-		   AND (NOT $7 OR NOT (watcher_heartbeat > now() - $8::interval))`,
-		string(toState), id, string(fromState), toState.IsTerminal(), ref, execID, checkWatcher, staleAfter.String())
+		   AND ($7::timestamptz IS NULL OR watcher_heartbeat = $7::timestamptz)
+		   AND ($8::interval = interval '0' OR NOT (watcher_heartbeat > now() - $8::interval))`,
+		string(toState), id, string(fromState), toState.IsTerminal(), ref, execID, stamp, staleAfter.String())
 	if err != nil {
 		return false, fmt.Errorf("store: conditional update stranded run state: %w", err)
 	}
