@@ -357,7 +357,8 @@ func (a *AgentRun) mirrorRecords() {
 // mirrorRecord is agent-run-lib.sh's write_home_record: b at HOME/<rel>, whole or not at all.
 // ~/.wardyn/mirror-files/<rel> is a copy of what was last written: a file still equal to it is Wardyn's and is
 // replaced. Any other file is a person's: a default leaves it, and a config first moves it to <file>.wardyn-saved,
-// or .wardyn-saved.2 and so on where that name is taken. An error leaves what was there in place.
+// or .wardyn-saved.2 and so on where that name is taken. An error leaves what was there in place. A default kept out
+// by a file that has no copy, so whose it is is unknown, says so once.
 func (a *AgentRun) mirrorRecord(rel string, b []byte, isDefault bool) error {
 	home := a.Env["HOME"]
 	dst, copied := filepath.Join(home, rel), filepath.Join(home, ".wardyn", "mirror-files", rel)
@@ -365,14 +366,22 @@ func (a *AgentRun) mirrorRecord(rel string, b []byte, isDefault bool) error {
 	there := err == nil
 	last, lastErr := os.ReadFile(copied)
 	ours := there && li.Mode().IsRegular() && lastErr == nil && holds(dst, last)
+	if holds(dst, b) {
+		return nil
+	}
 	if there && !ours && isDefault {
+		told := filepath.Join(home, ".wardyn", "mirror-kept", rel)
+		_, toldErr := os.Stat(told)
+		if lastErr != nil && toldErr != nil {
+			a.say("WARNING Wardyn has no record of writing " + rel + ", so that file stays as it is and may not name the organisation's current mirror or proxy; to have Wardyn write it, move the file away and start again")
+			if os.MkdirAll(filepath.Dir(told), 0o755) == nil {
+				_ = os.WriteFile(told, nil, 0o644)
+			}
+		}
 		return nil
 	}
 	if fi, err := os.Stat(dst); err == nil && fi.IsDir() {
 		return errors.New(dst + " is a directory")
-	}
-	if holds(dst, b) {
-		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -382,8 +391,15 @@ func (a *AgentRun) mirrorRecord(rel string, b []byte, isDefault bool) error {
 		return err
 	}
 	if !there {
-		if err := installDefault(tmp, dst); err != nil {
+		installed, err := installDefault(tmp, dst)
+		if err != nil {
 			return err
+		}
+		if !installed { // something else took the name meanwhile: it stays, and is not Wardyn's
+			if isDefault {
+				return nil
+			}
+			return errors.New(dst + " appeared meanwhile")
 		}
 	} else {
 		defer os.Remove(tmp)
@@ -412,9 +428,17 @@ func (a *AgentRun) mirrorRecord(rel string, b []byte, isDefault bool) error {
 			a.say(rel + " now names the organisation's mirror; the file that was there is " + strings.TrimPrefix(saved, home+"/"))
 		}
 	}
-	// Without the copy, the next start takes the file for a person's and saves it.
-	if os.MkdirAll(filepath.Dir(copied), 0o755) == nil {
-		_ = os.WriteFile(copied, b, 0o644)
+	err = os.MkdirAll(filepath.Dir(copied), 0o755)
+	if err == nil {
+		tmp, err = prepareDefault(copied, b)
+	}
+	if err == nil {
+		defer os.Remove(tmp)
+		err = os.Rename(tmp, copied)
+	}
+	if err != nil {
+		_ = os.Remove(copied)
+		a.say("WARNING could not record that Wardyn wrote " + rel + "; a later start takes it for a person's file, so it may not follow a changed mirror; to have Wardyn write it again, move the file away and start again")
 	}
 	return nil
 }
@@ -451,16 +475,17 @@ func prepareDefault(dst string, b []byte) (string, error) {
 
 // installDefault puts tmp at dst only if nothing has that name: link(2) creates dst itself and fails if any
 // file, directory or symlink holds the name, even one that appeared after the Lstat. What is there stays.
-// tmp is removed.
-func installDefault(tmp, dst string) error {
+// tmp is removed. It says whether it created dst.
+func installDefault(tmp, dst string) (bool, error) {
 	defer os.Remove(tmp)
 	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
-	if err := os.Link(tmp, dst); !errors.Is(err, os.ErrExist) {
-		return err
+	err := os.Link(tmp, dst)
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
 	}
-	return nil
+	return err == nil, err
 }
 
 // homeRecords writes the "<home-relative path>\t<base64>" lines the control plane sends for a component's

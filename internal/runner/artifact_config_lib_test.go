@@ -178,6 +178,97 @@ func TestInstallArtifactConfig_RefreshesOnlyItsOwnFile(t *testing.T) {
 	}
 }
 
+// When the record of what Wardyn wrote cannot be saved, the start says so. The file then counts as unknown: a changed
+// mirror leaves it, with one warning for all later starts, until the person moves it away.
+func TestInstallArtifactConfig_SaysWhenAFileIsNotFollowed(t *testing.T) {
+	home := t.TempDir()
+	npmrc, records := filepath.Join(home, ".npmrc"), filepath.Join(home, ".wardyn", "mirror-files")
+	if err := os.MkdirAll(filepath.Dir(records), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(records, []byte("in the way"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := func(mirror string) (string, string) {
+		t.Helper()
+		out, err := libRun(t, []string{"HOME=" + home, "WARDYN_ARTIFACT_DEFAULTS_B64=.npmrc\t" + base64.StdEncoding.EncodeToString([]byte(mirror))},
+			"install_artifact_config\n").CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		b, _ := os.ReadFile(npmrc)
+		return string(b), string(out)
+	}
+	if got, out := start("registry=a"); got != "registry=a" || !strings.Contains(out, "could not record that Wardyn wrote .npmrc") {
+		t.Errorf(".npmrc = %q, said %q", got, out)
+	}
+	if err := os.Remove(records); err != nil {
+		t.Fatal(err)
+	}
+	for i, warned := range []bool{true, false} {
+		if got, out := start("registry=b"); got != "registry=a" || strings.Contains(out, "no record of writing .npmrc") != warned {
+			t.Errorf("start %d with a new mirror: .npmrc = %q, said %q", i, got, out)
+		}
+	}
+	if err := os.Remove(npmrc); err != nil {
+		t.Fatal(err)
+	}
+	for _, mirror := range []string{"registry=b", "registry=c"} {
+		if got, _ := start(mirror); got != mirror {
+			t.Errorf("after the file was moved away: .npmrc = %q, want %q", got, mirror)
+		}
+	}
+}
+
+// A file that takes the name while the mirror's is being written stays, and is not recorded as Wardyn's; a config
+// that could not be installed is reported.
+func TestInstallArtifactConfig_FileThatAppearsIsNotWardyns(t *testing.T) {
+	record := ".npmrc\t" + base64.StdEncoding.EncodeToString([]byte("registry=a"))
+	for name, reported := range map[string]bool{"WARDYN_ARTIFACT_CONFIG_B64": true, "WARDYN_ARTIFACT_DEFAULTS_B64": false} {
+		home := t.TempDir()
+		out, err := libRun(t, []string{"HOME=" + home, name + "=" + record}, `eval "real_$(declare -f prepare_home_default)"
+prepare_home_default() { real_prepare_home_default "$@" && printf mine > "$HOME/.npmrc"; }
+install_artifact_config
+`).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if b, _ := os.ReadFile(filepath.Join(home, ".npmrc")); string(b) != "mine" {
+			t.Errorf("%s: .npmrc = %q, want the file that appeared", name, b)
+		}
+		if _, err := os.Lstat(filepath.Join(home, ".wardyn", "mirror-files", ".npmrc")); err == nil {
+			t.Errorf("%s: a file Wardyn did not install is recorded as its own", name)
+		}
+		if strings.Contains(string(out), "failed to write artifact config .npmrc") != reported {
+			t.Errorf("%s: said %q", name, out)
+		}
+	}
+}
+
+// The base image's launcher gives a plain command the run's mirror config, with no repository or starting folder too.
+func TestAgentRunStub_PlainCommandGetsMirrorConfig(t *testing.T) {
+	b, err := os.ReadFile(repoFile(t, "deploy/images/common/agent-run-stub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inImage = "source /usr/local/bin/agent-run-lib.sh"
+	if !strings.Contains(string(b), inImage) {
+		t.Fatalf("agent-run-stub no longer sources %q; update this test", inImage)
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	stub := filepath.Join(dir, "agent-run")
+	if err := os.WriteFile(stub, []byte(strings.Replace(string(b), inImage, "source "+repoFile(t, "deploy/images/common/agent-run-lib.sh"), 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", stub, `cat "$HOME/.npmrc"; ls -A "$HOME"`)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "WARDYN_TASK_MODE=exec",
+		"WARDYN_ARTIFACT_CONFIG_B64=.npmrc\t" + base64.StdEncoding.EncodeToString([]byte("registry=a\n"))}
+	if out, err := cmd.Output(); err != nil || !strings.HasPrefix(string(out), "registry=a\n") || strings.Contains(string(out), "work") {
+		t.Errorf("err %v, the command saw %q; want the mirror's .npmrc and no workspace prep", err, out)
+	}
+}
+
 // The default install is create-only at the filesystem: a file or symlink that appears after the temp file is
 // written stays, and of several writers racing for one path exactly one lands, whole.
 func TestInstallHomeDefault_CreateOnly(t *testing.T) {
@@ -188,10 +279,11 @@ printf appeared > "$D/settings.xml"
 ln -s settings.xml "$D/link.xml"
 mkdir "$D/dir" "$D/real"
 ln -s real "$D/dirlink"
-install_home_default "$tmp" "$D/settings.xml"
+skipped() { local rc=0; install_home_default "$@" || rc=$?; [[ $rc == 2 ]]; }
+skipped "$tmp" "$D/settings.xml"
 for name in link.xml dir dirlink; do
     tmp=$(prepare_home_default "$D/$name" ` + b64 + `)
-    install_home_default "$tmp" "$D/$name"
+    skipped "$tmp" "$D/$name"
 done
 `
 	if out, err := libRun(t, []string{"D=" + dir}, script).CombinedOutput(); err != nil {
@@ -219,10 +311,19 @@ done
 		}
 		cmds = append(cmds, cmd)
 	}
+	won := 0
 	for _, cmd := range cmds {
-		if err := cmd.Wait(); err != nil {
-			t.Error(err)
+		_ = cmd.Wait()
+		switch rc := cmd.ProcessState.ExitCode(); rc {
+		case 0:
+			won++
+		case 2:
+		default:
+			t.Errorf("a racing writer exited %d", rc)
 		}
+	}
+	if won != 1 {
+		t.Errorf("%d writers say they installed the file, want 1", won)
 	}
 	if b, _ := os.ReadFile(race); !regexp.MustCompile(`^writer \d\d$`).Match(b) {
 		t.Errorf("racing writers left %q", b)

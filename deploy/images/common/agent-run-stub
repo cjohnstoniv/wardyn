@@ -93,13 +93,16 @@ if [[ "${1:-}" == "--idle" ]]; then
 fi
 # An exec task whose run names a starting folder (WARDYN_START_FOLDER) or clones a repository
 # (WARDYN_REPOS / WARDYN_REPO_URL) runs there, after the same workspace
-# prep --idle does (artifact config and the git helper secret before the clones). Without either (the
-# connectivity probe) it runs where the launcher put it, untouched. ssh_key grants are provisioned by
+# prep --idle does (the git helper secret before the clones). Without either (the connectivity probe) it
+# runs where the launcher put it. Every exec task gets the run's mirror config files first, a no-op when
+# dispatch sent none. ssh_key grants are provisioned by
 # a harness image's own agent-run, which this stub is replaced by; this image only closes the agent.
-if [[ "${WARDYN_TASK_MODE:-}" == "exec" ]] \
-    && [[ -n "${WARDYN_START_FOLDER:-}" || -n "${WARDYN_REPOS:-}" || -n "${WARDYN_REPO_URL:-}" ]]; then
+if [[ "${WARDYN_TASK_MODE:-}" == "exec" ]]; then
     : "${HOME:=/home/agent}"; export HOME
     install_artifact_config
+fi
+if [[ "${WARDYN_TASK_MODE:-}" == "exec" ]] \
+    && [[ -n "${WARDYN_START_FOLDER:-}" || -n "${WARDYN_REPOS:-}" || -n "${WARDYN_REPO_URL:-}" ]]; then
     provision_git_helper_secret
     workdir="${HOME}/work"
     mkdir -p "$workdir"
@@ -111,7 +114,6 @@ if [[ "${WARDYN_TASK_MODE:-}" == "exec" ]] \
 elif [[ "${WARDYN_TASK_MODE:-}" == "exec" && -n "${WARDYN_AGENT_CONFIG_DIRS:-}" ]]; then
     # Neither, but a drive's agent config is asked for: it is taken with ~/work as the start folder, and the
     # command still runs where the launcher put it.
-    : "${HOME:=/home/agent}"; export HOME
     layer_agent_config
 fi
 close_ssh_agent  # this image signs in over SSH for nothing; close the proxy's agent on every exec path

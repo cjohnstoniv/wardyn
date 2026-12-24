@@ -533,19 +533,30 @@ write_home_records() {
 # equal to it is Wardyn's and is replaced. Any other file is a person's or the
 # image's: a default leaves it, and a config first moves it to <file>.wardyn-saved,
 # or .wardyn-saved.2 and so on where that name is taken. Fails, with what was there
-# in place, when it cannot be moved or the new file cannot be written.
+# in place, when it cannot be moved or the new file cannot be written. A default
+# kept out by a file that has no copy, so whose it is is unknown, says so once.
 write_home_record() {
     local relpath=$1 b64=$2 mode=$3 dst="${HOME}/$1" copy="${HOME}/.wardyn/mirror-files/$1"
-    local tmp saved="" n=1 there="" ours=""
+    local told="${HOME}/.wardyn/mirror-kept/$1" tmp saved="" n=1 there="" ours=""
     if [[ -e "$dst" || -L "$dst" ]]; then there=1; fi
     if [[ -f "$dst" && ! -L "$dst" ]] && same_content "$dst" "$copy"; then ours=1; fi
-    if [[ -n "$there" && -z "$ours" && $mode == default ]]; then return 0; fi
-    if [[ -d "$dst" ]]; then return 1; fi
     if [[ -f "$dst" ]] && same_content "$dst" <(printf '%s' "$b64" | base64 -d 2>/dev/null); then return 0; fi
+    if [[ -n "$there" && -z "$ours" && $mode == default ]]; then
+        if [[ ! -r "$copy" && ! -e "$told" ]]; then
+            echo "agent-run: WARNING Wardyn has no record of writing ${relpath}, so that file stays as it is and may not name the organisation's current mirror or proxy; to have Wardyn write it, move the file away and start again" >&2
+            { mkdir -p "$(dirname "$told")" && : > "$told"; } 2>/dev/null || true
+        fi
+        return 0
+    fi
+    if [[ -d "$dst" ]]; then return 1; fi
     mkdir -p "$(dirname "$dst")" 2>/dev/null || return 1
     tmp=$(prepare_home_default "$dst" "$b64") || return 1
     if [[ -z "$there" ]]; then
-        install_home_default "$tmp" "$dst" || return 1
+        n=0
+        install_home_default "$tmp" "$dst" || n=$?
+        # Something else took the name meanwhile: it stays, and is not Wardyn's.
+        if [[ $n == 2 && $mode == default ]]; then return 0; fi
+        if [[ $n != 0 ]]; then return 1; fi
     else
         if [[ -z "$ours" ]]; then
             saved="$dst.wardyn-saved"
@@ -559,8 +570,10 @@ write_home_record() {
         fi
         [[ -z "$saved" ]] || echo "agent-run: ${relpath} now names the organisation's mirror; the file that was there is ${saved#"$HOME"/}" >&2
     fi
-    # Without the copy, the next start takes the file for a person's and saves it.
-    { mkdir -p "$(dirname "$copy")" && printf '%s' "$b64" | base64 -d > "$copy"; } 2>/dev/null || true
+    if ! { mkdir -p "$(dirname "$copy")" && tmp=$(prepare_home_default "$copy" "$b64") && mv -fT "$tmp" "$copy"; } 2>/dev/null; then
+        rm -f "$copy" 2>/dev/null || true
+        echo "agent-run: WARNING could not record that Wardyn wrote ${relpath}; a later start takes it for a person's file, so it may not follow a changed mirror; to have Wardyn write it again, move the file away and start again" >&2
+    fi
 }
 
 # same_content compares two files by their base64, since an image may have no cmp. One
@@ -586,12 +599,12 @@ prepare_home_default() {
 # install_home_default puts tmp at dst only if nothing has that name: ln -T creates
 # dst itself, never a link inside a directory dst names, and fails if any file,
 # directory or symlink holds the name, even one that appeared after the temp file
-# was written. What is there stays. tmp is removed. It fails only when nothing is
-# at dst afterwards.
+# was written. What is there stays. tmp is removed. It returns 0 when it created dst,
+# 2 when something else is there, and 1 when nothing is.
 install_home_default() {
     local tmp=$1 dst=$2 rc=0
-    if [[ ! -d "$dst" ]] && ! ln -T "$tmp" "$dst" 2>/dev/null && [[ ! -e "$dst" && ! -L "$dst" ]]; then
-        rc=1
+    if [[ -d "$dst" ]] || ! ln -T "$tmp" "$dst" 2>/dev/null; then
+        if [[ -e "$dst" || -L "$dst" ]]; then rc=2; else rc=1; fi
     fi
     rm -f "$tmp"
     return $rc

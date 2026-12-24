@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -397,6 +398,42 @@ func TestAgentRunMirrorRefreshesOnlyItsOwnFile(t *testing.T) {
 	}
 }
 
+// When the record of what Wardyn wrote cannot be saved, the start says so. The file then counts as unknown: a changed
+// mirror leaves it, with one warning for all later starts, until the person moves it away.
+func TestAgentRunMirrorSaysWhenAFileIsNotFollowed(t *testing.T) {
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec"})
+	writeHome(t, r.home, ".wardyn/mirror-files", "in the way")
+	start := func(mirror string) string {
+		t.Helper()
+		r.stderr.Reset()
+		r.a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"] = homeRecord(".npmrc", mirror)
+		if code := r.a.Main([]string{"true"}); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		b, _ := os.ReadFile(filepath.Join(r.home, ".npmrc"))
+		return string(b)
+	}
+	if got := start("registry=a"); got != "registry=a" || !strings.Contains(r.stderr.String(), "could not record that Wardyn wrote .npmrc") {
+		t.Errorf(".npmrc = %q, said %q", got, r.stderr.String())
+	}
+	if err := os.Remove(filepath.Join(r.home, ".wardyn/mirror-files")); err != nil {
+		t.Fatal(err)
+	}
+	for i, warned := range []bool{true, false} {
+		if got := start("registry=b"); got != "registry=a" || strings.Contains(r.stderr.String(), "no record of writing .npmrc") != warned {
+			t.Errorf("start %d with a new mirror: .npmrc = %q, said %q", i, got, r.stderr.String())
+		}
+	}
+	if err := os.Remove(filepath.Join(r.home, ".npmrc")); err != nil {
+		t.Fatal(err)
+	}
+	for _, mirror := range []string{"registry=b", "registry=c"} {
+		if got := start(mirror); got != mirror {
+			t.Errorf("after the file was moved away: .npmrc = %q, want %q", got, mirror)
+		}
+	}
+}
+
 // The defaults land only where HOME has nothing at the path: the image's or user's own settings stay, customised
 // or not, a symlink stays, a directory or a symlink to one gets nothing inside, and a mirror's config sent for the
 // same path stays.
@@ -462,8 +499,8 @@ func TestInstallDefault_CreateOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeHome(t, dir, "settings.xml", "appeared")
-	if err := installDefault(tmp, dst); err != nil {
-		t.Fatal(err)
+	if installed, err := installDefault(tmp, dst); err != nil || installed {
+		t.Fatalf("installed %v, err %v; want neither", installed, err)
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "appeared" {
 		t.Errorf("a file that appeared before install became %q", b)
@@ -471,13 +508,17 @@ func TestInstallDefault_CreateOnly(t *testing.T) {
 
 	race := filepath.Join(dir, "race.xml")
 	var wg sync.WaitGroup
+	var won atomic.Int32
 	for i := range 16 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			tmp, err := prepareDefault(race, []byte(fmt.Sprintf("writer %02d", i)))
 			if err == nil {
-				err = installDefault(tmp, race)
+				var installed bool
+				if installed, err = installDefault(tmp, race); installed {
+					won.Add(1)
+				}
 			}
 			if err != nil {
 				t.Error(err)
@@ -485,6 +526,9 @@ func TestInstallDefault_CreateOnly(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	if won.Load() != 1 {
+		t.Errorf("%d writers say they installed the file, want 1", won.Load())
+	}
 	if b, _ := os.ReadFile(race); !regexp.MustCompile(`^writer \d\d$`).Match(b) {
 		t.Errorf("racing writers left %q", b)
 	}
