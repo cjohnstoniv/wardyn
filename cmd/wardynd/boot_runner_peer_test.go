@@ -90,18 +90,27 @@ func TestRunnerPeerWarnsOnAMalformedPeerURL(t *testing.T) {
 	var create sync.Mutex
 	store := bootKeyStore{&raceSecrets{}, func(context.Context) (func(), error) { create.Lock(); return create.Unlock, nil }}
 	ha := true
-	for raw, warned := range map[string]bool{
-		"https://10.0.0.5:8443": false,
-		"10.0.0.5:8443":         true,
-		"http://10.0.0.5:8443":  true,
-		"https://10.0.0.5":      true,
+	for raw, want := range map[string]string{
+		"https://10.0.0.5:8443":          "https://10.0.0.5:8443",
+		"https://10.0.0.5:65535/":        "https://10.0.0.5:65535",
+		"HTTPS://wardyn-0.internal:8443": "https://wardyn-0.internal:8443",
+		"https://fd00:10:244::5:8443":    "https://[fd00:10:244::5]:8443",
+		"10.0.0.5:8443":                  "",
+		"http://10.0.0.5:8443":           "",
+		"https://10.0.0.5":               "",
+		"https://10.0.0.5:":              "",
+		"https://:8443":                  "",
+		"https://10.0.0.5:0":             "",
+		"https://10.0.0.5:65536":         "",
+		"https://10.0.0.5:8443/wardyn":   "",
+		"https://10.0.0.5:8443//":        "",
+		"https://10.0.0.5:8443?a=b":      "",
+		"https://10.0.0.5:8443#a":        "",
+		"https://u:p@10.0.0.5:8443":      "",
 	} {
+		warned := want == ""
 		logs := captureSlog(t)
 		p, err := loadRunnerPeer(t.Context(), &bootFlags{ha: &ha, peerURL: &raw}, store, nil, "https://wardynd:8443")
-		want := raw
-		if warned {
-			want = ""
-		}
 		if err != nil || p == nil || p.URL != want {
 			t.Fatalf("%q: config %v, %v; want the address %q", raw, p, err, want)
 		}
