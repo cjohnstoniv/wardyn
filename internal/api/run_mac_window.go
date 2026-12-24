@@ -334,6 +334,12 @@ func (s *Server) macWindowSiteRefusal(ctx context.Context) *runRefusal {
 	if err != nil {
 		return runServerError("read site config", err)
 	}
+	return macWindowSiteVerdict(sc)
+}
+
+// macWindowSiteVerdict is macWindowSiteRefusal's answer for a site config already read: nil when the site allows a
+// window. The setup status offers the window by it.
+func macWindowSiteVerdict(sc types.SiteConfig) *runRefusal {
 	if !sc.MacOSVM.AttendedWindowAllowed() {
 		return runError(http.StatusForbidden, reasonMacWindowSiteOff, macWindowSiteOffMsg)
 	}
