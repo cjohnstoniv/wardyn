@@ -102,6 +102,7 @@ run_lost() {
   local d="${WORK}/lost-${name}" out="${WORK}/out-${name}" calllog="${WORK}/docker-${name}"
   mkdir -p "${d}/volume" "${d}/box" "${d}/net" "${d}/.wardyn"
   touch "${d}/volume/compose_postgres_data" "${d}/box/c-own" "${d}/net/n-own"
+  case "${name}" in test-pg-*) touch "${d}/pg-old" ;; esac
   : > "${calllog}"
   if [ "${when}" = start ]; then touch "${d}/lost"; fi
   (
@@ -120,9 +121,12 @@ run_lost() {
         *" down -v"*) [ "${want}" = compose_postgres_data ] || rm -f "${d}"/volume/* ;;
         "volume ls "*) ls "${d}/volume" ;;
         "ps -a "*"--filter "*) ls "${d}/box" ;;
-        "ps -a "*) ls "${d}/box" | sed 's/$/,run/' ;;
+        "ps -a "*)
+          ls "${d}/box" | sed 's/$/,run/'
+          if [ -e "${d}/pg-new" ]; then echo pg-new,wardyn-test-pg; elif [ -e "${d}/pg-old" ]; then echo pg-old,wardyn-test-pg; fi ;;
         "network ls "*"--filter "*) ls "${d}/net" ;;
         "network ls "*) ls "${d}/net" | sed 's/$/,wardyn-int-run/' ;;
+        "rm -f -v pg-old") rm "${d}/pg-old" ;;
         "rm -f c-own") rm "${d}/box/c-own"; [ "${want}" != clean ] ;;
         "network rm n-own") rm "${d}/net/n-own"; [ "${want}" != clean ] ;;
         "volume inspect "*) [ -e "${d}/volume/$3" ] ;;
@@ -144,7 +148,7 @@ run_lost() {
   ) > "${out}" 2>&1 || rc=$?
   if [ "${want}" = clean ]; then
     [ "${rc}" = 0 ] || fail "${name}: exit ${rc}: $(cat "${out}")"
-    [ -z "$(ls "${d}/volume")$(ls "${d}/box")$(ls "${d}/net")" ] || fail "${name}: something was left"
+    [ -z "$(ls "${d}/volume")$(ls "${d}/box")$(ls "${d}/net")$(ls "${d}" | grep '^pg-')" ] || fail "${name}: something was left"
     echo "ok  ${name}"; return
   fi
   [ "${rc}" != 0 ] || fail "${name}: it exited 0: $(cat "${out}")"
@@ -169,6 +173,8 @@ run_lost containers-unanswered      cmd_reset_all start ' ps -aq' nothing
 run_lost unanswered-after-the-answer cmd_reset_all asked '^volume ' nothing
 run_lost a-volume-appears           cmd_reset_all start "${none}" nothing volume/compose_audit
 run_lost a-sandbox-appears          cmd_reset_all start "${none}" nothing box/c-new
+run_lost test-pg-removed            cmd_reset_all start "${none}" clean
+run_lost test-pg-replaced           cmd_reset_all start "${none}" nothing pg-new
 run_lost creds-appear               cmd_reset_all start "${none}" nothing .wardyn/claude-subscription.json
 run_lost sandbox-removal-unproven   cmd_reset_all '^rm -f c-own' '^(ps|container) ' c-own
 run_lost network-removal-unproven   cmd_reset_all '^network rm n-own' '^network ' n-own

@@ -243,8 +243,10 @@ _ra_inventory() {
   _ra_sandbox_nets=$(printf '%s\n' "${_ra_sandbox_net_ids}" | grep -c . || true)
   _ra_foreign=$(printf '%s\n' "${_ra_boxes}" "${_ra_boxnets}" | awk -v d="${_ra_netname}" 'NF == 2 && $2 != d { n++ } END { print n + 0 }')
 
-  _ra_testpg="$(_docker_present container wardyn-test-pg)" || _unanswered "docker ps -a"
-  [ -n "${_ra_testpg}" ] && _ra_testpg=1 || _ra_testpg=0
+  # Its ID, compared and removed by: another container that takes the name meanwhile was not shown.
+  _ra_testpg_id="$(docker ps -a --no-trunc --format '{{.ID}},{{.Names}}')" || _unanswered "docker ps -a"
+  _ra_testpg_id=$(printf '%s\n' "${_ra_testpg_id}" | awk -F, '$2 == "wardyn-test-pg" { print $1 }')
+  [ -n "${_ra_testpg_id}" ] && _ra_testpg=1 || _ra_testpg=0
 
   # ~/.wardyn: split into install files (ours to delete) vs preserved (not ours)
   _ra_install=""; _ra_preserved=""
@@ -268,7 +270,7 @@ _ra_inventory() {
 
   # Only what reset-all removes: another stack's objects, or how many containers a network has, may change meanwhile.
   # Sorted: the order of a listing says nothing.
-  _ra_facts="$(printf '%s\n' "project ${_ra_proj}" "volumes ${_ra_volumes}" "network ${_ra_net}" "test-pg ${_ra_testpg}" \
+  _ra_facts="$(printf '%s\n' "project ${_ra_proj}" "volumes ${_ra_volumes}" "network ${_ra_net}" "test-pg ${_ra_testpg_id}" \
     "files ${_ra_install}" "env ${_ra_env_present}" "images ${_ra_images_present}" \
     "${_ra_container_ids}" "${_ra_sandbox_ids}" "${_ra_sandbox_net_ids}" | sort)"
 }
@@ -417,8 +419,8 @@ cmd_reset_all() {
 
   # -v: also drop the anonymous pgdata volume docker auto-created for it
   if [ "${_ra_testpg}" = 1 ]; then
-    docker rm -f -v wardyn-test-pg >/dev/null 2>&1 || true
-    _ra_gone container "dev/e2e postgres containers" wardyn-test-pg
+    docker rm -f -v "${_ra_testpg_id}" >/dev/null 2>&1 || true
+    _ra_gone container "dev/e2e postgres containers (wardyn-test-pg)" "${_ra_testpg_id}"
   fi
 
   # Allowlist only — never `rm -rf ~/.wardyn` (see comment above).
