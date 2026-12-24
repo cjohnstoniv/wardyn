@@ -411,7 +411,7 @@ func (d *driveOpenDest) changed(s driveOpenSent, dir string) (n int) {
 
 // finishSent is finish after a write back that sent everything: a folder that changed after the send stays.
 func (d *driveOpenDest) finishSent(out io.Writer, s driveOpenSent) {
-	if n := d.changed(s, "."); n > 0 {
+	if n := d.changed(s, ".") + d.vanished(s); n > 0 {
 		fmt.Fprintf(out, "The folder %s is kept: %s in it changed after it was sent and did not go back.\n", d.shown, driveOpenCount(n, "item", "items"))
 		return
 	}

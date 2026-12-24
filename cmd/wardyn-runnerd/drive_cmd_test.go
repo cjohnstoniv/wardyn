@@ -903,6 +903,31 @@ func TestDriveOpenWorkKeepsTheFolderWhenTheTrashFails(t *testing.T) {
 	}
 }
 
+// A file and a folder deleted after the write back packed what it sent are still on the drive, so the folder is kept
+// and the line says so.
+func TestDriveOpenWorkReportsWhatWasDeletedAfterItWasSent(t *testing.T) {
+	j, g, dir, out := driveOpenJobIn(t,
+		driveOpenEntry{name: "./a.txt", body: "alpha", mode: 0o644},
+		driveOpenEntry{name: "./b.txt", body: "beta", mode: 0o644},
+		driveOpenEntry{name: "./sub/", typeflag: tar.TypeDir, mode: 0o755},
+		driveOpenEntry{name: "./sub/c.txt", body: "gamma", mode: 0o644})
+	driveOpenOwnDest(t, &j, dir)
+	j.deleteGone = true
+	j.in = &driveOpenKeys{before: func() { _ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha two"), 0o644) }}
+	g.during = func(argv []string) {
+		if argv[0] == "/usr/bin/tar" && argv[3] == "-xf" {
+			_ = os.Remove(filepath.Join(dir, "b.txt"))
+			_ = os.RemoveAll(filepath.Join(dir, "sub"))
+		}
+	}
+	if result, err := driveOpenWork(t.Context(), j); err != nil || result != driveOpenWrittenBack {
+		t.Fatalf("%q, %v\n%s", result, err, out)
+	}
+	if want := "The folder " + dir + " is kept: 2 items in it changed after it was sent and did not go back.\n"; !strings.HasSuffix(out.String(), want) {
+		t.Fatalf("the last line is not %q:\n%s", want, out)
+	}
+}
+
 // A file the person's editor changed, and one it made, after the write back packed what it sent are not in the
 // guest. The folder is kept where it is with every file, the new bytes among them, and the line says so.
 func TestDriveOpenWorkKeepsWhatChangedAfterItWasSent(t *testing.T) {

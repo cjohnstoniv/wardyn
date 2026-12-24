@@ -257,6 +257,26 @@ func (c *driveOpenCopy) addFile(root *os.Root, tr *tar.Reader, h *tar.Header, na
 	return nil
 }
 
+// vanished is how many sent items are no longer in the folder; a folder that went counts once, with all it held.
+func (d *driveOpenDest) vanished(s driveOpenSent) (n int) {
+	gone := func(p string) bool {
+		_, err := d.root.Lstat(p)
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	count := func(p string) {
+		if gone(p) && !gone(path.Dir(p)) {
+			n++
+		}
+	}
+	for p := range s.files {
+		count(p)
+	}
+	for p := range s.dirs {
+		count(p)
+	}
+	return n
+}
+
 // driveOpenBack is what driveOpenPack found to write back. The files of the copy that changed (known) and
 // the ones the copy did not hold (fresh, with new folders) go in two streams: the fresh one is extracted
 // without overwriting, so a name the copy never held (an unreadable item, say) is never replaced.
