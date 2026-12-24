@@ -43,7 +43,8 @@ func ReadRevocationSeq(ctx context.Context, q batcher) (int64, error) {
 
 // ReadRevocationSeqQ is ReadRevocationSeq on q, a transaction, for a credential issued inside it: the shared
 // lock is held until q commits, as CreateCLISession holds it, so a cut the read does not cover waits for that
-// commit. The read is its own statement, so its snapshot is taken after the lock is granted.
+// commit. The read is its own statement, so its snapshot is taken after the lock is granted. The caller takes its row
+// locks first: a cut locks its rows and then takes this lock exclusively, so the other order can deadlock with it.
 func ReadRevocationSeqQ(ctx context.Context, q Querier) (int64, error) {
 	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock_shared($1, 0)`, db.RevocationOrderLockClass); err != nil {
 		return 0, fmt.Errorf("store: lock revocation order: %w", err)
