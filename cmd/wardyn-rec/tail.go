@@ -46,7 +46,7 @@ var (
 	tailRetry = 10 * time.Minute
 	// logRefresh is the longest a plain log's upload stands while the agent runs. Retention goes by the last write and
 	// its shortest window is a day, and this upload is the run's only recording, so it goes up again well inside that,
-	// also when it would send the same bytes: an agent that prints nothing, or a log past the upload cap.
+	// also when it would send the same bytes: an agent that prints nothing new, or a log past the upload cap.
 	logRefresh = 12 * time.Hour
 )
 
@@ -177,7 +177,8 @@ func (t *tailUploader) flush(final bool) error {
 
 // startLogUploader uploads the plain log so far while the agent runs, so a sandbox killed or lost before the agent
 // exits leaves a recording. The waits are the cast's (partWait), up to logRefresh, but each upload is the log from its
-// start and replaces the one before, unmarked, so the recording stays open. The finish it returns stops that and uploads the whole log as
+// start and replaces the one before, unmarked, so the recording stays open. An empty log is not uploaded before the
+// finish, refresh or not: there is nothing in it to keep. The finish it returns stops that and uploads the whole log as
 // final, retried as the cast's last part is (retryFinal). Mid-run errors stay quiet, as the cast's do.
 func startLogUploader(log, url string) (finish func() error) {
 	stop, done := make(chan struct{}), make(chan struct{})

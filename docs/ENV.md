@@ -282,7 +282,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_SCIM_PURGE_AFTER` | duration | `720h` | How long after SCIM suspends a person the purge sweeper purges them: stored credentials and masking copies erased. `0` disables the automatic purge; a negative value refuses boot (flag `-scim-purge-after`). [Details](#wardyn_scim_purge_after) |
 | `WARDYN_SCIM_LEAVER_WORKSPACES` | string | `reassign` | What a purge does with the workspaces the purged person owns: `reassign` hands them to the operator, `keep` leaves them with the person. Any other value refuses boot (flag `-scim-leaver-workspaces`). [Details](#wardyn_scim_leaver_workspaces) |
 | `WARDYN_USER_WORKSPACE_ROOTS` | CSV (absolute paths) | (unset = **members may not mount host directories**) | The absolute host directories a **member's own** `local_dir` workspace source may live under. Unset (the default) fails closed (flag `-member-workspace-roots`). [Details](#wardyn_user_workspace_roots) |
-| `WARDYN_USER_WORKSPACE_ROOTS_MAP` | JSON | (unset) | Per-member override of the list above, keyed by lowercased OIDC `sub` **or** email; a principal with an entry uses **only** that entry (flag `-member-workspace-roots-map`). [Details](#wardyn_user_workspace_roots_map) |
+| `WARDYN_USER_WORKSPACE_ROOTS_MAP` | JSON | (unset) | Per-member override of the list above, keyed by lowercased OIDC `sub`, never by email; a principal with an entry uses **only** that entry (flag `-member-workspace-roots-map`). [Details](#wardyn_user_workspace_roots_map) |
 | `WARDYN_USER_WRITABLE_ROOTS` | CSV (absolute paths) | (unset = **no writable member mounts at all**) | Where a member may mark **their own** mount writable. Unset means every member mount is read-only (flag `-member-writable-roots`). [Details](#wardyn_user_writable_roots) |
 | `WARDYN_USER_WRITABLE_DENY` | CSV (absolute paths) | (unset) | carve-outs from `WARDYN_USER_WRITABLE_ROOTS`. **Deny wins** over allow and is checked first, so a subtree inside a writable root can be pinned read-only for members. A writable mount may neither be inside a denied path nor contain one (flag `-member-writable-deny`). |
 | `WARDYN_USER_DRIVE_HOST_ROOTS` | CSV (absolute paths) | (unset = **no `host_path` user drive may be registered**) | The absolute host directories a **user drive** of backend `host_path` may be registered inside. Unset (the default) fails closed. It must not name a tree `WARDYN_USER_WORKSPACE_ROOTS` also names; boot WARNs (`MountCeilingOverlapWarnings` and `ParseUserDriveHostRoots`, [`internal/runner/user_drive_mount.go`](../internal/runner/user_drive_mount.go); flag `-user-drive-host-roots`). [Details](#wardyn_user_drive_host_roots) |
@@ -1295,6 +1295,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - So a symlink *inside* a root pointing *out* of every root is refused
 - And never if it is or traverses a credential dotfile path (`.ssh`, `.aws`, `.azure`, `.claude`, `.wardyn`, `.gnupg`, `.docker`, `.kube`, `.config/gh`, `.config/gcloud`, `.netrc`, `.git-credentials`, `.git/config`, `Library/Keychains`), even when a root is too wide.
 - The same list covers `.codex`, `.gemini`, `.npmrc`, `.pypirc` and `macos-vm.noindex`.
+- A folder that directly holds a login is refused as well, at onboarding and at the bind, because the bind would carry it: a home folder, or a home's `.config` or `Library`. The refusal names what it holds; mount the project folder itself.
+- What counts as a login is a `.ssh` or `.gnupg` folder, `.netrc`, `.git-credentials`, or the file another tool's sign-in writes (such as `.aws/credentials`), so a project's own `.aws` or `.claude` folder does not. A folder further up, such as `/home`, is not looked into: keep it out of the roots.
 - Checked at onboarding, again at run-create on the resolved spec, and a **third** time in the docker driver immediately before the bind.
 - A member's folder scan opens every folder from the top of the drive down to the member's folder, so the server's user needs read access to each one.
 - Where the server's user can only pass through one of them (execute without read), the scan is refused as outside the member's roots and the server log says why.
@@ -1315,7 +1317,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_USER_WORKSPACE_ROOTS_MAP`
 
-- Per-member override of the list above, `{"<principal>": ["/abs/root", ...]}` keyed by lowercased OIDC `sub` **or** email (the same dual-key identity a `capability_grants` `user` subject uses).
+- Per-member override of the list above, `{"<principal>": ["/abs/root", ...]}` keyed by lowercased OIDC `sub`.
+- An email is never looked up: an entry keyed by one does nothing and that person keeps the shared list. Boot WARNs about a key with an `@`.
 - A principal with an entry uses **only** that entry — per-member **REPLACES** the shared list rather than unioning with it, because per-member exists to *narrow* and a union would make adding a row widen.
 - An entry with an empty list means that member mounts nothing.
 - Malformed JSON, an empty key, or a non-absolute/uncleaned path fails boot closed (flag `-member-workspace-roots-map`)
@@ -2287,7 +2290,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Gitignore-syntax patterns, e.g. `.env*,*.pem`, served as `sync.deny` on `GET /runs/{id}`. No ignore file can re-include one.
 - `wardyn sync --git` sends whole commits. With these patterns set, it reads the bundle in a repository of its own. It checks every path any commit adds (even one later removed or renamed) and the tip's tree; with none set it skips this. A match refuses the send and names the path and pattern.
-- Boot refuses over 64 patterns, one over 256 bytes, or a control character. See [SSH.md](SSH.md#sync-a-directory-wardyn-sync).
+- Boot refuses over 64 patterns, one over 256 bytes, a control character, a malformed pattern such as an unclosed `[`, or a named class such as `[[:alpha:]]`. See [SSH.md](SSH.md#sync-a-directory-wardyn-sync).
 
 ### `WARDYN_LOCAL_FOLDER_SEED_WAIT`
 

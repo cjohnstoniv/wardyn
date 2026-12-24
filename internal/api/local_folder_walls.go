@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/cjohnstoniv/wardyn/internal/foldersync"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -533,13 +534,16 @@ func validateLocalFolders(lf *types.LocalFolderRules) error {
 	return checkLocalFolderDeny(nil, lf.Deny)
 }
 
-// checkLocalFolderDeny checks a run's deny patterns: each alone at most 256 bytes of UTF-8 with no control character
-// (ParseSyncDeny's rules, never through a join, so a pattern may hold a comma), and the de-duplicated union with the
+// checkLocalFolderDeny checks a run's deny patterns: each alone at most 256 bytes of UTF-8 with no control character,
+// and one the matcher can read (ParseSyncDeny's rules, never through a join, so a pattern may hold a comma), and the de-duplicated union with the
 // deployment's at most 64.
 func checkLocalFolderDeny(deploy, run []string) error {
 	for _, p := range run {
 		if len(p) > maxSyncDenyPattern || !utf8.ValidString(p) || strings.ContainsFunc(p, unicode.IsControl) {
 			return fmt.Errorf("local_folders.deny: pattern %q must be at most %d bytes of UTF-8 with no control characters", p, maxSyncDenyPattern)
+		}
+		if err := foldersync.CheckPattern(p); err != nil {
+			return fmt.Errorf("local_folders.deny: pattern %q %w", p, err)
 		}
 	}
 	if n := len(unionSyncDeny(deploy, run)); n > maxSyncDenyPatterns {

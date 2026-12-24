@@ -235,6 +235,27 @@ func TestPass_ALaptopFileMadeDuringAPullDeletesMoveBackIsKept(t *testing.T) {
 	}
 }
 
+// A watch keeps one Trash folder: a path deleted in the sandbox again, after it was synced again, is deleted on the
+// laptop too and kept beside the first copy.
+func TestPass_ASecondPullDeleteOfAPathKeepsBothCopies(t *testing.T) {
+	sy, box, root := pipeSyncer(t, true)
+	putSyncFile(t, filepath.Join(root, "keep.txt"), "kept", 0o644)
+	sy.Opts.PullDeletes, sy.Opts.MaxPullDeletes, sy.Opts.Trash = true, 5, t.TempDir()
+	for _, content := range []string{"first", "second"} {
+		putSyncFile(t, filepath.Join(root, "x.txt"), content, 0o644)
+		pass(t, sy)
+		if err := os.Remove(filepath.Join(box, "x.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if rep := pass(t, sy); !slices.Equal(rep.DeletedLocal, []string{"x.txt"}) {
+			t.Fatalf("delete of %q: report = %+v", content, rep)
+		}
+	}
+	if a, b := getSyncFile(t, filepath.Join(sy.Opts.Trash, "x.txt")), getSyncFile(t, filepath.Join(sy.Opts.Trash, "x.txt.2")); a != "first" || b != "second" {
+		t.Errorf("Trash holds %q and %q", a, b)
+	}
+}
+
 // A laptop file the person deletes while its Trash copy is made is not moved aside, and the Trash
 // copy of it is dropped, so Trash keeps nothing of a file nobody removed through the sync.
 func TestPass_ATrashCopyIsDroppedWhenTheMoveAsideFails(t *testing.T) {

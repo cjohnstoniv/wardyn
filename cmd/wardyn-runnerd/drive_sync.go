@@ -10,6 +10,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path"
+	"slices"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/macvm"
@@ -35,13 +37,19 @@ func (j driveOpenJob) syncOnReturn(tried *bool) {
 }
 
 // confirmWriteBack syncs the guest after a write back sent its changes, so that "written back" is only said
-// once the guest confirmed them. A failed sync is an error: the folder holds the only confirmed copy.
-func (j driveOpenJob) confirmWriteBack(tried *bool) error {
+// once the guest confirmed them. A failed sync is an error, which names what was sent: the folder holds the only
+// confirmed copy.
+func (j driveOpenJob) confirmWriteBack(tried *bool, back driveOpenBack) error {
 	*tried = true
-	if err := j.syncGuest(); err != nil {
-		return fmt.Errorf("the throwaway VM did not confirm it had written the changes: %w. The changes were sent but are not confirmed", err)
+	err := j.syncGuest()
+	if err == nil {
+		return nil
 	}
-	return nil
+	err = fmt.Errorf("the throwaway VM did not confirm it had written the changes: %w", err)
+	if names := slices.Concat(back.known, back.fresh, back.dirs, back.gone); len(names) > 0 {
+		err = fmt.Errorf("%w. These changes were sent but are not confirmed: %s", err, driveOpenNames(names))
+	}
+	return err
 }
 
 // driveOpenUnsentExit is drive open's exit code when the write back worked but left items in the folder that did not
@@ -60,29 +68,43 @@ func driveOpenWroteBack(written, unsent int) (string, error) {
 }
 
 // driveOpenTakenScript answers the NUL-ended names on its stdin that are in the folder $1, a dangling link included.
-const driveOpenTakenScript = `cd "$1" && exec /usr/bin/xargs -0 /bin/sh -c 'for n; do if [ -e "$n" ] || [ -L "$n" ]; then printf "%s\0" "$n"; fi; done' sh`
+// A name that ends in / is a new folder: a folder there is no conflict, and anything else, a link to one too, is.
+const driveOpenTakenScript = `cd "$1" && exec /usr/bin/xargs -0 /bin/sh -c 'for n; do p=${n%/}; if [ "$p" != "$n" ] && [ -d "$p" ] && [ ! -L "$p" ]; then continue; fi; if [ -e "$p" ] || [ -L "$p" ]; then printf "%s\0" "$n"; fi; done' sh`
 
-// taken is the names in fresh that the drive already has. The guest's answer only picks from fresh.
-func (j driveOpenJob) taken(ctx context.Context, fresh []string) ([]string, error) {
-	if len(fresh) == 0 {
-		return nil, nil
+// leaveOutTaken leaves out of back the new files and folders the drive has something else at, with all that is in
+// such a folder. The guest's answer only picks from the names asked.
+func (j driveOpenJob) leaveOutTaken(ctx context.Context, back *driveOpenBack) error {
+	asked := slices.Clone(back.fresh)
+	for _, d := range back.dirs {
+		asked = append(asked, d+"/")
 	}
-	names := "./" + strings.Join(fresh, "\x00./") + "\x00"
+	if len(asked) == 0 {
+		return nil
+	}
+	names := "./" + strings.Join(asked, "\x00./") + "\x00"
 	held, err := j.runOut(ctx, strings.NewReader(names), int64(len(names)), "/bin/sh", "-c", driveOpenTakenScript, "sh", macvm.DriveOpenTarget)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	on := map[string]bool{}
+	answered := map[string]bool{}
 	for n := range strings.SplitSeq(string(held), "\x00") {
-		on[n] = true
+		answered[n] = true
 	}
-	var taken []string
-	for _, n := range fresh {
-		if on["./"+n] {
-			taken = append(taken, n)
+	taken := map[string]bool{}
+	for _, n := range asked {
+		if answered["./"+n] {
+			taken[strings.TrimSuffix(n, "/")] = true
 		}
 	}
-	return taken, nil
+	back.leaveOut(func(p string) bool {
+		for ; p != "."; p = path.Dir(p) {
+			if taken[p] {
+				return true
+			}
+		}
+		return false
+	})
+	return nil
 }
 
 // run is one command in the guest as the agent user, with stdin from in (nil: none), and its failure

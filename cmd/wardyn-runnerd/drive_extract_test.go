@@ -243,7 +243,7 @@ func TestDriveOpenPackSendsOnlyChangesAndNoLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if back.changed() != 2 || len(back.known) != 1 || len(back.fresh) != 1 || back.newDirs != 1 || len(back.gone) != 1 || back.gone[0] != "gone.txt" {
+	if back.changed() != 2 || len(back.known) != 1 || len(back.fresh) != 1 || len(back.dirs) != 1 || len(back.gone) != 1 || back.gone[0] != "gone.txt" {
 		t.Fatalf("back = %+v", back)
 	}
 	// same.txt and hard-same share an inode, so both are links; the other skips are one each.

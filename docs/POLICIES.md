@@ -1501,6 +1501,8 @@ An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool
   it, or on the ceiling's entry for it: a policy under that ceiling keeps the kind.
 - An SSH port forward to the desktop's VNC port is outside the relay. A ceiling that blocks copy out should list its
   `ui_apps`: a policy under a ceiling with no list may declare any app.
+- With `copy_out` blocked, the relay takes 32-bit pixels only, which the console's viewer and noVNC ask for. A client
+  that asks for another size is disconnected.
 - The desktop page comes from the sandbox, so these rules stop ordinary copy and paste; they are not a boundary against
   a run built to get data out.
 
@@ -1611,6 +1613,7 @@ Walls for folders from a person's computer (#2990): `wardyn sync` folders and co
 - `deny_pull` closes the sync doors back to your computer. Plain `sftp`, commands and port forwards are [`data_out`](#data_out)'s.
 - The size limits count each sync session on its own: a new `wardyn sync` session, or a new pass of a folder from your computer, starts again at zero.
 - `deny` is applied by `wardyn sync` and the runner, as `WARDYN_SYNC_DENY` is: `wardyn sync` and the runner skip a matching path. The server only relays sftp bytes and cannot stop a modified client.
+- A malformed `deny` pattern, such as one with an unclosed `[`, and a named class such as `[[:alpha:]]` are refused.
 - At most 64 patterns count together with the deployment's. A policy write is not refused for passing 64 with `WARDYN_SYNC_DENY`; a run whose patterns pass 64 with it has its sync refused instead.
 - Walls that cannot be read refuse the bring-back (503 `local_folder_walls_unreadable`) and the sync channel (a sentence and exit status 1), and keep the run's sandbox for a later pass back. A run with no walls kept has none.
 - Audit: `run.local_folder.deny`, with the `wall`, its `layer`, the unit `name` and `locked`, is written by the sync channel (its `deny_pull` guard, `deny_remote` and its size limits), a computer-folder pass's size limits, and the bring-back under `deny_pull`.

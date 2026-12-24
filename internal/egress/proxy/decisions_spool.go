@@ -642,6 +642,8 @@ func (s *decisionSink) drainSpool(stop func() bool) drainResult {
 				return drainDone // the answer read no batch: keep the records, resume once one advertises again
 			case err != nil || code == 429 || code/100 == 5:
 				return drainFailed
+			case code == 401:
+				return drainFailed // the token, not the records, was refused: one that lapsed in an outage is replaced
 			case code == 200 || code == 202:
 			case code/100 == 2:
 				return drainFailed // a success the door never sends: it did not say it took the batch, so keep them

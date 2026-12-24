@@ -34,8 +34,6 @@ func ServeVsock(ctx context.Context, dial DialFunc, h http.Handler) error {
 }
 
 func serveVsock(ctx context.Context, dial DialFunc, h http.Handler, wait time.Duration) error {
-	var protocols http.Protocols
-	protocols.SetUnencryptedHTTP2(true)
 	for ctx.Err() == nil {
 		conn, err := dial(ctx)
 		if err != nil {
@@ -43,7 +41,7 @@ func serveVsock(ctx context.Context, dial DialFunc, h http.Handler, wait time.Du
 			sleep(ctx, wait)
 			continue
 		}
-		_ = serveSession(ctx, conn, h, &protocols, nil)
+		_ = serveSession(ctx, conn, h, nil)
 		sleep(ctx, wait)
 	}
 	return nil
@@ -61,7 +59,7 @@ func sleep(ctx context.Context, d time.Duration) {
 // serveSession waits on conn for the host's hello (the connection is idle until the helper pairs it),
 // answers it, and serves h to that session until it ends. onHello, when set, is called once the hello
 // is answered. The error is the hello's read or echo error: nil once the session was served.
-func serveSession(ctx context.Context, conn net.Conn, h http.Handler, protocols *http.Protocols, onHello func()) error {
+func serveSession(ctx context.Context, conn net.Conn, h http.Handler, onHello func()) error {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	rc := newRecordConn(conn)
@@ -79,7 +77,7 @@ func serveSession(ctx context.Context, conn net.Conn, h http.Handler, protocols 
 		onHello()
 	}
 	l := newOneConn(rc)
-	srv := &http.Server{Handler: h, Protocols: protocols, ReadHeaderTimeout: time.Minute}
+	srv := newAgentServer(h)
 	go func() {
 		<-l.closed
 		_ = srv.Close()

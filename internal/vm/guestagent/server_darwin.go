@@ -119,6 +119,9 @@ type detached struct {
 	mu   sync.Mutex
 	done bool
 	code int
+	// exited is set once the process is gone: its group id may name someone else's from then on, so pause
+	// and resume leave it alone.
+	exited bool
 	// changed is closed and replaced whenever output is written or the process exits.
 	changed chan struct{}
 }
@@ -132,6 +135,12 @@ func (d *detached) state() ExecState {
 		s.ExitCode = &code
 	}
 	return s
+}
+
+func (d *detached) hasExited() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.exited
 }
 
 func (d *detached) notify() {
@@ -421,7 +430,7 @@ func (s *Server) signalLatest(gen int64, sig unix.Signal) (int, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d := s.execs[s.latest]
-	if d == nil || !d.state().Running {
+	if d == nil || !d.state().Running || d.hasExited() {
 		return http.StatusNotFound, "no agent is running"
 	}
 	next := s.fence
@@ -630,7 +639,7 @@ func (s *Server) startProcess(cmd *exec.Cmd) error {
 func (s *Server) runAttached(r *http.Request, cmd *exec.Cmd, er ExecRequest, out *frameWriter) (int, error) {
 	var ptmx *os.File
 	var stdin io.WriteCloser
-	var copies sync.WaitGroup
+	var copies []*outputCopy
 	if er.TTY {
 		master, slave, err := openPTY(er.Cols, er.Rows)
 		if err != nil {
@@ -646,28 +655,34 @@ func (s *Server) runAttached(r *http.Request, cmd *exec.Cmd, er ExecRequest, out
 			return 0, err
 		}
 		stdin = master
-		copies.Add(1)
-		go func() { defer copies.Done(); out.stream(FrameStdout, master) }()
+		copies = append(copies, startCopy(master, func(r io.Reader) { out.stream(FrameStdout, r) }))
 	} else {
 		in, err := cmd.StdinPipe()
 		if err != nil {
 			return 0, err
 		}
-		stdout, err := cmd.StdoutPipe()
+		// Pipes of our own: Wait closes StdoutPipe's while what the process wrote may still be in it.
+		stdout, stdoutW, err := os.Pipe()
 		if err != nil {
 			return 0, err
 		}
-		stderr, err := cmd.StderrPipe()
+		defer stdout.Close()
+		stderr, stderrW, err := os.Pipe()
 		if err != nil {
+			stdoutW.Close()
 			return 0, err
 		}
-		if err := s.start(cmd); err != nil {
+		defer stderr.Close()
+		cmd.Stdout, cmd.Stderr = stdoutW, stderrW
+		err = s.start(cmd)
+		stdoutW.Close()
+		stderrW.Close()
+		if err != nil {
 			return 0, err
 		}
 		stdin = in
-		copies.Add(2)
-		go func() { defer copies.Done(); out.stream(FrameStdout, stdout) }()
-		go func() { defer copies.Done(); out.stream(FrameStderr, stderr) }()
+		copies = append(copies, startCopy(stdout, func(r io.Reader) { out.stream(FrameStdout, r) }),
+			startCopy(stderr, func(r io.Reader) { out.stream(FrameStderr, r) }))
 	}
 	pgid := cmd.Process.Pid
 	exited := make(chan struct{})
@@ -704,15 +719,12 @@ func (s *Server) runAttached(r *http.Request, cmd *exec.Cmd, er ExecRequest, out
 			}
 		}
 	}()
-	if ptmx == nil {
-		// Pipe readers must reach EOF before Wait closes them.
-		copies.Wait()
-	}
 	err := cmd.Wait()
 	close(exited)
-	if ptmx != nil {
-		// The master reads EIO once the last slave holder is gone; finish draining first.
-		copies.Wait()
+	// The output ends once its last holder is gone, which a process left behind can put off for good.
+	until := time.Now().Add(drainWait)
+	for _, c := range copies {
+		c.wait(r.Context(), until)
 	}
 	return exitCode(cmd, err)
 }
@@ -767,7 +779,10 @@ func (s *Server) startDetached(cmd *exec.Cmd) (string, error) {
 	s.execs[id] = d
 	s.latest = id
 	s.mu.Unlock()
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
+		defer f.Close()
 		buf := make([]byte, 32<<10)
 		for {
 			n, rerr := pr.Read(buf)
@@ -778,14 +793,27 @@ func (s *Server) startDetached(cmd *exec.Cmd) (string, error) {
 				d.notify()
 			}
 			if rerr != nil {
-				break
+				return
 			}
 		}
-		pr.Close()
-		f.Close()
+	}()
+	go func() {
+		// The exec is done when its process exits, not when everything that inherited its output has let go.
 		code, err := exitCode(cmd, cmd.Wait())
 		if err != nil {
 			code = -1
+		}
+		d.mu.Lock()
+		d.exited = true
+		d.mu.Unlock()
+		select {
+		case <-drained:
+		case <-time.After(drainWait):
+		}
+		pr.Close() // wakes a drain a holder keeps waiting; what was read is kept
+		select {
+		case <-drained:
+		case <-time.After(time.Second):
 		}
 		d.mu.Lock()
 		d.done, d.code = true, code

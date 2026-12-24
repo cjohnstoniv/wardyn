@@ -65,6 +65,43 @@ func (r *snapRig) restarted(t *testing.T) (*Driver, SnapshotLeftovers) {
 	return d2, left
 }
 
+// TestSnapshot_ClearsTheStepsALostRunnerLeft: a runner lost during a snapshot's step leaves the step's container,
+// whose name the run's next snapshot needs. That snapshot removes it first, and so does the run's end.
+func TestSnapshot_ClearsTheStepsALostRunnerLeft(t *testing.T) {
+	r := newSnapRig(t)
+	ctx := context.Background()
+	spec, sb := r.boot(t, nil)
+	plant := func() []*createdContainer {
+		r.f.mu.Lock()
+		defer r.f.mu.Unlock()
+		var left []*createdContainer
+		for _, what := range []string{"snap", "flatten"} {
+			c := &createdContainer{name: vmPrepName(spec.RunID, what), cfg: &container.Config{}, host: &container.HostConfig{}}
+			r.f.containers[c.name] = c
+			left = append(left, c)
+		}
+		return left
+	}
+	check := func(when string, left []*createdContainer) {
+		t.Helper()
+		r.f.mu.Lock()
+		defer r.f.mu.Unlock()
+		for _, c := range left {
+			if !c.removed {
+				t.Errorf("%s: %s is still there", when, c.name)
+			}
+		}
+	}
+	left := plant()
+	r.snapshot(t, sb.Ref)
+	check("after the next snapshot", left)
+	left = plant()
+	if err := r.d.removeVMSidecars(ctx, spec.RunID); err != nil {
+		t.Fatal(err)
+	}
+	check("after the run's end", left)
+}
+
 // TestSnapshot_RestartThawsAGuestLostWhileFrozen: a runner lost between a cut's freeze and its thaw leaves the
 // guest frozen, its pending thaw on disk and its copy target. The restarted runner thaws that guest, still
 // running, before it removes anything of that run, and the marker goes once the guest reads thawed.
