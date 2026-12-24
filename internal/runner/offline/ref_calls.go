@@ -6,6 +6,7 @@ package offline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -121,6 +122,10 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 	switch method {
 	case runnerwire.MethodExec, runnerwire.MethodStart, runnerwire.MethodReplaceProxy:
 		if m.refusesExecution(id, r) {
+			if method == runnerwire.MethodReplaceProxy && r.ProxyStoppedAt != nil {
+				// The runner has stopped the run's proxy, so this refusal does not leave it one.
+				return fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, runner.ErrRunnerOffline)
+			}
 			return runner.ErrRunnerOffline
 		}
 	}

@@ -48,8 +48,9 @@ func (m *Manager) MutationFinished(ctx context.Context, method, ref string, runI
 		return errors.New("ref completion unexpectedly supplies run identity")
 	}
 	// A refusal for a newer policy generation touched nothing, and the proxy it left is that generation's:
-	// it is no failed mutation, whose containment would stop that newer proxy.
-	if runner.RefusedForNewerGeneration(cause) {
+	// it is no failed mutation, whose containment would stop that newer proxy. Nor is any other replace refused before
+	// the old proxy was touched: the run keeps it, as the organisation is told.
+	if runner.RefusedForNewerGeneration(cause) || (method == runnerwire.MethodReplaceProxy && runner.ProxyUntouched(cause)) {
 		cause = nil
 	}
 	key := mutationKey{method, ref, generation, runner.CallID(ctx)}

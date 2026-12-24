@@ -44,7 +44,7 @@ func TestAGenerationRefusalIsNotAFailedMutation(t *testing.T) {
 			if r := m.state.Runs[id]; r.MutationFailure != nil || sub.stops != 0 || !m.mutationsDrained(id) {
 				t.Fatalf("after the refusal: failure %+v, %d proxy stops, drained %v; want none, 0, true", r.MutationFailure, sub.stops, m.mutationsDrained(id))
 			}
-			if err := finish(errors.Join(refusal, errors.New("docker: stop agent: engine unavailable"))); err != nil {
+			if err := finish(errors.Join(refusal, runner.ErrProxyReplaceFailed, errors.New("docker: stop agent: engine unavailable"))); err != nil {
 				t.Fatal(err)
 			}
 			if r := m.state.Runs[id]; r.MutationFailure == nil || sub.stops == 0 {

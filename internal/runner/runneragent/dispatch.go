@@ -449,6 +449,9 @@ func (d *Dispatcher) refCall(ctx context.Context, method string, args json.RawMe
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if err := d.cfg.AfterRefCall(persist, method, ref, execID, generation); err != nil {
+		if method == runnerwire.MethodReplaceProxy { // the old proxy is gone, and the new one is contained
+			err = fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err)
+		}
 		return nil, err
 	}
 	if method == runnerwire.MethodStop || method == runnerwire.MethodKill || method == runnerwire.MethodEnd {

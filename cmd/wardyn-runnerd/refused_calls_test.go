@@ -25,12 +25,13 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// revivingSub is a runner's substrate whose start answers startErr. during, when set, runs inside the call.
+// revivingSub is a runner's substrate whose start and proxy replace answer startErr and replaceErr. during, when set,
+// runs inside the call.
 type revivingSub struct {
 	substrate.Substrate
-	startErr      error
-	during        func()
-	starts, stops int
+	startErr, replaceErr error
+	during               func()
+	starts, stops        int
 }
 
 func (s *revivingSub) Name() string { return "docker" }
@@ -45,6 +46,15 @@ func (s *revivingSub) StartSandbox(context.Context, string) error {
 		s.starts++
 	}
 	return s.startErr
+}
+
+func (s *revivingSub) CanReplaceProxy(context.Context, string) error { return nil }
+func (s *revivingSub) EnsureProxyImage(context.Context) error        { return nil }
+func (s *revivingSub) ReplaceProxy(context.Context, string, []byte) error {
+	if s.during != nil {
+		s.during()
+	}
+	return s.replaceErr
 }
 
 // refusedCalls is one run on a registered runner: its dispatcher and lifecycle manager wired as runnerRuntimeWith
@@ -127,6 +137,34 @@ func (f *refusedCalls) call(method string, args any) error {
 func (f *refusedCalls) start(generation uuid.UUID) error {
 	f.t.Helper()
 	return f.call(runnerwire.MethodStart, runnerwire.RefArgs{Ref: f.ref, ExecutionGeneration: generation})
+}
+
+func (f *refusedCalls) replace() error {
+	f.t.Helper()
+	return f.call(runnerwire.MethodReplaceProxy, runnerwire.ReplaceProxyArgs{Ref: f.ref, CfgJSON: []byte(`{"run_id":"` + f.id.String() + `"}`)})
+}
+
+// blockSaves makes every save of the runner's state fail until the returned func runs.
+func (f *refusedCalls) blockSaves() (unblock func()) {
+	f.t.Helper()
+	tmp := filepath.Join(f.dir, "offline", "state.tmp")
+	if err := os.MkdirAll(filepath.Join(tmp, "block"), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	return func() {
+		if err := os.RemoveAll(tmp); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// contain applies the organisation's queued stop of the run's proxy.
+func (f *refusedCalls) contain() {
+	a, b := runnerwire.Loopback()
+	defer b.Close()
+	down := runnerwire.NewPeer(a, runnerwire.PeerConfig{})
+	down.Close() // the action applies; only its receipt cannot be sent
+	_ = f.m.Pending(f.t.Context(), down, []runnerwire.PendingAction{{ID: uuid.New(), RunID: f.id, Ref: f.ref, Kind: types.RunnerActionStopProxy}})
 }
 
 // generation leases the run a fresh execution generation; a contained run's lease is refused.
@@ -218,18 +256,9 @@ func TestAStartThatMayHaveRunStaysAttempted(t *testing.T) {
 		err    error
 		during func(f *refusedCalls)
 	}{
-		"the engine failed the start": {err: errors.New("docker: start agent: connection reset")},
-		"the state cannot be saved": {err: runner.ErrAgentNotStarted, during: func(f *refusedCalls) {
-			if err := os.MkdirAll(filepath.Join(f.dir, "offline", "state.tmp", "block"), 0o700); err != nil {
-				f.t.Fatal(err)
-			}
-		}},
-		"the run was contained meanwhile": {err: runner.ErrAgentNotStarted, during: func(f *refusedCalls) {
-			ctx, cancel := context.WithCancel(f.t.Context())
-			f.peer.Close() // the action applies; only its receipt cannot be sent
-			_ = f.m.Pending(ctx, f.peer, []runnerwire.PendingAction{{ID: uuid.New(), RunID: f.id, Ref: f.ref, Kind: types.RunnerActionStopProxy}})
-			cancel()
-		}},
+		"the engine failed the start":     {err: errors.New("docker: start agent: connection reset")},
+		"the state cannot be saved":       {err: runner.ErrAgentNotStarted, during: func(f *refusedCalls) { f.blockSaves() }},
+		"the run was contained meanwhile": {err: runner.ErrAgentNotStarted, during: (*refusedCalls).contain},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRefusedCalls(t)
@@ -241,9 +270,7 @@ func TestAStartThatMayHaveRunStaysAttempted(t *testing.T) {
 			if err := f.start(gen); err == nil || errors.Is(err, runner.ErrAgentNotStarted) {
 				t.Fatalf("start = %v, want an error that does not say the agent was not started", err)
 			}
-			if err := os.RemoveAll(filepath.Join(f.dir, "offline", "state.tmp")); err != nil {
-				t.Fatal(err)
-			}
+			f.blockSaves()()
 			res, err := f.m.ExecutionResult(t.Context(), f.id.String(), gen)
 			if err != nil || !res.Attempted || res.ExecID != "" || res.MutationFailure == nil || f.sub.stops == 0 {
 				t.Fatalf("after the failure: %+v, %v, %d proxy stops; want the attempt kept as a failed change", res, err, f.sub.stops)
@@ -251,6 +278,61 @@ func TestAStartThatMayHaveRunStaysAttempted(t *testing.T) {
 			f.sub.startErr, f.sub.during = nil, nil
 			if err := f.start(f.generation()); err == nil || f.sub.starts != 0 {
 				t.Fatalf("the next start = %v, %d starts; want it refused", err, f.sub.starts)
+			}
+		})
+	}
+}
+
+// A proxy replace refused before the old proxy was touched leaves that proxy running and records no failed change, and
+// the answer does not say the proxy may be gone, so the organisation reports it kept. The next replace goes through.
+func TestAReplaceRefusedBeforeTheProxyWasTouchedKeepsIt(t *testing.T) {
+	f := newRefusedCalls(t)
+	f.sub.replaceErr = errors.New("docker: replace proxy: the sink key of the run's proxy cannot be read")
+	before := f.saved()
+	if err := f.replace(); err == nil || errors.Is(err, runner.ErrProxyReplaceFailed) {
+		t.Fatalf("replace = %v, want a refusal that does not say the proxy may be gone", err)
+	}
+	if err := f.m.CheckLapses(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if after := f.saved(); !reflect.DeepEqual(after, before) || f.sub.stops != 0 {
+		t.Fatalf("after the refusal: %d proxy stops, saved run %v; want 0 and %v", f.sub.stops, after, before)
+	}
+	f.sub.replaceErr = nil
+	if err := f.replace(); err != nil || f.sub.stops != 0 {
+		t.Fatalf("the next replace = %v, %d proxy stops; want it done and none", err, f.sub.stops)
+	}
+}
+
+// Whenever the runner stopped the run's proxy, the answer to a replace says the proxy may be gone, and so does the
+// answer to every replace the runner refuses while it holds the run contained.
+func TestAReplaceAfterWhichTheProxyIsStoppedSaysSo(t *testing.T) {
+	refusal := errors.New("docker: replace proxy: the sink key of the run's proxy cannot be read")
+	for name, tc := range map[string]struct {
+		err    error
+		during func(f *refusedCalls)
+	}{
+		"the old proxy was removed":                     {err: fmt.Errorf("%w: docker: start proxy: boom", runner.ErrProxyReplaceFailed)},
+		"the replace went through but cannot be saved":  {during: func(f *refusedCalls) { f.blockSaves() }},
+		"refused, and the run was contained meanwhile":  {err: refusal, during: (*refusedCalls).contain},
+		"replaced, and the run was contained meanwhile": {during: (*refusedCalls).contain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRefusedCalls(t)
+			f.sub.replaceErr = tc.err
+			if tc.during != nil {
+				f.sub.during = func() { tc.during(f) }
+			}
+			if err := f.replace(); !errors.Is(err, runner.ErrProxyReplaceFailed) || f.sub.stops == 0 {
+				t.Fatalf("replace = %v, %d proxy stops; want runner.ErrProxyReplaceFailed and the proxy stopped", err, f.sub.stops)
+			}
+			f.blockSaves()()
+			if err := f.m.CheckLapses(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			f.sub.replaceErr, f.sub.during = nil, nil
+			if err := f.replace(); !errors.Is(err, runner.ErrProxyReplaceFailed) {
+				t.Fatalf("the next replace = %v, want runner.ErrProxyReplaceFailed while the run is contained", err)
 			}
 		})
 	}

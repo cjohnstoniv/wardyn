@@ -42,3 +42,7 @@ var ErrReviveUnsupported = errors.New("runner: this substrate cannot replace a s
 // ErrProxyReplaceFailed marks a ReplaceProxy that removed, or may have
 // removed, the old proxy and did not start the new one.
 var ErrProxyReplaceFailed = errors.New("runner: the old proxy may be gone and the new one did not start")
+
+// ProxyUntouched reports whether err, a ReplaceProxy's own answer, refused before the old proxy was touched
+// (ProxyReviver).
+func ProxyUntouched(err error) bool { return err != nil && !errors.Is(err, ErrProxyReplaceFailed) }
