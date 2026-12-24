@@ -213,29 +213,35 @@ type recordingSweepable interface {
 func runRecordingSweeper(ctx context.Context, s recordingSweepable, rec audit.Recorder, interval, after time.Duration, ticks *sweephealth.Tracker) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	owed := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			_ = ticks.Tick(ctx, sweephealth.RecordingRetention, func(ctx context.Context) error {
-				return recordingSweepTick(ctx, s, rec, after)
+				return recordingSweepTick(ctx, s, rec, after, &owed)
 			})
 		}
 	}
 }
 
-// recordingSweepTick is one retention sweep, returning the sweep's error.
-func recordingSweepTick(ctx context.Context, s recordingSweepable, rec audit.Recorder, after time.Duration) error {
+// recordingSweepTick is one retention sweep, returning the sweep's error. owed is how many deletions no row
+// counts yet: a row that is neither stored nor spooled leaves its count there, and the next row includes it.
+// ponytail: kept in memory, so a crash before that row loses it; a stored receipt like the run sweep's needs a table.
+func recordingSweepTick(ctx context.Context, s recordingSweepable, rec audit.Recorder, after time.Duration, owed *int) error {
 	n, err := s.Sweep(after)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: recording sweep error", slog.Any("err", err))
 	}
-	if n == 0 {
+	*owed += n
+	if *owed == 0 {
 		return err
 	}
-	slog.InfoContext(ctx, "wardynd: recording sweep deleted expired recordings", slog.Int("deleted", n))
-	data, _ := json.Marshal(map[string]any{"deleted": n, "retention_sec": int64(after.Seconds())})
+	if n > 0 {
+		slog.InfoContext(ctx, "wardynd: recording sweep deleted expired recordings", slog.Int("deleted", n))
+	}
+	data, _ := json.Marshal(map[string]any{"deleted": *owed, "retention_sec": int64(after.Seconds())})
 	ev := types.AuditEvent{
 		ID:        uuid.New(),
 		Time:      time.Now().UTC(),
@@ -248,8 +254,12 @@ func recordingSweepTick(ctx context.Context, s recordingSweepable, rec audit.Rec
 	}
 	// The recordings are already gone, so the row is written on a context that outlives the leader term.
 	rctx := context.WithoutCancel(ctx)
-	if rerr := rec.Record(rctx, ev); rerr != nil {
+	rerr := rec.Record(rctx, ev)
+	if rerr != nil {
 		audit.LogWriteFailure(rctx, ev, rerr)
+	}
+	if rerr == nil || errors.Is(rerr, audit.ErrSpooled) {
+		*owed = 0
 	}
 	return err
 }

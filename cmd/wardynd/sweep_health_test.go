@@ -5,8 +5,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"slices"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/api"
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
@@ -386,10 +389,47 @@ func TestRecordingSweepTickAuditsAfterTheTermEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	rec := &ctxRecorder{}
-	if err := recordingSweepTick(ctx, deletingSweep(3), rec, time.Hour); err != nil {
+	if err := recordingSweepTick(ctx, deletingSweep(3), rec, time.Hour, new(int)); err != nil {
 		t.Fatal(err)
 	}
 	if len(rec.got) != 1 || rec.got[0].Action != "recording.retention.sweep" {
 		t.Fatalf("audit rows = %v, want one recording.retention.sweep row", rec.got)
+	}
+}
+
+// answeringRecorder keeps every event and answers each with the next error.
+type answeringRecorder struct {
+	errs []error
+	got  []types.AuditEvent
+}
+
+func (r *answeringRecorder) Record(_ context.Context, ev types.AuditEvent) error {
+	r.got = append(r.got, ev)
+	err := r.errs[0]
+	r.errs = r.errs[1:]
+	return err
+}
+
+// TestRecordingSweepTickCarriesAnUnwrittenCount: deletions whose row was not kept are in the next row, on a
+// tick that deletes nothing too; a stored or spooled row's are not counted again.
+func TestRecordingSweepTickCarriesAnUnwrittenCount(t *testing.T) {
+	down := errors.New("store down")
+	rec := &answeringRecorder{errs: []error{down, down, fmt.Errorf("%w: %w", audit.ErrSpooled, down), nil}}
+	owed := 0
+	for _, n := range []int{3, 2, 0, 4, 0} { // the last tick owes nothing and writes no row
+		if err := recordingSweepTick(t.Context(), deletingSweep(n), rec, time.Hour, &owed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var counts []int
+	for _, ev := range rec.got {
+		var d struct{ Deleted int }
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		counts = append(counts, d.Deleted)
+	}
+	if want := []int{3, 5, 5, 4}; !slices.Equal(counts, want) || owed != 0 {
+		t.Fatalf("deleted counts = %v, owed %d, want %v and 0", counts, owed, want)
 	}
 }
