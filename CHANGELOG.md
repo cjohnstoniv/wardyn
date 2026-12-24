@@ -83,7 +83,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
   - `wardyn run kill` exits 5 when its answer is cut off or empty.
   - `wardyn-runnerd drive open` exits 6 when its write back worked but some items did not go to the drive, and 1 when its write back is stopped after Return.
   - A drive fill ends with 8 when it sees that another run wrote to the folder meanwhile, and with 9 for a repository with a top-level `.wardyn-fill`.
-  - `make stop-host` fails when the running daemon belongs to another checkout (`scripts/stop-host.sh` itself exits 1). `make reset-all` exits non-zero when a step was left undone, and `make reset` when a volume is still there.
+  - `make stop-host` fails when the running daemon belongs to another checkout (`scripts/stop-host.sh` itself exits 1). `make reset-all` exits non-zero when a step was left undone, and `make reset` when its Postgres, audit or recordings volume is still there.
 - **YAML files:** the CLI refuses a number with a leading zero or a base prefix, such as `0600` or `0x1F`. Write it in decimal.
 - **`wardyn setup proxy-relay --target-host`** takes a loopback address only.
 - **`wardyn-rec`** no longer has a `-run-token` flag and ignores `WARDYN_RUN_TOKEN`. The run's proxy adds the token.
@@ -229,7 +229,7 @@ refused, and some exit codes changed, so read "Before you upgrade". Upgrading fr
 **Recordings**
 
 - A recording download, a support bundle and an audit export no longer fail under a umask that removes the owner's write permission (#4815).
-- A plain log whose first line is ordinary JSON is served as text, not as a terminal recording. A first line of `{"version":2}` still reads as a recording.
+- A plain log whose first line is ordinary JSON of up to 4 KiB is served as text, not as a terminal recording. A first line of `{"version":2}` still reads as a recording.
 - The run page looks for the run's own recording again for two minutes after the run ends, so a late upload appears without a reload, within the preview's size limit. A failed read is never shown as "no recording".
 
 **Console**

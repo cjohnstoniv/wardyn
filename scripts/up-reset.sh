@@ -411,7 +411,12 @@ cmd_reset_all() {
   if [ "${_ra_net}" = 1 ]; then
     docker network rm "${_ra_netname}" >/dev/null 2>&1 || true
     if _ra_left="$(_docker_present network "${_ra_netname}")"; then
-      [ -z "${_ra_left}" ] || warn "${_ra_netname} still has attached containers — left in place"
+      if [ -n "${_ra_left}" ]; then
+        case "$(docker network inspect -f '{{len .Containers}}' "${_ra_netname}" 2>/dev/null || true)" in
+          ''|0) _ra_incomplete "could not remove the network ${_ra_netname}" ;;
+          *)    warn "${_ra_netname} still has attached containers — left in place" ;;
+        esac
+      fi
     else
       _ra_incomplete "docker did not answer whether the network ${_ra_netname} is gone"
     fi

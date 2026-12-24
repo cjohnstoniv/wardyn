@@ -49,6 +49,7 @@ run_case() {
         *" config") echo "name: compose" ;;
         "network ls "*"--filter "*) ;;
         "network ls "*) printf 'n1,%s\nn2,wardyn-internal\n' "${ns:-wardyn}-internal" ;;
+        "network inspect -f "*) echo 1 ;; # in use, so it stays
       esac
     }
     make() { echo "make $*" >> "${calllog}"; }

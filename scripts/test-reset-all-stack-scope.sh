@@ -102,7 +102,10 @@ run_lost() {
   local d="${WORK}/lost-${name}" out="${WORK}/out-${name}" calllog="${WORK}/docker-${name}"
   mkdir -p "${d}/volume" "${d}/box" "${d}/net" "${d}/.wardyn"
   touch "${d}/volume/compose_postgres_data" "${d}/box/c-own" "${d}/net/n-own"
-  case "${name}" in test-pg-*) touch "${d}/pg-old" ;; esac
+  case "${name}" in
+    test-pg-*) touch "${d}/pg-old" ;;
+    control-net-*) touch "${d}/net/wardyn-internal" ;;
+  esac
   : > "${calllog}"
   if [ "${when}" = start ]; then touch "${d}/lost"; fi
   (
@@ -124,8 +127,10 @@ run_lost() {
         "ps -a "*)
           ls "${d}/box" | sed 's/$/,run/'
           if [ -e "${d}/pg-new" ]; then echo pg-new,wardyn-test-pg; elif [ -e "${d}/pg-old" ]; then echo pg-old,wardyn-test-pg; fi ;;
-        "network ls "*"--filter "*) ls "${d}/net" ;;
-        "network ls "*) ls "${d}/net" | sed 's/$/,wardyn-int-run/' ;;
+        "network ls "*"--filter "*) ls "${d}/net" | grep -v '^wardyn-internal$' || true ;;
+        "network ls "*) ls "${d}/net" | sed 's/^n-own$/&,wardyn-int-run/; s/^wardyn-internal$/id,&/' ;;
+        "network rm wardyn-internal") return 1 ;;
+        "network inspect -f "*) case "${name}" in *-busy) echo 1 ;; *) echo 0 ;; esac ;;
         "rm -f -v pg-old") rm "${d}/pg-old" ;;
         "rm -f c-own") rm "${d}/box/c-own"; [ "${want}" != clean ] ;;
         "network rm n-own") rm "${d}/net/n-own"; [ "${want}" != clean ] ;;
@@ -167,6 +172,7 @@ run_lost all-answered               cmd_reset_all start "${none}" clean
 run_lost volumes-unanswered         cmd_reset_all start '^volume ' nothing
 run_lost sandboxes-unanswered       cmd_reset_all start '^ps -a' nothing
 run_lost networks-unanswered        cmd_reset_all start '^network ' nothing
+run_lost control-net-stuck          cmd_reset_all start "${none}" "could not remove the network wardyn-internal"
 run_lost images-unanswered          cmd_reset_all start '^image ' nothing
 run_lost project-unanswered         cmd_reset_all start ' config$' nothing
 run_lost containers-unanswered      cmd_reset_all start ' ps -aq' nothing
