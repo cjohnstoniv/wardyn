@@ -456,6 +456,9 @@ export function useWallsOrgStream(enabled: boolean, model: OrgModel | null): Wal
 
 // ---- a run
 
+/** The error reason of a run that a snapshot cut at its caps does not list. It is this console's own, not the server's. */
+export const RUN_LIST_CUT = "run_list_cut";
+
 export interface WallsRunStore {
   projection: "security" | "unit";
   /** Who the scene is for: the projection, the run and, for a unit admin, the units they administer. The screen
@@ -592,7 +595,10 @@ export function useWallsRun(id: string): WallsRunStore {
   );
 
   // Not in the snapshot: on none of its pages, or on the first with no page after it.
-  const absent = !!first && !onFirst && (!first.runs.next_cursor || (findQ.isSuccess && !findQ.isPlaceholderData && findQ.data === null));
+  const unlisted = !!first && !onFirst && (!first.runs.next_cursor || (findQ.isSuccess && !findQ.isPlaceholderData && findQ.data === null));
+  // A snapshot cut at its caps may have left the run out: that is unknown, and the next base read asks again.
+  const cut = unlisted && !!first.partial;
+  const absent = unlisted && !cut;
   const failed = unit ? (topoQ.error ?? findQ.error) : runQ.error;
   React.useEffect(() => {
     if (absent) setStop(true, "");
@@ -681,7 +687,7 @@ export function useWallsRun(id: string): WallsRunStore {
   // Ready only for a scene built for this viewer's key, and never once a refusal or a fresh snapshot without the
   // run is in hand: each of those shows in the render that first sees it, not after an effect.
   const refused = ends(failed);
-  const shown = built && built.key === sceneKey && !stop && !refused && !absent && !outside ? built.scene : null;
+  const shown = built && built.key === sceneKey && !stop && !refused && !unlisted && !outside ? built.scene : null;
   // A base read that failed for a reason that may pass (429, 5xx, a network error) keeps the scene, but its counts
   // are no longer current until a read succeeds.
   const baseFailed = !!failed && !refused && !(failed instanceof WallsStopped);
@@ -691,6 +697,7 @@ export function useWallsRun(id: string): WallsRunStore {
   else if (refused) status = statusOf(failed) !== 401 ? { kind: "notFound" } : { kind: "error", reason: reasonOf(failed) };
   else if (absent || outside) status = { kind: "notFound" };
   else if (scene) status = { kind: "ready" };
+  else if (cut) status = { kind: "error", reason: RUN_LIST_CUT };
   else if (failed && !(failed instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(failed) };
   else status = { kind: "loading" };
   return { projection, sceneKey, status, scene, live, impactsRef };

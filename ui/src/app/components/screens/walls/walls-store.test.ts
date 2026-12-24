@@ -433,6 +433,19 @@ describe("walls store: the stop after a refused read", () => {
   });
 });
 
+describe("walls store: a run list cut at its caps", () => {
+  it("a unit admin's run that it leaves out is unknown, not missing, and is drawn once a later read lists it", async () => {
+    asUnitAdmin();
+    respond = () => json(topology({ runs: { items: [] }, partial: true }));
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(3_000);
+    expect([result.current.status, result.current.scene]).toEqual([{ kind: "error", reason: "run_list_cut" }, null]);
+    respond = defaultRespond;
+    await tick(120_000);
+    expect(result.current.status).toEqual({ kind: "ready" });
+  });
+});
+
 describe("walls store: each run view has its own read", () => {
   it("after a run that is not found, an in-app move to a run the viewer can see reads it and draws it", async () => {
     const GONE = "r-gone";
