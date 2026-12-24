@@ -109,6 +109,16 @@ func TestReadRunOutputChunksFrom_pg(t *testing.T) {
 	if len(got.Segments) != 1 || string(got.Segments[0].Bytes) != "aaaab" {
 		t.Fatalf("gen 1 limited to 5 = %+v", got)
 	}
+	// A read that resumes at a dropped range: the chunk before it is still kept, until a trim takes it.
+	if got, _ = pg.ReadRunOutputChunksFrom(ctx, run, 1, 8, 1<<20); len(got.Segments) != 1 || got.Segments[0].Start != 20 || !got.Preceded {
+		t.Fatalf("gen 1 from 8 = %+v, want the segment at 20 with a chunk kept before it", got)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM run_output_chunks WHERE run_id = $1 AND capture_gen = 1 AND start_off < 20`, run); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = pg.ReadRunOutputChunksFrom(ctx, run, 1, 8, 1<<20); len(got.Segments) != 1 || got.Segments[0].Start != 20 || got.Preceded {
+		t.Fatalf("gen 1 from 8 after a trim = %+v, want the segment at 20 with nothing kept before it", got)
+	}
 	got, _ = pg.ReadRunOutputChunksFrom(ctx, run, 2, 0, 1<<20)
 	if len(got.Segments) != 1 || string(got.Segments[0].Bytes) != "XYZ" {
 		t.Fatalf("gen 2 = %+v, want its bytes only", got)
