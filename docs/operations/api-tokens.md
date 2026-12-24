@@ -212,6 +212,8 @@ a new login ends the last.
 - **Every renewal re-checks.** A revoke, a sessions cut, deactivation, a stale role stamp and a lost `api_token`
   feature each refuse it, so a role or feature change reaches the CLI within the hour. Each renewal rotates the
   secret; an old secret presented again ends the session (`cli.session.reuse_detected`).
+  A renewal whose answer never arrives (the command is killed, or the connection drops) leaves the CLI on the old
+  secret, so its next renewal ends the session that way too: run `wardyn login` again.
 - **Ending it.** `POST /sessions/revoke` (every scope, including `sessions_only`), a console sign-out, Signed-in CLIs
   (`DELETE /me/cli-sessions/{id}`) and SCIM deactivation end the session and its tokens at once. A sessions-only cut
   leaves the person's personal API tokens and SSH keys working; `session.revoke` counts `cli_sessions_ended`.
