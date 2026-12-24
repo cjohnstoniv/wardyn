@@ -4,29 +4,69 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/filelock"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// spoolLockPoll is how often a held spool lock is tried again. The holder keeps it for one append, one
-// window read or one rewrite, and a process that dies lets go of it.
-const spoolLockPoll = 5 * time.Millisecond
+// spoolLockWait bounds one wait for the spool's file lock, as db.AuditChainLockTimeout bounds the wait for the
+// chain lock. The holder keeps it for one append, one window read or one rewrite, and a process that dies lets go
+// of it, but one that is stopped does not. A variable so a test can shrink it.
+var spoolLockWait = 5 * time.Second
 
-// lockFile takes the lock every process with this spool open shares: a maintenance command appends to the
-// serving daemon's spool, and a line written while the daemon rewrites the file would be in neither copy.
-// It then makes a.f the file now at the path, since a rewrite replaces the file; replaced reports that, and
-// that the cursor was read again. A filesystem with no locks leaves the spool as safe as one process is.
+// lock takes a.mu and the file lock, and lets go of a.mu between tries, so writers wait beside each other and not
+// in line. On success the caller holds a.mu too, and unlock frees the file lock alone. On an error it holds
+// neither, and nothing was written or read.
+func (a *AuditSpool) lock(ctx context.Context) (unlock func(), err error) {
+	err = filelock.Wait(ctx, spoolLockWait, func() error {
+		a.mu.Lock()
+		var terr error
+		if unlock, _, terr = a.tryLockFile(); terr != nil {
+			a.mu.Unlock()
+		}
+		return terr
+	})
+	return unlock, err
+}
+
+// relock takes the file lock again for a pass that replayed the window of chunkLen bytes. current is false when
+// another process rewrote or emptied the spool meanwhile, so the window's offsets name nothing in it: its lines
+// stay for the next pass, which replays what is still there, at least once.
+//
+// Caller must hold a.mu, and keeps it over the wait.
+func (a *AuditSpool) relock(ctx context.Context, chunkLen int64) (unlock func(), current bool, err error) {
+	replaced := false
+	err = filelock.Wait(ctx, spoolLockWait, func() error {
+		var terr error
+		unlock, replaced, terr = a.tryLockFile()
+		return terr
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return unlock, !replaced && spoolFileSize(a.path) >= a.windowBase+chunkLen, nil
+}
+
+// tryLockFile takes the lock every process with this spool open shares, or answers filelock.ErrLocked: a
+// maintenance command appends to the serving daemon's spool, and a line written while the daemon rewrites the file
+// would be in neither copy. It then makes a.f the file now at the path, since a rewrite replaces the file, and
+// catches up with what other processes did to it; replaced is catchUp's answer. A filesystem with no locks leaves
+// the spool as safe as one process is.
 //
 // Caller must hold a.mu, and calls unlock when err is nil.
-func (a *AuditSpool) lockFile() (unlock func(), replaced bool, err error) {
+func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 	for {
 		lerr := filelock.TryLock(a.f)
 		if errors.Is(lerr, filelock.ErrLocked) {
-			time.Sleep(spoolLockPoll)
-			continue
+			return nil, false, lerr
 		}
 		f := a.f
 		unlock = func() {
@@ -36,8 +76,11 @@ func (a *AuditSpool) lockFile() (unlock func(), replaced bool, err error) {
 		}
 		open, operr := f.Stat()
 		cur, curerr := os.Stat(a.path)
-		if operr != nil || curerr != nil || os.SameFile(open, cur) {
-			return unlock, replaced, nil
+		if operr != nil || curerr != nil {
+			return unlock, a.moved, nil
+		}
+		if os.SameFile(open, cur) {
+			return unlock, a.catchUp(cur.Size()), nil
 		}
 		nf, oerr := os.OpenFile(a.path, os.O_RDWR|os.O_APPEND, 0o600)
 		if oerr != nil {
@@ -45,22 +88,120 @@ func (a *AuditSpool) lockFile() (unlock func(), replaced bool, err error) {
 			return nil, false, oerr
 		}
 		_ = f.Close() // and with it the replaced file's lock
-		a.f, replaced = nf, true
-		a.consumed = seedSpoolCursor(a.consumedPath(), a.path, spoolFileSize(a.path))
-		a.lines.Store(countSpoolLinesFrom(a.path, a.consumed))
+		a.f, a.moved = nf, true
 	}
+}
+
+// catchUp brings the cursor and the count of waiting lines in step with the spool's size on disk. Lines another
+// process appended are counted here, from their own bytes alone, so the gauge needs no read of the file. replaced
+// is true when the file is not the one they described (another one, or one emptied in place): both are then read
+// again.
+//
+// Caller must hold a.mu and the file lock.
+func (a *AuditSpool) catchUp(size int64) (replaced bool) {
+	if a.moved || size < a.counted {
+		a.seed(size)
+		a.moved = false
+		return true
+	}
+	if size > a.counted {
+		n, err := spoolLinesAdded(a.f, a.counted, size)
+		if err != nil { // tried again at the next lock
+			slog.Warn("wardynd: audit spool lines another process appended could not be counted; the waiting count is low until they are",
+				slog.String("path", a.path), slog.Any("err", err))
+			return false
+		}
+		a.lines.Add(n)
+		a.counted = size
+	}
+	return false
+}
+
+// seed reads the cursor back and counts the un-replayed lines of the spool's first size bytes.
+func (a *AuditSpool) seed(size int64) {
+	a.consumed = seedSpoolCursor(a.consumedPath(), a.path, size)
+	a.lines.Store(countSpoolLinesIn(io.NewSectionReader(a.f, a.consumed, size-a.consumed)))
+	a.counted = size
+}
+
+// spoolLinesAdded is how many lines the bytes from..to of a spool add to the lines of its first from bytes. An
+// unterminated tail is a line, as Drain reads it, so bytes that only end or extend one add none.
+func spoolLinesAdded(f io.ReaderAt, from, to int64) (int64, error) {
+	// The byte before from is read too. It is either a newline, counted already, or the end of a tail whose
+	// newline is still to come: one newline too many both ways.
+	var n int64
+	start := from
+	if from > 0 {
+		start, n = from-1, -1
+	}
+	r := io.NewSectionReader(f, start, to-start)
+	buf := make([]byte, spoolCopyChunk)
+	last := byte('\n')
+	for {
+		k, err := r.Read(buf)
+		if k > 0 {
+			n += int64(bytes.Count(buf[:k], []byte{'\n'}))
+			last = buf[k-1]
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	if last != '\n' {
+		n++
+	}
+	return n, nil
+}
+
+// settle ends a pass that replayed its window: it moves the line at index move, a proven suspect, aside (-1 for
+// none) and retires the lines drop marks. Both happen under one hold of the file lock, so a pass that cannot have
+// it moves nothing the next pass would move again. replayErr is what the replay ended on, and is returned with what
+// went wrong here.
+//
+// Caller must hold a.mu.
+func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, ends []int64, chunkLen int64, move int, suspect types.AuditEvent, replayErr error) error {
+	if move < 0 && !slices.Contains(drop, true) {
+		return replayErr
+	}
+	unlock, current, err := a.relock(ctx, chunkLen)
+	if err != nil {
+		// Every line stays. What landed adds no row when the next pass replays it.
+		if move >= 0 {
+			a.poisonProven, a.retireFailed = true, true
+		}
+		return errors.Join(replayErr, err)
+	}
+	defer unlock()
+	if !current {
+		return replayErr
+	}
+	if move >= 0 {
+		if qerr := a.quarantineLine(ctx, lines[move], suspect, replayErr); qerr != nil {
+			// Moving it aside failed (read-only or full disk). Leaving it in
+			// place is the only honest option left: the alternative is dropping
+			// an audit event to unblock the queue.
+			replayErr = qerr
+			a.poisonProven = true
+		} else {
+			drop[move] = true
+			replayErr = errSpoolLineQuarantined
+			a.poisonProven, a.retireBlocked = false, 0
+		}
+	}
+	if err := a.retire(lines, drop, ends, chunkLen); err != nil {
+		return errors.Join(replayErr, err)
+	}
+	return replayErr
 }
 
 // nextWindow reads the next un-replayed lines (readWindow), or empties a spool with none left. The file lock
 // is held for this alone, not over the replay, so another process's append waits for no store write.
 //
-// Caller must hold a.mu.
+// Caller must hold a.mu and the file lock.
 func (a *AuditSpool) nextWindow() ([][]byte, []int64, int64, error) {
-	unlock, _, err := a.lockFile()
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	defer unlock()
 	fi, err := os.Stat(a.path)
 	if err != nil {
 		return nil, nil, 0, err

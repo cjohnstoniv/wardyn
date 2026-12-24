@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -65,6 +66,11 @@ type AuditSpool struct {
 	// rather than a per-scrape recount of the file, because /metrics must not
 	// queue behind a drain pass - see Lines().
 	lines atomic.Int64
+	// counted is how many bytes of the spool lines accounts for: past it is what another process appended
+	// (catchUp). moved: a.f was reopened on the file that replaced it, and the cursor and counts are not read
+	// again yet. Both are guarded by mu.
+	counted int64
+	moved   bool
 	// appends counts the Appends that put bytes in the spool since it was opened (Appends).
 	appends atomic.Int64
 	// consumed is the byte offset of the first un-replayed line: everything
@@ -142,8 +148,8 @@ const spoolPoisonAttempts = 3
 const spoolRetireProbeEvery = 10
 
 // spoolDrainDeadline bounds ONE Drain pass, and with it how long the spool lock
-// can be held. Half the 30-second drain tick (auditSpoolDrainInterval,
-// server.go), so a pass that is getting nowhere has released the lock well
+// can be held, up to the wait to retire what landed (spoolLockWait). Half the
+// 30-second drain tick (auditSpoolDrainInterval, server.go), so a pass that is getting nowhere has released the lock well
 // before the next tick starts one, and the events it did not reach are simply
 // retried then.
 const spoolDrainDeadline = 15 * time.Second
@@ -194,8 +200,7 @@ func NewAuditSpool(path string) (*AuditSpool, error) {
 	// store; starting it at zero would replay up to ~50% of the spool as
 	// duplicate audit_events rows. With it, the duplicate bound is the in-flight
 	// batch (a crash between rec.Record succeeding and the on-disk trim).
-	a.consumed = seedSpoolCursor(a.consumedPath(), path, spoolFileSize(path))
-	a.lines.Store(countSpoolLinesFrom(path, a.consumed))
+	a.seed(spoolFileSize(path))
 	a.quarantined.Store(bootQuarantineDepth(a.quarantinePath()))
 	// Said once, at boot, where an operator reads it — not left to be inferred
 	// from a quarantine counter that came back 0 after a deploy. WARN rather
@@ -237,9 +242,10 @@ func spoolFileSize(path string) int64 {
 
 // Append writes one event as a single JSON line and fsyncs it, so a crash right
 // after a primary-write failure still preserves the event. It returns an error
-// only when even the fallback write fails (the last-resort signal the event is lost).
+// only when even the fallback write fails (the last-resort signal the event is lost), which a file lock
+// another process does not let go of within spoolLockWait is too.
 func (a *AuditSpool) Append(ev types.AuditEvent) error {
-	return a.appendLine(ev, false)
+	return a.appendLine(context.Background(), ev, false)
 }
 
 // spoolLine is one line of the spool: the event, flat, and, for an event of a decision post, DecisionReplay.
@@ -252,22 +258,22 @@ type spoolLine struct {
 }
 
 // AppendCtx is Append for an event written under ctx: an event of a decision post (store.WithDecisionReplay)
-// keeps that on disk, so the drain looks it up by run and id within the window, not by id and time.
+// keeps that on disk, so the drain looks it up by run and id within the window, not by id and time. A wait for the
+// file lock ends with ctx as well; a free lock is taken, and the event kept, even when ctx has already ended.
 func (a *AuditSpool) AppendCtx(ctx context.Context, ev types.AuditEvent) error {
-	return a.appendLine(ev, store.DecisionReplayFrom(ctx))
+	return a.appendLine(ctx, ev, store.DecisionReplayFrom(ctx))
 }
 
-func (a *AuditSpool) appendLine(ev types.AuditEvent, decision bool) error {
+func (a *AuditSpool) appendLine(ctx context.Context, ev types.AuditEvent, decision bool) error {
 	b, err := json.Marshal(spoolLine{AuditEvent: ev, DecisionReplay: decision})
 	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	unlock, _, err := a.lockFile()
+	unlock, err := a.lock(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("audit spool: %w", err)
 	}
+	defer a.mu.Unlock()
 	defer unlock()
 	// If the spool ends in a torn tail — a newline-less fragment left by an
 	// ENOSPC episode or a partial Write that landed bytes then errored — separate
@@ -295,6 +301,7 @@ func (a *AuditSpool) appendLine(ev types.AuditEvent, decision bool) error {
 		// line (a tail with no newline is a line), and the separator only
 		// terminates it.
 		a.lines.Add(1)
+		a.counted += int64(n)
 		a.appends.Add(1)
 	}
 	return werr
@@ -370,10 +377,23 @@ const (
 func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (int, error) {
 	var landed []types.AuditEvent // decision rows this pass appended first; handed on after the unlock below
 	defer func() { a.handLanded(ctx, landed) }()
-	a.mu.Lock()
+	// The whole pass is bounded, because a.mu is held across every Record and a
+	// blocked Record blocks the SPOOL, not just the drain: every request whose
+	// own audit write fails then queues on Append behind it. Since migration
+	// 0056 that is reachable without any Wardyn code misbehaving — an external
+	// session that inserted into audit_events and left its transaction open
+	// holds the chain lock, so the store call waits on it indefinitely. One idle
+	// psql transaction must not become a process-wide stall. A deadline on the
+	// PASS rather than per record keeps the bound independent of batch size.
+	passCtx, cancelPass := context.WithTimeout(ctx, spoolDrainDeadline)
+	defer cancelPass()
+	unlock, err := a.lock(passCtx)
+	if err != nil {
+		return 0, err
+	}
 	defer a.mu.Unlock()
-
 	lines, ends, chunkLen, err := a.nextWindow()
+	unlock()
 	if err != nil {
 		return 0, err
 	}
@@ -388,16 +408,6 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 	drop := make([]bool, len(lines))
 	replayed := 0 // real events landed in the store (bounds the batch, logged)
 	var replayErr error
-	// The whole pass is bounded, because a.mu is held across every Record and a
-	// blocked Record blocks the SPOOL, not just the drain: every request whose
-	// own audit write fails then queues on Append behind it. Since migration
-	// 0056 that is reachable without any Wardyn code misbehaving — an external
-	// session that inserted into audit_events and left its transaction open
-	// holds the chain lock, so the store call waits on it indefinitely. One idle
-	// psql transaction must not become a process-wide stall. A deadline on the
-	// PASS rather than per record keeps the bound independent of batch size.
-	passCtx, cancelPass := context.WithTimeout(ctx, spoolDrainDeadline)
-	defer cancelPass()
 	// suspect is a line the store has now rejected spoolPoisonAttempts times
 	// running. It is held back rather than quarantined outright: a store that is
 	// DOWN rejects every line, and the only way to tell that apart from a line
@@ -499,6 +509,7 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			slog.String("store_error_class", storeErrorClass(replayErr)),
 			slog.String("sqlstate", storeErrorSQLState(replayErr)))
 	}
+	move := -1
 	if suspectIdx >= 0 && (provenUp || a.poisonProven) {
 		// Only ever reached when something was actually blocked behind it. A
 		// suspect at the very END of the spool blocks nothing, cannot be proven
@@ -507,28 +518,16 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			// The store refused the note as well: nothing moves, as in an outage.
 			replayErr = nerr
 			a.poisonProven = true
-		} else if qerr := a.quarantineLine(ctx, lines[suspectIdx], suspect, replayErr); qerr != nil {
-			// Moving it aside failed (read-only or full disk). Leaving it in
-			// place is the only honest option left: the alternative is dropping
-			// an audit event to unblock the queue.
-			replayErr = qerr
-			a.poisonProven = true
 		} else {
-			drop[suspectIdx] = true
-			replayErr = errSpoolLineQuarantined
-			a.poisonProven, a.retireBlocked = false, 0
+			move = suspectIdx
 		}
 	}
-
-	if err := a.retire(lines, drop, ends, chunkLen); err != nil {
-		return replayed, errors.Join(replayErr, err)
-	}
-	return replayed, replayErr
+	return replayed, a.settle(ctx, lines, drop, ends, chunkLen, move, suspect, replayErr)
 }
 
 // retire removes the lines drop marks from the spool: the dropped prefix by
 // moving the cursor past it, the rest by a rewrite. Drain's pass, after its
-// replay; the caller holds a.mu.
+// replay (settle); the caller holds a.mu and the file lock.
 func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen int64) error {
 	// The drop set is a PREFIX in every ordinary pass: the loop stops at the
 	// first line the store would not take, so everything it dropped lies in
@@ -549,19 +548,8 @@ func (a *AuditSpool) retire(lines [][]byte, drop []bool, ends []int64, chunkLen 
 	if dropped == 0 {
 		return nil
 	}
-	unlock, replaced, err := a.lockFile()
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	// Read again: another process may have appended since the window was read, and what it wrote is kept.
 	size := spoolFileSize(a.path)
-	if replaced || size < a.windowBase+chunkLen {
-		// Another process rewrote or emptied the spool, so the window's offsets name nothing in it. Its lines
-		// stay for the next pass, which replays what is still there: at-least-once.
-		a.consumed = seedSpoolCursor(a.consumedPath(), a.path, size)
-		return nil
-	}
 	if prefix > 0 {
 		// The prefix is retired as the cursor moves past it, whatever a rewrite
 		// below does with the lines dropped behind a kept one.
@@ -682,7 +670,8 @@ func (a *AuditSpool) reclaimAll(size int64) error {
 			return err
 		}
 	}
-	a.lines.Store(0) // the lines another process appended were never counted here, only taken off
+	a.lines.Store(0)
+	a.counted = 0
 	return nil
 }
 
@@ -708,6 +697,12 @@ func (a *AuditSpool) compact(head [][]byte, tailStart, size int64) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	fi, err := tf.Stat()
+	if err != nil {
+		tf.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
 	// The cursor is retired BEFORE the rename: a crash between them would
 	// otherwise leave the OLD offset over the NEW, smaller file, where it often
 	// still fits. seedSpoolCursor's fingerprint would catch that, but the
@@ -722,7 +717,7 @@ func (a *AuditSpool) compact(head [][]byte, tailStart, size int64) error {
 	}
 	_ = a.f.Close()
 	a.f = tf
-	a.consumed = 0
+	a.consumed, a.counted = 0, fi.Size()
 	// Before a.mu is released, so no Append is acknowledged into the new file
 	// while a host crash could still bring the old one back. Not returned: the
 	// rename and the swap are done, and the caller would read an error as a
@@ -847,7 +842,8 @@ func (a *AuditSpool) strikeLine(line []byte) int {
 // rec.Record for up to spoolDrainDeadline, and a blocked store is exactly when
 // this gauge matters. Waiting on the mutex would push /metrics past Prometheus'
 // 10s default scrape_timeout and lose the ENTIRE scrape, wardyn_store_up
-// included, during the very outage it reports. Briefly lagging the file is fine.
+// included, during the very outage it reports. Briefly lagging the file is fine:
+// what another process appended is counted at the next append or drain pass here.
 func (a *AuditSpool) Lines() int {
 	if a == nil {
 		return 0
@@ -898,7 +894,9 @@ func (a *AuditSpool) TornDrops() int64 {
 // so a short pass usually means the window ended, and stopping there would
 // drain one window per interval — recovery crawling on exactly the backlogs
 // paging exists to make fast. The no-progress guard makes running to
-// exhaustion safe: a pass that consumes nothing ends the tick, never spins.
+// exhaustion safe: a pass that consumes nothing ends the tick, never spins. An
+// event that landed is progress whatever the count says: other writers raise it
+// during the pass.
 func (a *AuditSpool) drainUntilIdle(ctx context.Context, rec audit.Recorder, batch int) (int, error) {
 	total := 0
 	for {
@@ -914,7 +912,7 @@ func (a *AuditSpool) drainUntilIdle(ctx context.Context, rec audit.Recorder, bat
 		if err != nil {
 			return total, err
 		}
-		if a.Lines() == 0 || a.Lines() >= before {
+		if a.Lines() == 0 || (n == 0 && a.Lines() >= before) {
 			return total, nil
 		}
 	}
