@@ -307,7 +307,8 @@ func (d *Driver) EndSandboxAt(ctx context.Context, ref string, gen int) (endErr 
 // endVMGuest is a VM's part of a lease end: it asks the guest to power down and answers what to run once the
 // QEMU container and the proxy have had their stop. That removes the VM's sidecars and reports what is left (a
 // sidecar that would not go, a macOS VM not known to have stopped), so the end is retried until it converges.
-// A Linux VM this runner can no longer reach loses its sidecars all the same, by the run's id.
+// A Linux VM this runner can no longer reach loses its sidecars all the same, by the run's id. A ref the engine
+// could not say is a VM or not is asked again then; still not known, the end is not answered as done.
 func (d *Driver) endVMGuest(ctx context.Context, ref string) (left func() error) {
 	v, err := d.vmLookup(ctx, ref)
 	if v != nil {
@@ -318,8 +319,11 @@ func (d *Driver) endVMGuest(ctx context.Context, ref string) (left func() error)
 		if idErr != nil {
 			return nil // the end itself fails on it (stopProxy)
 		}
+		if v == nil && err != nil && !errors.Is(err, errVMUnreachable) {
+			v, err = d.vmLookup(ctx, ref)
+		}
 		if v == nil && !errors.Is(err, errVMUnreachable) {
-			return d.macVMStopUnconfirmed(runID)
+			return errors.Join(err, d.macVMStopUnconfirmed(runID))
 		}
 		return errors.Join(d.removeVMSidecars(ctx, runID), d.macVMStopUnconfirmed(runID))
 	}
