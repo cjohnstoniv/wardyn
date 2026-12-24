@@ -149,7 +149,8 @@ export function PermissionsScreen() {
     if (busy || !snap || status !== "ready") return; // no loaded map (reload failed or in flight): a full-map replace is never built from nothing
     setBusy(true);
     try {
-      const body = Object.fromEntries(CAPABILITY_KINDS.map((k) => [k, k === kind ? next : !!snap.enforcement[k]]));
+      // From the loaded map, so a kind a newer server enforces and this page does not know stays on.
+      const body = { ...Object.fromEntries(CAPABILITY_KINDS.map((k) => [k, false])), ...snap.enforcement, [kind]: next };
       const saved = await api.putEnforcement(body, snap.etag);
       setSnap((s) => ({ grants: s?.grants ?? [], ...saved }));
       setConfirm(null);
