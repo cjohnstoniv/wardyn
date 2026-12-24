@@ -117,6 +117,21 @@ describe("credentials.erasePerson", () => {
     expect(err).toMatchObject({ status: 500, done: ["mask_copies"], remaining: ["run_outputs", "credentials"] });
   });
 
+  it("a run that could not revoke the person's Azure DevOps tokens is an ErasureIncomplete that says so", async () => {
+    const error = "Erasure is not complete: Wardyn could not finish revoking the Azure DevOps tokens";
+    respond(503, { error, reason: "credential_erase_revoke_unfinished", done: ["mask_copies"], remaining: ["credentials"] });
+    const err = await credentials.erasePerson("ana", ["mask_copies", "credentials"]).catch((e) => e);
+    expect(err).toBeInstanceOf(ErasureIncomplete);
+    expect(err).toMatchObject({ status: 503, message: error, done: ["mask_copies"], remaining: ["credentials"], tokensNotRevoked: true });
+  });
+
+  it("any other 503 is a plain HttpError", async () => {
+    respond(503, { error: "busy", reason: "lock_busy" });
+    const err = await credentials.erasePerson("ana", ["credentials"]).catch((e) => e);
+    expect(err).not.toBeInstanceOf(ErasureIncomplete);
+    expect(err).toMatchObject({ status: 503, message: "busy" });
+  });
+
   it("any other 500 is a plain HttpError", async () => {
     respond(500, { error: "internal error" });
     const err = await credentials.erasePerson("ana", ["credentials"]).catch((e) => e);

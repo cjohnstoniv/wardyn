@@ -262,6 +262,18 @@ describe("Erase someone's data (M4)", () => {
     expect(within(dialog).getByText("Recorded in the Audit log as person.erasure.")).toBeInTheDocument();
   });
 
+  it("a partial run that left Azure DevOps tokens unrevoked shows the server's sentence beside what finished", async () => {
+    const message = "Erasure is not complete: Wardyn could not finish revoking the Azure DevOps tokens";
+    erasePersonMock.mockRejectedValue(
+      new ErasureIncomplete(message, ["run_tasks"], ["credentials"], 503, "credential_erase_revoke_unfinished"),
+    );
+    const dialog = await openDialog();
+    await userEvent.type(within(dialog).getByLabelText(ERASE.FIELD), "ana@example.com");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase data" }));
+    expect(await within(dialog).findByText(message)).toBeInTheDocument();
+    expect(within(within(dialog).getByText("Run tasks").closest("li")!).getByText("Erased")).toBeInTheDocument();
+  });
+
   it("a failure at 500 or above that is not a partial run gets its own sentence, and the form stays", async () => {
     erasePersonMock.mockRejectedValue(new HttpError(503, "busy"));
     const dialog = await openDialog();

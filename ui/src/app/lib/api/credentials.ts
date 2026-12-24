@@ -110,12 +110,19 @@ export interface PersonErasureResult {
   not_erased?: NotErased;
 }
 
-/** The 500 `erasure_incomplete`: what finished and what is left, so a retry names the same scopes. */
+const TOKENS_NOT_REVOKED = "credential_erase_revoke_unfinished";
+
+/** The 500 `erasure_incomplete` or the 503 `credential_erase_revoke_unfinished`: what finished and what is left,
+ *  so a retry names the same scopes. */
 export class ErasureIncomplete extends HttpError {
   done: string[];
   remaining: string[];
-  constructor(message: string, done: string[], remaining: string[]) {
-    super(500, message, "erasure_incomplete");
+  /** Azure DevOps tokens made for the person's runs are still live; the message says so. */
+  get tokensNotRevoked(): boolean {
+    return this.reason === TOKENS_NOT_REVOKED;
+  }
+  constructor(message: string, done: string[], remaining: string[], status = 500, reason = "erasure_incomplete") {
+    super(status, message, reason);
     this.done = done;
     this.remaining = remaining;
     this.name = "ErasureIncomplete";
@@ -192,25 +199,25 @@ export const credentials = {
     return asJson<EraseResult>(res);
   },
   // POST /api/v1/people/{principal}/erasure (security tier): erase a person's
-  // records by explicit scope, in one audited act. A partial run is a 500
-  // `erasure_incomplete` naming what finished (ErasureIncomplete); any other
-  // refusal is an HttpError carrying the server's sentence.
+  // records by explicit scope, in one audited act. A partial run names what
+  // finished (ErasureIncomplete); any other refusal is an HttpError carrying
+  // the server's sentence.
   async erasePerson(principal: string, scopes: ErasureScope[]): Promise<PersonErasureResult> {
     const res = await wfetch(`/people/${encodeURIComponent(principal)}/erasure`, {
       method: "POST",
       asPerson: true,
       body: JSON.stringify({ scopes }),
     });
-    if (res.status === 500) {
+    if (res.status === 500 || res.status === 503) {
       const body = (await res.clone().json().catch(() => null)) as {
         error?: string;
         reason?: string;
         done?: unknown;
         remaining?: unknown;
       } | null;
-      if (body?.reason === "erasure_incomplete" && Array.isArray(body.remaining)) {
+      if ((body?.reason === "erasure_incomplete" || body?.reason === TOKENS_NOT_REVOKED) && Array.isArray(body.remaining)) {
         const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-        throw new ErasureIncomplete(body.error ?? "", names(body.done), names(body.remaining));
+        throw new ErasureIncomplete(body.error ?? "", names(body.done), names(body.remaining), res.status, body.reason);
       }
     }
     return asJson<PersonErasureResult>(res);
