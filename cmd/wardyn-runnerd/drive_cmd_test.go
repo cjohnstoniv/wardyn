@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -56,6 +57,8 @@ type driveOpenGuest struct {
 	during  func(argv []string) // called as a call starts
 	// failing maps a program to the stderr it writes before it exits 1; tar -cf has tarExit and tarErr.
 	failing map[string]string
+	// held is what the look for new names (xargs) answers: "./" and the name of each the drive has, ended by a NUL.
+	held string
 }
 
 func (g *driveOpenGuest) handle(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +97,9 @@ func (g *driveOpenGuest) handle(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			call.stdin = append(call.stdin, payload...)
+		}
+		if g.held != "" && strings.Contains(strings.Join(req.Argv, " "), "printf") {
+			_ = guestagent.WriteFrame(w, guestagent.FrameStdout, []byte(g.held))
 		}
 	}
 	g.mu.Lock()
@@ -310,7 +316,7 @@ func TestDriveOpenWorkCtrlCWritesNothing(t *testing.T) {
 			if _, err := driveOpenWork(ctx, j); err != nil {
 				t.Fatal(err)
 			}
-			if g.call("/usr/bin/tar", "-xf") != nil || g.call("/bin/sh", "") != nil {
+			if g.call("/usr/bin/tar", "-xf") != nil || g.call("/bin/sh", "/bin/rm") != nil {
 				t.Fatalf("the guest was written: %v", g.calls)
 			}
 			if g.call("/bin/sync", "") == nil || !strings.Contains(out.String(), "Discarded: nothing was written back.") {
@@ -380,7 +386,7 @@ func TestDriveOpenWorkKeepsAPartialCopy(t *testing.T) {
 	if len(known) != 1 || known["a.txt"] != "alpha two" || len(fresh) != 1 || fresh["secret"] == "" {
 		t.Fatalf("known %v fresh %v", known, fresh)
 	}
-	if del := g.call("/bin/sh", ""); del == nil || string(del.stdin) != "./b.txt\x00" {
+	if del := g.call("/bin/sh", "/bin/rm"); del == nil || string(del.stdin) != "./b.txt\x00" {
 		t.Fatalf("delete = %+v", del)
 	}
 }
@@ -399,6 +405,57 @@ func TestDriveOpenWorkSaysWhatDidNotGoBack(t *testing.T) {
 	}
 }
 
+// A new file whose name the drive already has is not reported as written: tar -k skips it and need not say so. It is
+// named, and the folder, which holds the only copy, is kept. Mutation: report the count made here, and the folder goes
+// to the Trash.
+func TestDriveOpenWorkNamesANewFileTheDriveAlreadyHas(t *testing.T) {
+	j, g, dir, out := driveOpenJobIn(t, driveOpenEntry{name: "./a.txt", body: "alpha", mode: 0o644})
+	driveOpenOwnDest(t, &j, dir)
+	g.held = "./locked.txt\x00./not-asked\x00"
+	j.in = &driveOpenKeys{before: func() {
+		for _, n := range []string{"locked.txt", "new.txt"} {
+			_ = os.WriteFile(filepath.Join(dir, n), []byte("mine"), 0o644)
+		}
+	}}
+	if _, err := driveOpenWork(t.Context(), j); err != nil {
+		t.Fatal(err)
+	}
+	if asked := g.call("/bin/sh", "printf"); asked == nil || string(asked.stdin) != "./locked.txt\x00./new.txt\x00" {
+		t.Fatalf("asked %+v; want both new names", asked)
+	}
+	for _, want := range []string{"Wrote back 1 changed file.", `is not in this copy: "locked.txt".`, "is kept: 1 item in it could not be written back."} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "locked.txt")); err != nil || string(b) != "mine" {
+		t.Errorf("the local copy = %q, %v; want it kept", b, err)
+	}
+}
+
+// The look for new names, run by a real sh: it answers exactly the names there, a dangling link and a name with a
+// newline or a leading dash among them.
+func TestDriveOpenTakenScript(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"-n", "two\nlines", "plain"} {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("nowhere", filepath.Join(dir, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("/usr/bin/xargs"); err != nil {
+		t.Skip("no /usr/bin/xargs")
+	}
+	cmd := exec.Command("/bin/sh", "-c", driveOpenTakenScript, "sh", dir)
+	cmd.Stdin = strings.NewReader("./-n\x00./absent\x00./two\nlines\x00./plain\x00./dangling\x00")
+	got, err := cmd.Output()
+	if want := "./-n\x00./two\nlines\x00./plain\x00./dangling\x00"; err != nil || string(got) != want {
+		t.Fatalf("answered %q, %v; want %q", got, err, want)
+	}
+}
+
 // Deleting a copied file deletes it from the drive only with the flag, through one sh that reads the names
 // from stdin.
 func TestDriveOpenWorkDeletesOnlyWithTheFlag(t *testing.T) {
@@ -409,7 +466,7 @@ func TestDriveOpenWorkDeletesOnlyWithTheFlag(t *testing.T) {
 		if _, err := driveOpenWork(t.Context(), j); err != nil {
 			t.Fatal(err)
 		}
-		del := g.call("/bin/sh", "")
+		del := g.call("/bin/sh", "/bin/rm")
 		if flag != (del != nil) || (flag && string(del.stdin) != "./gone\x00") {
 			t.Fatalf("flag %v: calls %v", flag, g.calls)
 		}

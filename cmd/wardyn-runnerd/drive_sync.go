@@ -6,8 +6,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"io"
+	"strings"
+
+	"github.com/cjohnstoniv/wardyn/internal/macvm"
+	"github.com/cjohnstoniv/wardyn/internal/vm/guestagent"
 )
 
 // syncGuest asks the guest to write the drive to disk, and says whether it confirmed.
@@ -36,4 +42,67 @@ func (j driveOpenJob) confirmWriteBack(tried *bool) error {
 		return fmt.Errorf("the throwaway VM did not confirm it had written the changes: %w. The changes were sent but are not confirmed", err)
 	}
 	return nil
+}
+
+// driveOpenTakenScript answers the NUL-ended names on its stdin that are in the folder $1, a dangling link included.
+const driveOpenTakenScript = `cd "$1" && exec /usr/bin/xargs -0 /bin/sh -c 'for n; do if [ -e "$n" ] || [ -L "$n" ]; then printf "%s\0" "$n"; fi; done' sh`
+
+// taken is the names in fresh that the drive already has. The guest's answer only picks from fresh.
+func (j driveOpenJob) taken(ctx context.Context, fresh []string) ([]string, error) {
+	if len(fresh) == 0 {
+		return nil, nil
+	}
+	names := "./" + strings.Join(fresh, "\x00./") + "\x00"
+	held, err := j.runOut(ctx, strings.NewReader(names), int64(len(names)), "/bin/sh", "-c", driveOpenTakenScript, "sh", macvm.DriveOpenTarget)
+	if err != nil {
+		return nil, err
+	}
+	on := map[string]bool{}
+	for n := range strings.SplitSeq(string(held), "\x00") {
+		on[n] = true
+	}
+	var taken []string
+	for _, n := range fresh {
+		if on["./"+n] {
+			taken = append(taken, n)
+		}
+	}
+	return taken, nil
+}
+
+// run is one command in the guest as the agent user, with stdin from in (nil: none), and its failure
+// carrying the end of its stderr.
+func (j driveOpenJob) run(ctx context.Context, in io.Reader, argv ...string) error {
+	_, err := j.runOut(ctx, in, 0, argv...)
+	return err
+}
+
+// runOut is run with up to limit bytes of the command's stdout.
+func (j driveOpenJob) runOut(ctx context.Context, in io.Reader, limit int64, argv ...string) ([]byte, error) {
+	s, err := j.agent.Exec(ctx, guestagent.ExecRequest{Argv: argv})
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	// A cancel closes the session, which wakes a copy parked on a guest that reads none of its input.
+	defer context.AfterFunc(ctx, func() { _ = s.Close() })()
+	stderr := driveOpenDrain(s.Stderr)
+	stdout := make(chan []byte, 1)
+	go func() {
+		b, _ := io.ReadAll(io.LimitReader(s.Stdout, limit))
+		_, _ = io.Copy(io.Discard, s.Stdout)
+		stdout <- b
+	}()
+	var sendErr error
+	if in != nil {
+		_, sendErr = io.Copy(s.Stdin, in)
+	}
+	// The end-of-input frame can lose a race with the exit it causes (the pipe closes under its empty
+	// payload), so its error says nothing; the exit code does.
+	_ = s.Stdin.Close()
+	code, err := s.Wait()
+	if err != nil || code != 0 {
+		return nil, fmt.Errorf("%w%s", cmp.Or(err, fmt.Errorf("%s ended with code %d", argv[0], code)), (<-stderr).msg())
+	}
+	return <-stdout, sendErr
 }

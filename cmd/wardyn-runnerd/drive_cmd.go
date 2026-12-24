@@ -863,7 +863,8 @@ func driveOpenUnreadLines(lines []string) []string {
 // writeBack sends the new and changed files to the guest, where tar writes them as the agent user. The
 // archives are made whole first, so an error while they are made writes nothing. Files the copy held go in
 // one stream that overwrites; files and folders it did not hold go in another that never overwrites (tar
-// -k), so a name the copy never held, an unreadable item among them, is never replaced. With deleteGone,
+// -k), so a name the copy never held, an unreadable item among them, is never replaced. macOS's tar need not say
+// what it skipped, so the new names the drive already has are looked up first, and count as unsent. With deleteGone,
 // the copied files deleted here are removed from the drive, and no other name is. An error says which
 // changes did not go back. The line saying they did is returned, for the caller to print after the sync.
 func (j driveOpenJob) writeBack(c *driveOpenCopy) (unsent int, wrote string, err error) {
@@ -881,6 +882,10 @@ func (j driveOpenJob) writeBack(c *driveOpenCopy) (unsent int, wrote string, err
 	back, err := driveOpenPack(j.dest.root, c, archives[0], archives[1])
 	if err != nil {
 		return 0, "", fmt.Errorf("read the changed files: %w", err)
+	}
+	taken, err := j.taken(ctx, back.fresh)
+	if err != nil {
+		return 0, "", fmt.Errorf("look for the new files' names on the drive: %w. Nothing was written back", err)
 	}
 	send := func(f *os.File, names []string, argv ...string) error {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -908,7 +913,10 @@ func (j driveOpenJob) writeBack(c *driveOpenCopy) (unsent int, wrote string, err
 		}
 	}
 	wrote = strings.TrimSpace(fmt.Sprintf("Wrote back %s. The next run that uses this drive sees them, owned by the agent. %s",
-		driveOpenCount(back.changed(), "changed file", "changed files"), back.skipped.text()))
+		driveOpenCount(back.changed()-len(taken), "changed file", "changed files"), back.skipped.text()))
+	if unsent = len(taken); unsent > 0 {
+		wrote += fmt.Sprintf(" Not written back, because the drive already has something of that name that is not in this copy: %s.", driveOpenNames(taken))
+	}
 	for _, n := range back.skipped {
 		unsent += n
 	}
@@ -926,32 +934,6 @@ func driveOpenNames(names []string) string {
 		list += fmt.Sprintf(" and %d more", more)
 	}
 	return list
-}
-
-// run is one command in the guest as the agent user, with stdin from in (nil: none), and its failure
-// carrying the end of its stderr.
-func (j driveOpenJob) run(ctx context.Context, in io.Reader, argv ...string) error {
-	s, err := j.agent.Exec(ctx, guestagent.ExecRequest{Argv: argv})
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	// A cancel closes the session, which wakes a copy parked on a guest that reads none of its input.
-	defer context.AfterFunc(ctx, func() { _ = s.Close() })()
-	stderr := driveOpenDrain(s.Stderr)
-	go func() { _, _ = io.Copy(io.Discard, s.Stdout) }()
-	var sendErr error
-	if in != nil {
-		_, sendErr = io.Copy(s.Stdin, in)
-	}
-	// The end-of-input frame can lose a race with the exit it causes (the pipe closes under its empty
-	// payload), so its error says nothing; the exit code does.
-	_ = s.Stdin.Close()
-	code, err := s.Wait()
-	if err != nil || code != 0 {
-		return fmt.Errorf("%w%s", cmp.Or(err, fmt.Errorf("%s ended with code %d", argv[0], code)), (<-stderr).msg())
-	}
-	return sendErr
 }
 
 // driveOpenStderr is what a guest command wrote to stderr: the first part of it, the non-empty lines in that
