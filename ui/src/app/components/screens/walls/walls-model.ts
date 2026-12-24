@@ -71,6 +71,8 @@ export interface SceneNode {
   via?: string;
   /** The cluster node a corporate proxy folds into. */
   group?: string;
+  /** A path's or an exit's destination (destOf), matched to a sample's host; the label is only its text. */
+  dest?: string;
   /** Short tags drawn beside the node. */
   tags?: string[];
   /** A stratum that locked knobs: its seam is padlocked. */
@@ -439,7 +441,7 @@ export function buildRunModel(body: RunWalls): RunScene {
   const exitsIn = body.exits ?? [];
   const exits = exitsIn.map((e): SceneNode => {
     const p = safeLabel(e.path);
-    return { id: id(`exit:${e.path}`), kind: "exit", tone: "cyan", label: p.text, idn: p.idn, source: SRC.exits, ...exitLanding(e, gateIds, innerIds) };
+    return { id: id(`exit:${e.path}`), kind: "exit", tone: "cyan", label: p.text, idn: p.idn, source: SRC.exits, dest: destOf(e.path), ...exitLanding(e, gateIds, innerIds) };
   });
   const paths = body.paths.map((p): SceneNode => {
     const l = safeLabel(p.entry);
@@ -452,7 +454,7 @@ export function buildRunModel(body: RunWalls): RunScene {
       : p.reasons?.length
         ? p.reasons.map((r) => C.PATH_REASON(LAYER_LABEL[r.layer] ?? r.layer, reasonText(r.reason)))
         : [C.PATH_NO_REASON];
-    return { id: id(`path:${p.entry}`), kind: "path", tone: "cyan", label: l.text, idn: l.idn, source: SRC.paths, detail: [p.kind, ...reasons], tags, ...landing };
+    return { id: id(`path:${p.entry}`), kind: "path", tone: "cyan", label: l.text, idn: l.idn, source: SRC.paths, dest: destOf(p.entry), detail: [p.kind, ...reasons], tags, ...landing };
   });
 
   const grants = body.grants.map((g): SceneNode => {
@@ -513,6 +515,14 @@ export function buildRunModel(body: RunWalls): RunScene {
 // A host's path id and label in the unit projection: one path per host and port.
 const hostKey = (host: string, port: number | undefined): string => `path:${host}:${port ?? 0}`;
 const hostText = (host: string, port: number | undefined): string => (port && port !== 80 && port !== 443 ? `${host}:${port}` : host);
+
+// The one spelling of an entry's or a sampled row's destination, as the server keys its exits: lower case, no root dot,
+// and no port when it is 80 or 443. An IPv6 literal keeps the spelling it has.
+function destOf(entry: string, port?: number): string {
+  const spelled = port === undefined ? /^(\[.*\]|[^:]*):(\d+)$/.exec(entry.trim()) : null;
+  const host = (spelled ? spelled[1] : entry.trim()).replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  return hostText(host, spelled ? Number(spelled[2]) : port);
+}
 
 function hostPath(host: string, port: number | undefined, source: string): SceneNode {
   const l = safeLabel(hostText(host, port));
@@ -627,18 +637,18 @@ function pathFor(scene: RunScene, s: WallsFrameSample): string | undefined {
     const key = hostKey(s.host, s.port);
     return scene.paths.some((p) => p.id === key) ? key : undefined;
   }
-  const text = hostText(s.host, s.port);
-  return (scene.exits.find((e) => e.label === text) ?? scene.paths.find((p) => p.label === text))?.id;
+  const dest = destOf(s.host, s.port ?? 0);
+  return (scene.exits.find((e) => e.dest === dest) ?? scene.paths.find((p) => p.dest === dest))?.id;
 }
 
-// Every node drawn for an allowed sample's host: a path and the exit it goes by share a label, and either may be
+// Every node drawn for an allowed sample's host: a path and the exit it goes by share a destination, and either may be
 // the one with the line.
 function sampledWays(scene: RunScene, s: WallsFrameSample): string[] {
   const id = s.class === "allowed" ? pathFor(scene, s) : undefined;
   if (!id) return [];
   if (scene.projection === "unit") return [id];
-  const text = hostText(s.host!, s.port);
-  return [...scene.exits, ...scene.paths].filter((n) => n.label === text).map((n) => n.id);
+  const dest = destOf(s.host!, s.port ?? 0);
+  return [...scene.exits, ...scene.paths].filter((n) => n.dest === dest).map((n) => n.id);
 }
 
 /** One beat of the run stream. It sets `live` and, for a unit admin, adds the beat's hosts as paths; it never
@@ -661,8 +671,10 @@ export function applyFrame(scene: RunScene, frame: WallsFrame, nowMs: number): {
     if (added.length) paths = [...paths, ...added];
   }
   const sampled = (entry.samples ?? []).flatMap((s) => sampledWays({ ...scene, paths }, s));
-  // Refused rows fill a frame's few samples first: a beat that sampled no allowed one keeps the last beat's ways.
-  const live = { allowedPerSec: num(entry.counters?.allowed), at: nowMs, sampled: sampled.length ? sampled : (scene.live?.sampled ?? []) };
+  // Refused rows fill a frame's few samples first: a beat that sampled no allowed one keeps the last beat's ways. One
+  // whose allowed hosts have no line here has none.
+  const sawAllowed = (entry.samples ?? []).some((s) => s.class === "allowed");
+  const live = { allowedPerSec: num(entry.counters?.allowed), at: nowMs, sampled: sawAllowed ? sampled : (scene.live?.sampled ?? []) };
   const next: RunScene = { ...scene, paths, live };
 
   const samples = [...(entry.samples ?? [])].sort((a, b) => Number(b.class === "refused") - Number(a.class === "refused"));

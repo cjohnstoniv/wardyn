@@ -354,6 +354,29 @@ describe("walls comets", () => {
     expect(traffic.budget).toBe(COMET_BUDGET);
   });
 
+  it("a sample finds its line by host and port, however the entry is spelled, and an allowed host with no line moves nothing", () => {
+    const entries = ["Files.Example.org:443", "web.example:80", "api.example.:8443", `${"long-label.".repeat(8)}example`];
+    const spelled = {
+      ...body(),
+      paths: [...body().paths, ...entries.map((entry) => ({ entry, kind: "host" as const }))],
+      exits: [...body().exits!, ...entries.map((path) => ({ path, route: "direct" as const, gate: "direct", hairpin: false }))],
+    };
+    const t0 = Date.now();
+    const on = (host: string, port: number, from = buildRunModel(spelled)) => {
+      const frame = beat([]);
+      frame.runs[0].samples = [{ id: `${host}:${port}`, class: "allowed", host, port }];
+      return applyFrame(from, frame, t0).scene;
+    };
+    const first = on("api.github.com", 443);
+    expect(first.live!.sampled).toContain("path:api.github.com");
+    expect(on("files.example.org", 443, first).live!.sampled).toEqual(["exit:Files.Example.org:443", "path:Files.Example.org:443"]);
+    expect(on("web.example", 80, first).live!.sampled).toEqual(["exit:web.example:80", "path:web.example:80"]);
+    expect(on("api.example", 8443, first).live!.sampled).toEqual(["exit:api.example.:8443", "path:api.example.:8443"]);
+    expect(on("api.example", 443, first).live!.sampled).toEqual([]);
+    expect(on(entries[3], 443, first).live!.sampled).toHaveLength(2);
+    expect(on("new.example", 443, first).live!.sampled).toEqual([]);
+  });
+
   it("walls comets 5: the unit view has no danger or warning mesh, in the traffic or the paths", () => {
     const scene = unitScene();
     expect(sceneLayout(scene).lines.length).toBeGreaterThan(0);
