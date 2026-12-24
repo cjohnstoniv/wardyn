@@ -579,13 +579,13 @@ const (
 	reasonUserDriveRequestInvalid        = "user_drive_request_invalid"         // the create/update body fails validation
 	reasonUserDriveRehomeInvalid         = "user_drive_rehome_invalid"          // the re-home guard refused the requested change
 	reasonUserDriveAllocatedConflict     = "user_drive_allocated_conflict"      // the drive was allocated to someone else mid-edit
+	reasonUserDriveStale                 = "user_drive_stale"                   // the drive itself changed mid-edit
 	reasonUserDriveSlugConflict          = "user_drive_slug_conflict"           // another drive's name folds to the same storage-object name
 	reasonUserDriveHomeNamespaceConflict = "user_drive_home_namespace_conflict" // another host_path drive on the same root uses a different home_template
 	reasonUserDriveNameConflict          = "user_drive_name_conflict"           // a drive by that name already exists
 	reasonUserDriveStillAllocated        = "user_drive_still_allocated"         // the drive cannot be deleted while allocations exist
-	// reasonUserDriveGrantInvalid covers every shape ValidateUserDriveGrant (or
-	// the group-subject/home-name checks beside it) refuses — all prefixed
-	// "invalid allocation: " on the wire, one cause bucket on the wire reason.
+	// reasonUserDriveGrantInvalid covers every shape ValidateUserDriveGrant (or the group-subject/home-name checks
+	// beside it) refuses — all prefixed "invalid allocation: " on the wire, one cause bucket on the wire reason.
 	reasonUserDriveGrantInvalid            = "user_drive_grant_invalid"
 	reasonUserDriveSizeRefused             = "user_drive_size_refused"              // the size override exceeds what the ceiling allows
 	reasonUserDriveGrantConflict           = "user_drive_grant_conflict"            // that grant already exists

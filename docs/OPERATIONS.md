@@ -6006,6 +6006,7 @@ kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
   - A portal's allocation moves on `backend` only.
   - A change that moves none is written without confirmation, and its audit row has `rehomed` false.
 - Changing `team` is refused 409 while any allocation (group, person or portal) holds the drive, whatever else the request carries. Remove the allocations first.
+- An edit is refused 409 `user_drive_stale`, confirmed or not, when another edit of the drive was written after this one was checked. Read the drive again before you send the change again.
 - An allocation written while the drive's `team` or write setting changes and the changed rule invalidates that allocation answers 409 `user_drive_grant_conflict`. Read the drive and send the allocation again.
 
 Confirming is an API action, deliberately:

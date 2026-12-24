@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -335,7 +336,7 @@ func (s *Server) writeUserDrive(w http.ResponseWriter, r *http.Request, id uuid.
 		writeErrorReason(w, code, reason, msg)
 		return
 	}
-	saved, err := s.cfg.Store.UpsertUserDrive(r.Context(), d, refuseIfAllocated)
+	saved, err := s.cfg.Store.UpsertUserDrive(store.WithUserDriveSeenAt(r.Context(), rehome.seenAt), d, refuseIfAllocated)
 	if portalDriveEditRefused(w, err) {
 		return
 	}
@@ -350,6 +351,11 @@ func (s *Server) writeUserDrive(w http.ResponseWriter, r *http.Request, id uuid.
 		writeErrorReason(w, http.StatusConflict, reasonUserDriveAllocatedConflict, "somebody was allocated this drive while you were editing it, and this change "+
 			"re-homes them: their next run would mount a different object and the one holding their work would be left "+
 			"behind with nothing in Wardyn naming it. Nothing was written — send the same request again to see what moves.")
+		return
+	}
+	if errors.Is(err, store.ErrDriveStale) {
+		writeErrorReason(w, http.StatusConflict, reasonUserDriveStale, "somebody changed this drive while you were saving it. "+
+			"Nothing was written. Read the drive again, then make your change to what it holds now.")
 		return
 	}
 	if errors.Is(err, store.ErrDriveKept) {
@@ -459,7 +465,9 @@ const driveRehomeConfirm = "rehome"
 // that takes its rows as an argument fails closed only while every caller remembers to read them. A read that FAILS
 // is a 500, never "no grants". The read-to-write gap is closed in the store: refuseIfAllocated carries the decision
 // into the writing statement, which applies the write only while the drive is still unallocated
-// (store.ErrDriveAllocated, under a row lock). The RULE stays here; only the precondition travels.
+// (store.ErrDriveAllocated, under a row lock). The RULE stays here; only the precondition travels. Every answer here is
+// about the row this read saw, so seenAt travels too and the store refuses the write once that row has changed
+// (store.ErrDriveStale): an edit that moves nothing must not put back a root another edit has just moved away from.
 func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int, reason, msg string, rehome driveRehome, refuseIfAllocated bool) {
 	drives, err := s.cfg.Store.ListUserDrives(r.Context())
 	if err != nil {
@@ -478,18 +486,19 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 	if before == nil {
 		return 0, "", "", driveRehome{}, false
 	}
+	seen := driveRehome{seenAt: before.UpdatedAt}
 	if before.Team != d.Team {
 		code, reason, msg := driveTeamFlipRefusal(before.GrantCount)
-		return code, reason, msg, driveRehome{}, msg == ""
+		return code, reason, msg, seen, msg == ""
 	}
 	changes := driveIdentityFields(before.UserDrive, d)
 	if len(changes) == 0 {
-		return 0, "", "", driveRehome{}, false
+		return 0, "", "", seen, false
 	}
 	// Nothing is allocated as of this read — so the write proceeds, GUARDED on
 	// that still being true when it lands. This is the arm the race lived in.
 	if before.GrantCount == 0 {
-		return 0, "", "", driveRehome{}, true
+		return 0, "", "", seen, true
 	}
 	// Only the allocations whose storage object really changes are re-homed. A portal's folder is named by the portal
 	// and the drive ids alone, so of the five fields only a backend change (a Docker volume becoming a claim) moves
@@ -497,7 +506,7 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 	// move, still guarded against a person's allocation arriving before the write lands.
 	moved, changes := driveRehomedAllocations(*before, d, changes)
 	if moved == 0 {
-		return 0, "", "", driveRehome{}, true
+		return 0, "", "", seen, true
 	}
 	// Confirmed, and the audit row has to say so: `drive.write` covers a
 	// cosmetic edit and one that moved every allocated member's storage, and
@@ -505,7 +514,7 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 	if r.URL.Query().Get("confirm") == driveRehomeConfirm {
 		// The refusal this confirmation overrode named both facts; the audit row
 		// now carries them, so the log can answer which objects were orphaned.
-		return 0, "", "", driveRehome{confirmed: true, fields: changes, subjects: moved}, false
+		return 0, "", "", driveRehome{seenAt: before.UpdatedAt, confirmed: true, fields: changes, subjects: moved}, false
 	}
 	them := "it"
 	if moved > 1 {
@@ -528,8 +537,10 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 // CONFIRMED move, the identity fields it moved, and how many allocations went
 // with them. The zero value is "this write re-homed nobody", and its two detail
 // fields are nil/0 so mustJSON omits them — an auditor filters `drive.write` on
-// their presence.
+// their presence. seenAt is the version of the row it decided on, zero when no
+// row holds the id.
 type driveRehome struct {
+	seenAt    time.Time
 	confirmed bool
 	fields    []string
 	subjects  int

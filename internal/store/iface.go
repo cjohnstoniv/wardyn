@@ -348,7 +348,8 @@ type Store interface {
 	// refuseIfAllocated is a PRECONDITION: the write applies only while no
 	// allocation's storage object would move (ErrDriveAllocated otherwise) —
 	// the API's re-home guard re-asserts, inside the writing statement, the
-	// read decision that permitted the write.
+	// read decision that permitted the write. Under WithUserDriveSeenAt the
+	// write also needs the row to be the one the caller read (ErrDriveStale).
 	UpsertUserDrive(ctx context.Context, d types.UserDrive, refuseIfAllocated bool) (types.UserDrive, error)
 	GetUserDrive(ctx context.Context, id uuid.UUID) (types.UserDrive, error)
 	DeleteUserDrive(ctx context.Context, id uuid.UUID) error

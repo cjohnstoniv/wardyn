@@ -561,6 +561,18 @@ describe("DrivesScreen — the re-home confirm dialog", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
+  it("a drive that changed under the edit is a refusal, with nothing to confirm", async () => {
+    updateDriveMock.mockRejectedValueOnce(new HttpError(409, "somebody changed this drive", "user_drive_stale"));
+    renderScreen();
+    await screen.findByText(HOMES.name);
+    await userEvent.click(screen.getByRole("button", { name: `${DRIVES.EDIT} ${HOMES.name}` }));
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.SAVE_CTA }));
+
+    expect(await screen.findByText("somebody changed this drive")).toBeInTheDocument();
+    expect(screen.getByText(DRIVES.SAVE_REFUSED_TITLE)).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
   it("cancelling the confirm dialog saves nothing", async () => {
     updateDriveMock.mockRejectedValueOnce(new HttpError(409, "this drive is allocated to 1 subject…"));
     renderScreen();

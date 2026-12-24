@@ -257,8 +257,9 @@ export function DriveEditor({
       // is driveRehomeGuard's own confirm gate, not a "this is written wrong"
       // refusal: the confirm dialog owns it instead of SAVE_REFUSED_TITLE.
       // Changing Team drive on an allocated drive is a 409 too, but nothing
-      // there can be confirmed: it renders as the refusal it is.
-      if (drive && e instanceof HttpError && e.status === 409 && !!drive.team === team) {
+      // there can be confirmed: it renders as the refusal it is. So does an
+      // edit the drive changed under, where confirming would undo that change.
+      if (drive && e instanceof HttpError && e.status === 409 && !!drive.team === team && e.reason !== "user_drive_stale") {
         setRehome(e.message);
         return;
       }
