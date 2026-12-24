@@ -48,7 +48,7 @@ func revokeNote(kind string) string {
 // transaction stored; and (c) relies on identity.Provider.RevokeRun to deny
 // further mints for the run. RevokeRun itself makes no GitHub call and opens no
 // seal, so the kill never waits for GitHub. A github_token row carries
-// target_revoke: queued, expired, handed_back, abandoned, or none (no sealed copy).
+// target_revoke: queued, expired, handed_back, abandoned, none (no sealed copy), or unknown (the queue failed).
 //
 // The cascade enumerates what the run ACTUALLY minted (credential.mint audit
 // rows UNION the approvals burn), not just approvals whose minted_jti was
@@ -68,20 +68,25 @@ func (b *Broker) RevokeRun(ctx context.Context, runID uuid.UUID) error {
 	}
 	actor := spiffeForRun(b.trustDomain, runID)
 	// due: a jti is held, unexpired or past expiry (the queue ends it as expired, so a rerun reads what happened).
-	due := false
+	var due []string
 	for _, mc := range minted {
 		if types.GrantKind(mc.Kind) == types.GrantGitHubToken {
-			st, ok := states[mc.JTI]
-			due = due || (ok && (st == targetRevokeQueued || st == sealExpired))
+			if st, ok := states[mc.JTI]; ok && (st == targetRevokeQueued || st == sealExpired) {
+				due = append(due, mc.JTI)
+			}
 		}
 	}
 	// The queue's answer replaces the read's, so a credential.revoke row says what the queue transaction stored. The
-	// rows are written even when the queue fails, with the read's answer, and the error returns after them.
+	// rows are written even when the queue fails, a due token's as unknown, and the error returns after them.
 	var qerr error
-	if due {
+	if len(due) > 0 {
 		var stored map[string]string
 		if stored, qerr = b.queueGitHubRevokes(ctx, runID, nil); qerr == nil {
 			maps.Copy(states, stored)
+		} else {
+			for _, jti := range due {
+				states[jti] = targetRevokeUnknown
+			}
 		}
 	}
 	for _, mc := range minted {

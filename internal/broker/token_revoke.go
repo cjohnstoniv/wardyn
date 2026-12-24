@@ -36,6 +36,8 @@ const (
 const (
 	targetRevokeQueued = "queued"
 	targetRevokeNone   = "none"
+	// targetRevokeUnknown is a held token whose hand-back request failed: it may or may not be queued.
+	targetRevokeUnknown = "unknown"
 )
 
 // The target_outcome of a github_token.revoke row.
