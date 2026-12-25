@@ -12,14 +12,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ## [Unreleased]
 
 A patch release of the 0.12 line that corrects faults found in reviews of 0.12.0 and 0.12.1. It adds no database
-migration. Read "Before you upgrade": a few scripts and refusals changed.
+migration. Read "Before you upgrade", because a few scripts and refusals changed.
 
 ### Before you upgrade
 
 - **`make reset-all` asks separately before it stops a host-mode `wardynd`.** Without a terminal, set `WARDYN_FORCE_STOP_HOST=1` when one is running, or it exits 2 and removes nothing.
-- **`make setup`, `make up`, `make reset` and `make reset-all` run one at a time for each account.** A second one stops and says so. On a machine with neither `flock` nor `perl` there is only a warning, so run them one at a time yourself.
+- **`make setup`, `make reset`, `make reset-all` and `scripts/up.sh up` run one at a time for each account.** A second one stops and says so. On a machine with neither `flock` nor `perl` there is only a warning, so run them one at a time yourself.
 - **`install-cli.ps1` run as a file exits 1 when the install fails.** Before, it could exit 0.
-- **Desktop package candidates:** a candidate `.deb` is now numbered so that the final release is an upgrade. A device with a candidate from an earlier build needs one downgrade: `apt install --allow-downgrades`.
+- **Desktop package candidates:** a candidate `.deb` is now numbered so that the final release is an upgrade. A device that has an old-style candidate of some version needs one downgrade to install the final release of that same version: `apt install --allow-downgrades`.
 - **During a rolling upgrade**, confirming a drive move in the console can answer 400 when an older server gets the request. Try again when all servers run this release.
 - **`wardyn runner list` fails on a rate limit or an expired sign-in** while it reads the runners on remote servers. Before, it listed only the others and reported success.
 
@@ -36,7 +36,7 @@ migration. Read "Before you upgrade": a few scripts and refusals changed.
 **Runs**
 
 - A run whose proxy is replaced counts the model tokens recorded during the swap before it accepts another model call. Before, it could go past its token budget.
-- A run whose start was interrupted frees its slot as soon as its connected runner reports without it. Before, that could take up to another hour (#4885).
+- When a runner connects, Wardyn looks at once for starts that were interrupted on it, past the usual grace period, and ends the ones the runner does not have. Before, their slots stayed taken until the next hourly check (#4885).
 - A run that requires recording waits up to 15 seconds for a runner that is reconnecting, instead of failing at once.
 - A run marked as kept is no longer ended by a cleanup that had already begun.
 - A finished run no longer waits for a log upload that began while it was running.
@@ -47,27 +47,27 @@ migration. Read "Before you upgrade": a few scripts and refusals changed.
 
 **Drives and sync**
 
-- Confirming a drive move is refused when the drive was changed or deleted while the warning was open (#4904).
+- The console refuses to confirm a drive move when the drive was changed or deleted while the warning was open (#4904). An API client gets the same check when it sends `expected_updated_at`.
 - `wardyn sync --git` checks that the sandbox still has a commit before it skips sending it.
 - `wardyn sync --pull-commits` keeps commits that would be lost from the review branch on a new branch, and says so.
-- A file that changes while it is pulled is read again, and refused if it keeps changing. A log that only grows is still brought back. The reads that are thrown away have a limit of their own, as large as `--max-pull-bytes`.
-- `wardyn sync --git` finishes a repository setup that an earlier send left incomplete.
+- A file that changes while it is pulled is read again, and refused if it keeps changing. A log that only grows is still brought back. A file still growing at the end of a pass is listed. Once the reads thrown away in a pass add up to more than `--max-pull-bytes`, changing files are left for the next pass.
+- `wardyn sync --git` finishes a repository setup that an earlier send left incomplete. It stops instead when the sandbox may hold staged changes.
 - A path deleted first as a file and later as a folder is kept twice, so `--watch` no longer fails on each pass.
 
 **Runners and local VMs**
 
-- A restarted Docker runner reports runs that still use an old relay address (#4874), also while Docker is not running.
-- A kept run whose earlier stop failed can get a new proxy after an upgrade (#4875).
+- A restarted Docker runner reports runs that still use an old relay address (#4874). A connected runner reports a lost relay even while Docker is not running.
+- A kept run can get a new proxy after an upgrade when an earlier runner had saved an error for a proxy stop that had in fact worked (#4875).
 - A failed move at the end of a drive fill is reported as a copy failure (#4872).
 - The VM guest sensor tries again when it cannot write its ready file (#4873).
 - The Kubernetes fit check counts the disk of extra containers (#4891), and long container names no longer lose their usage readings.
-- A command in a VM returns even when a background process keeps its output open.
+- A command in a VM returns within about half a minute even when a background process keeps writing to its output, and says when that output was cut.
 
 **Audit and telemetry**
 
-- Egress decisions refused while a run's token lapsed are kept and sent again.
-- Rows waiting in the audit spool are no longer skipped when another process emptied and refilled its file, or when its end could not be read. A replaced file is reported in the server's log.
-- Kernel events written just before an export file is rotated are read, and no file is skipped when two rotations follow each other.
+- Egress decisions refused while a run's token lapsed are tried again, then kept in the proxy's spool while it has room.
+- Rows waiting in the audit spool are read again when another process has emptied and refilled its file. Before, some could be skipped. A replaced file is reported in the server's log.
+- Kernel events written just before an export file is rotated are read.
 - An elevation that expires keeps its approval's id when the approval cannot be read.
 - `-migrate-only` and other maintenance modes work with `pool_min_conns` in the database URL.
 
@@ -75,16 +75,16 @@ migration. Read "Before you upgrade": a few scripts and refusals changed.
 
 - Characters typed with Option on a Mac reach the browser desktop.
 - New Run: a slow answer to Launch no longer discards later edits. Leaving macOS restores the CPU and memory you had set. Review holds Launch for an unapplied run document, an invalid limit or a missing start time, and an open launch dialog checks an old answer again.
-- New Run keeps a typed drive size or service number when you leave its step, and asks before it drops a draft you changed after Launch. A repeating schedule is confirmed with "Schedule created".
-- Runs: a long search can be cleared, and totals, hidden-run counts, waiting decisions and age groups are right.
-- Schedules show their time zone. Schedules, capacity and recordings refresh while the page is open, and say when their figures are old.
+- New Run keeps a typed drive size or service number when you leave its step, and asks before it drops a draft you changed after Launch. When you change the draft while a repeating schedule is being created, a message says that it was.
+- Runs: a long search can be cleared. Totals, waiting decisions and age groups are right, and an empty view no longer points at hidden runs of another kind.
+- Schedules show their time zone. Schedules and capacity refresh while the page is open, and say when their figures are old. A run's page looks again for its recording shortly after the run ends.
 - A demo that was started again is no longer lost to a late answer about the earlier one.
 - The AWS sign-in role picker can no longer submit a role that is not shown.
 - Confirming a workload's deletion can no longer move to another workload, and a linked workload past the first 1000 opens.
 
 **Command line**
 
-- `wardyn run logs --follow` waits for the completion line of a run that has ended, and warns when it does not arrive.
+- `wardyn run logs --follow` waits for a completion line that is still expected after a run has ended, and warns when it does not arrive.
 - With `--local-folder` and `--wait`, `--timeout` also covers the connection and the first sync.
 - `wardyn workspace create` keeps the order given across `--add` and `--attach`.
 - Deleting a source in use names the workspaces it would leave with none, instead of suggesting force.
@@ -92,10 +92,9 @@ migration. Read "Before you upgrade": a few scripts and refusals changed.
 **Install and packages**
 
 - A setting added to an `.env` with no line end at its end goes on its own line.
-- `make` commands with the new lock also work when the home folder is on a network drive.
 - The Compose file passes `WARDYN_OIDC_SESSION_RENEW_CAP` to `wardynd`.
-- Reset waits up to 90 seconds for a host-mode `wardynd` to exit, and removes nothing if it is still running.
-- Reset names the containers that still use a volume it could not remove.
+- When you agree to stop a host-mode `wardynd`, reset waits up to 90 seconds for it to exit, and removes nothing if it is still running.
+- Reset names the containers it finds still using a volume it could not remove.
 - The desktop package is built from one commit, always for Linux.
 - An upgrade of the managed macOS package tries again to start the runner agent, and logs a failure.
 
