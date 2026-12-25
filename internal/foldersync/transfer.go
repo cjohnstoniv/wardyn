@@ -4,6 +4,7 @@
 package foldersync
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -143,8 +144,8 @@ func (sy *Syncer) asWalked(ctx context.Context, rel string, was os.FileInfo, rep
 
 // pull writes a sandbox file onto the laptop: never through a symlink, never
 // over anything but the regular file the walk listed, and never with an exec
-// bit. The bytes counted against the budget are the bytes read, not the size
-// the sandbox listed.
+// bit. The bytes counted against the budget are the bytes read and kept, not the
+// size the sandbox listed.
 func (sy *Syncer) pull(ctx context.Context, rel string, r os.FileInfo, walked *syncFile, rep *Report, pulled *int64) error {
 	if syncNamesIgnoreFile(rel) {
 		rep.refuse(rel, "ignore file")
@@ -257,8 +258,8 @@ func (sy *Syncer) fetch(ctx context.Context, rel, dst string, r os.FileInfo, mod
 }
 
 // fetchListed copies the sandbox's rel into a new temp file beside dst, with mode and the sandbox's
-// mtime, within the pull budget. A nil file is a refusal (in rep), the returned error, or a file that
-// no longer read as r listed it, returned as now.
+// mtime, within the pull budget, which a read that is thrown away does not use. A nil file is a refusal
+// (in rep), the returned error, or a file that shrank or changed since r listed it, returned as now.
 func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInfo, mode fs.FileMode, rep *Report, pulled *int64) (_ string, _ *os.File, now os.FileInfo, _ error) {
 	allowed := sy.pullAllowed(*pulled)
 	switch {
@@ -282,7 +283,6 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 		return "", nil, nil, sy.keptFailed(ctx, rep, rel, "create a local temp file", err)
 	}
 	n, err := copyToLaptop(tmp, io.LimitReader(src, allowed+1))
-	*pulled += n
 	rep.BytesIn += n
 	var serr error
 	if err == nil && n <= allowed {
@@ -296,8 +296,8 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 		rep.refuse(rel, "larger than listed and over the pull limit")
 	case serr != nil:
 		err = sy.keptFailed(ctx, rep, rel, "stat in the sandbox", serr)
-	case n != r.Size() || !now.Mode().IsRegular() || remoteSide(now) != remoteSide(r):
-		// Short, grown or rewritten since it was listed: the bytes may be part of a file.
+	case !now.Mode().IsRegular() || (n != r.Size() || remoteSide(now) != remoteSide(r)) && !sy.grewOnly(rel, tmp, n, r, now):
+		// Short or rewritten since it was listed: the bytes may be part of a file.
 	default:
 		now = nil
 		if err = tmp.Chmod(mode); err != nil {
@@ -305,11 +305,22 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 			break
 		}
 		_ = chtimesIn(sy.Root, tmpName, mt, mt)
+		*pulled += n
 		return tmpName, tmp, nil, nil
 	}
 	_ = tmp.Close()
 	_ = removeIn(sy.Root, tmpName)
 	return "", nil, now, err
+}
+
+// grewOnly reports whether rel, listed as r and now as now, was only appended to, as a log is: the n
+// bytes read into tmp are at least those listed and are still its first n.
+func (sy *Syncer) grewOnly(rel string, tmp *os.File, n int64, r, now os.FileInfo) bool {
+	if n < r.Size() || now.Size() <= r.Size() || now.Size() < n {
+		return false
+	}
+	sum, ok := sumOf(tmp, n)
+	return ok && bytes.Equal(sum, sy.remoteSum(rel, n))
 }
 
 // pullAllowed is the most bytes one more file may bring back in a pass that already pulled so many.
