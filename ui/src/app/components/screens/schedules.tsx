@@ -13,9 +13,10 @@ import * as React from "react";
 import { Link } from "react-router-dom";
 import { CalendarClock, Loader2 } from "lucide-react";
 import { HttpError } from "../../lib/api/core";
-import { runSchedules, type RunSchedule } from "../../lib/api/run-schedules";
+import { runSchedules, soonestFirst, type RunSchedule } from "../../lib/api/run-schedules";
 import { getErrorMessage } from "../../lib/format";
 import { dayTimeText, scheduledRuns, weekdayName, whenText } from "../../lib/schedule";
+import { usePoll } from "../../lib/use-poll";
 import { Button } from "../ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import {
@@ -38,6 +39,11 @@ import { Notice } from "../wardyn/notice";
 
 const OFF_REASON = "scheduled_runs_off";
 const EN_DASH = "–";
+// Re-read this often, and on return to the tab: the server books starts and pauses schedules on its own.
+const POLL_MS = 30_000;
+
+/** The repeat rule with its zone: two schedules may differ in nothing else. */
+const ruleText = (sc: RunSchedule) => `${RUN_SCHEDULE.RULE(sc.every, sc.time, weekdayName(sc.weekday ?? 0))} ${sc.time_zone}`;
 
 /** The outcome word of a schedule's last start. */
 function outcomeWord(outcome: string): string {
@@ -87,8 +93,10 @@ export function SchedulesScreen() {
   const [rows, setRows] = React.useState<RunSchedule[] | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   // A refused Resume's sentence, under its row. It stays when the screen turns to its off form.
-  const [rowError, setRowError] = React.useState<{ id: string; text: string } | null>(null);
-  const [busy, setBusy] = React.useState<string | null>(null);
+  const [rowErrors, setRowErrors] = React.useState<Record<string, string | undefined>>({});
+  const [busy, setBusy] = React.useState<ReadonlySet<string>>(() => new Set());
+  // Bumped by every change made here: a list read that began before one is older than what is on screen.
+  const changes = React.useRef(0);
   const [toDelete, setToDelete] = React.useState<RunSchedule | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
@@ -97,8 +105,11 @@ export function SchedulesScreen() {
   const swapButtons = React.useRef(new Map<string, HTMLButtonElement>());
 
   const load = React.useCallback(async () => {
+    const before = changes.current;
     try {
-      setRows(await runSchedules.list(admin));
+      const list = await runSchedules.list(admin);
+      if (before !== changes.current) return;
+      setRows(list);
       setLoadError(null);
     } catch (e) {
       setLoadError(getErrorMessage(e));
@@ -107,25 +118,36 @@ export function SchedulesScreen() {
   React.useEffect(() => {
     void load();
   }, [load]);
+  usePoll(load, POLL_MS, false);
   React.useEffect(() => {
     if (!swapped.current) return;
     swapButtons.current.get(swapped.current)?.focus();
     swapped.current = null;
   });
 
-  const replace = (next: RunSchedule) => setRows((all) => all?.map((r) => (r.id === next.id ? { ...next, owner: r.owner } : r)) ?? null);
+  const replace = (next: RunSchedule) => {
+    changes.current++;
+    setRows((all) => all?.map((r) => (r.id === next.id ? { ...next, owner: r.owner } : r)).sort(soonestFirst) ?? null);
+  };
+  const pending = (id: string, on: boolean) =>
+    setBusy((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
   const act = async (sc: RunSchedule, verb: "pause" | "resume") => {
-    setBusy(sc.id);
-    setRowError(null);
+    pending(sc.id, true);
+    setRowErrors((all) => ({ ...all, [sc.id]: undefined }));
     try {
       replace(await runSchedules[verb](sc.id));
       swapped.current = sc.id;
     } catch (e) {
-      setRowError({ id: sc.id, text: resumeRefusal(e) });
+      setRowErrors((all) => ({ ...all, [sc.id]: resumeRefusal(e) }));
       // The switch went off after this page read it: read it again, so every Resume turns unavailable.
       if (e instanceof HttpError && e.reason === OFF_REASON) void refresh();
     } finally {
-      setBusy(null);
+      pending(sc.id, false);
     }
   };
   const del = async (sc: RunSchedule) => {
@@ -133,6 +155,7 @@ export function SchedulesScreen() {
     setDeleteError(null);
     try {
       await runSchedules.remove(sc.id);
+      changes.current++;
       setRows((all) => all?.filter((r) => r.id !== sc.id) ?? null);
       setToDelete(null);
     } catch (e) {
@@ -184,7 +207,7 @@ export function SchedulesScreen() {
                   const reasonId = `schedule-${sc.id}-reason`;
                   const offId = `schedule-${sc.id}-off`;
                   const errorId = `schedule-${sc.id}-error`;
-                  const error = rowError?.id === sc.id ? rowError.text : null;
+                  const error = rowErrors[sc.id] ?? null;
                   const below = !!paused || error !== null;
                   return (
                     <React.Fragment key={sc.id}>
@@ -192,7 +215,7 @@ export function SchedulesScreen() {
                         <TableCell className="whitespace-normal break-words align-top font-medium">{sc.name}</TableCell>
                         {admin && <TableCell className="whitespace-normal break-words align-top">{sc.owner}</TableCell>}
                         <TableCell className="whitespace-normal break-words align-top">
-                          {RUN_SCHEDULE.RULE(sc.every, sc.time, weekdayName(sc.weekday ?? 0))}
+                          {ruleText(sc)}
                         </TableCell>
                         <TableCell className="whitespace-normal break-words align-top">
                           {paused || off ? EN_DASH : whenText(sc.next_at, sc.time_zone)}
@@ -227,11 +250,11 @@ export function SchedulesScreen() {
                                 ref={(el) => void (el ? swapButtons.current.set(sc.id, el) : swapButtons.current.delete(sc.id))}
                                 variant="ghost"
                                 size="sm"
-                                disabled={busy === sc.id}
+                                disabled={busy.has(sc.id)}
                                 aria-label={RUN_SCHEDULE.ROW_NAME(RUN_SCHEDULE.PAUSE, sc.name, owner(sc))}
                                 onClick={() => void act(sc, "pause")}
                               >
-                                {busy === sc.id && <Loader2 className="size-4 animate-spin" />}
+                                {busy.has(sc.id) && <Loader2 className="size-4 animate-spin" />}
                                 {RUN_SCHEDULE.PAUSE}
                               </Button>
                             ) : admin ? null : off ? (
@@ -252,12 +275,12 @@ export function SchedulesScreen() {
                                 ref={(el) => void (el ? swapButtons.current.set(sc.id, el) : swapButtons.current.delete(sc.id))}
                                 variant="ghost"
                                 size="sm"
-                                disabled={busy === sc.id}
+                                disabled={busy.has(sc.id)}
                                 aria-describedby={error !== null ? errorId : undefined}
                                 aria-label={RUN_SCHEDULE.ROW_NAME(RUN_SCHEDULE.RESUME, sc.name)}
                                 onClick={() => void act(sc, "resume")}
                               >
-                                {busy === sc.id && <Loader2 className="size-4 animate-spin" />}
+                                {busy.has(sc.id) && <Loader2 className="size-4 animate-spin" />}
                                 {RUN_SCHEDULE.RESUME}
                               </Button>
                             )}
@@ -319,7 +342,10 @@ export function SchedulesScreen() {
         >
           <AlertDialogHeader>
             <AlertDialogTitle>{toDelete ? RUN_SCHEDULE.DELETE_TITLE(toDelete.name) : ""}</AlertDialogTitle>
-            <AlertDialogDescription>{`${RUN_SCHEDULE.DELETE_BODY} ${bookedNote}`}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {toDelete && <span className="block">{ruleText(toDelete)}</span>}
+              {`${RUN_SCHEDULE.DELETE_BODY} ${bookedNote}`}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           {deleteError && (
             <p role="alert" className="text-sm text-danger">
