@@ -862,6 +862,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - A profile allows this only with `limits.allow_child_runs`, set both when the run started and now.
 - A run reads and kills only its own children; any other id answers `404` `child_run_not_found`.
 - The child has the parent's owner, agent, image, repositories, model provider, components, runner, pool, client and environment.
+- A runner pool that sets a concurrent run limit allows no child runs, even with room free: every run for it is queued first, and a child never waits. It answers `409` `child_run_runner_unavailable`, and trying again does not help.
 - Its policy is the parent's current policy, with the parent's live denies and data_out rule, met with the owner's current ceiling. Its own `policy_overlay` may only narrow.
 - A tree is its first run and at most three generations below it.
 - A child run's token names its parent runs in nested `act` claims, nearest first, under the run's own (the embedded identity provider). Its model-gateway token does too, with the first run's portal in `wardyn_delegate`; that portal's revoke with `cut_in_flight=true` cuts every run in the tree and refuses their revives. Under SPIRE the lineage is in the run's record and its audit rows only.
