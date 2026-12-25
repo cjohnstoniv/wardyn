@@ -87,8 +87,8 @@ export function parseCpuMillis(text: string): number | undefined {
   return text.trim() !== "" && Number.isFinite(n) && Math.round(n * 1000) > 0 ? Math.round(n * 1000) : undefined;
 }
 
-/** A memory size as typed, in whole MiB, or undefined when it is not a positive whole number. */
+/** A memory size as typed, in whole MiB, or undefined when it is not a positive whole number. Takes "8,192", as Review prints it. */
 export function parseMemoryMib(text: string): number | undefined {
-  const n = Number(text);
+  const n = Number(/^\s*\d{1,3}(,\d{3})+\s*$/.test(text) ? text.replace(/,/g, "") : text);
   return text.trim() !== "" && Number.isInteger(n) && n > 0 ? n : undefined;
 }

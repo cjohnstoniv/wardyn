@@ -111,6 +111,8 @@ export function specifies(intent: RunIntent, field: string): boolean {
 
 export interface BlockerInput {
   issues: readonly StepIssue[];
+  /** A CPU or memory field open on Review holds text the draft did not take: Launch would send the earlier figure. */
+  limitsInvalid?: boolean;
   /** The draft keeps its work folder as a drive and the person is at their drive limit (#1991). */
   keepLimit?: { text: string; hint: string };
   unsupported: readonly string[];
@@ -145,6 +147,7 @@ export function buildBlockers(input: BlockerInput): Blocker[] {
   for (const i of input.issues) {
     out.push({ id: `local:${i.code}`, kind: "local", text: isAppProblem(i.code) ? appIssueText({ ...i, code: i.code }) : ISSUE_TEXT[i.code], to: locationOfHome(i.home) });
   }
+  if (input.limitsInvalid) out.push({ id: "local:limits", kind: "local", text: NR_REVIEW.BLOCKER_LIMITS, field: "resources" });
   if (input.combination) out.push({ id: "local:combination", kind: "local", text: input.combination, to: locationOfHome("harnesses") });
   if (input.macOSMinimum) out.push({ id: "local:macos_minimum", kind: "local", text: input.macOSMinimum, field: "resources" });
   if (input.keepLimit) out.push({ id: "keep:limit", kind: "local", ...input.keepLimit, to: locationOfHome("files"), field: "keep_work_folder" });

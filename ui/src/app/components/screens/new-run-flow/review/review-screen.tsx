@@ -170,6 +170,8 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds, driveCatalog
   const create = keepDrives.catalogue?.create;
   // The unit the run is picked to run in, read again at each check: an offer, a waiting request or an approval changes the blocker.
   const runIn = useRunIn();
+  // An open Limits field holding text the draft did not take: the draft still has the earlier figure.
+  const [limitsInvalid, setLimitsInvalid] = React.useState(false);
   // A credential refusal is not a blocker: Launch's own refusal opens the provider's sign-in door.
   const refused = checks.preflightError === null || checks.preflightRefusal ? null : { text: checks.preflightError, reason: checks.preflightReason, field: checks.preflightField };
   // The drives that load agent config, and the organisation's switch for it: when it is off Review says which drives and offers to unmark them.
@@ -178,6 +180,7 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds, driveCatalog
   const refusal = refused && offered.text ? { ...refused, text: offered.text } : refused;
   const inputs = {
     issues,
+    limitsInvalid,
     runIn: runInBlocker(draft.intent.run_in, runIn.choices, runIn.list),
     keepLimit: keepAsked && create?.reason === "limit_reached" ? { text: NR_FILES.KEEP_LIMIT(create.count, create.limit), hint: NR_FILES.KEEP_LIMIT_HINT } : undefined,
     unsupported: wire.unsupported,
@@ -318,7 +321,7 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds, driveCatalog
               <WorkGroup {...group} docRows={docRows.work} />
               <ToolsGroup {...group} docRows={docRows.tools} />
               <AccessGroup {...group} docRows={docRows.access} onLeftOut={setWallsLeftOut} walls={walls} />
-              <LimitsGroup {...group} docRows={docRows.limits} />
+              <LimitsGroup {...group} docRows={docRows.limits} onInvalid={setLimitsInvalid} />
             </BlockedGroups.Provider>
           </StepSection>
           {presetGone ? (
