@@ -413,12 +413,14 @@ function summarize(
     // A gateway that checks prompts itself changes the line only while checks are on.
     const leftTo = on && facts?.inspectionLeftTo?.length ? facts.inspectionLeftTo.join(", ") : "";
     const alertOnly = inspection.mode === "alert" ? [text(SUMMARY.alertOnly)] : [];
+    const found = Object.entries(SUMMARY.detectors).flatMap(([key, label]) => (inspection[key] === true ? [label] : []));
+    const looksFor = on && found.length ? [text(SUMMARY.looksFor(found.join(", ")))] : [];
     network.push(
       row(
         SUMMARY.traffic,
         leftTo
-          ? [text(SUMMARY.onExcept(leftTo)), ...alertOnly, text(SUMMARY.leftTo(leftTo, inspection.detect_secrets === true), { note: true })]
-          : [text(on ? SUMMARY.on : SUMMARY.off), ...alertOnly],
+          ? [text(SUMMARY.onExcept(leftTo)), ...alertOnly, ...looksFor, text(SUMMARY.leftTo(leftTo, inspection.detect_secrets === true), { note: true })]
+          : [text(on ? SUMMARY.on : SUMMARY.off), ...alertOnly, ...looksFor],
         "llm_inspection",
       ),
     );
