@@ -199,7 +199,14 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
     return () => controller.abort();
   }, [owned, key, stale, from, seeded.key, loaders, dispatch, draft.owner]);
 
-  const target = owned && !key ? guardTarget(draft, parsed.location) : undefined;
+  // The guard is for arriving at a screen. An edit made on it that leaves an earlier step incomplete (Review's
+  // command, emptied to be retyped) keeps the person there; Review's blockers hold Launch.
+  const admitted = React.useRef<NewRunScreenName>();
+  const at = screenOf(parsed.location);
+  const target = owned && !key && admitted.current !== at ? guardTarget(draft, parsed.location) : undefined;
+  React.useEffect(() => {
+    admitted.current = owned && !target ? at : undefined;
+  });
   const targetHref = target ? newRunHref(target) : "";
   React.useEffect(() => {
     if (targetHref) void navigate(targetHref, { replace: true });
