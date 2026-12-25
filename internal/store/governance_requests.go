@@ -94,6 +94,13 @@ func scanExpiredMembership(row pgx.Row) (ExpiredMembership, error) {
 	return e, nil
 }
 
+// GetMembershipWithChangeQ is the membership at one natural key, live or ended, with the change that wrote it
+// (nil when none was recorded); ErrNotFound when there is none.
+func GetMembershipWithChangeQ(ctx context.Context, q Querier, unitID uuid.UUID, subjectType, subject string) (ExpiredMembership, error) {
+	return scanExpiredMembership(q.QueryRow(ctx, `SELECT `+governanceMembershipCols+`, change_id FROM governance_memberships
+		WHERE unit_id = $1 AND subject_type = $2 AND subject = $3`, unitID, subjectType, subject))
+}
+
 // SetMembershipChangeQ records the governance change that wrote membership id, on the transaction that wrote it.
 func SetMembershipChangeQ(ctx context.Context, q Querier, id, changeID uuid.UUID) error {
 	tag, err := q.Exec(ctx, `UPDATE governance_memberships SET change_id = $2 WHERE id = $1`, id, changeID)
