@@ -477,4 +477,3 @@ func TestRecoveryManifest_AgeKeyRefusedUnderFIPSOnly(t *testing.T) {
 		}
 	}
 }
-
