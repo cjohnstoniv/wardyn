@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -283,30 +284,33 @@ func (e *eofReader) Read(p []byte) (int, error) {
 }
 
 // Lines written to the export between the read that found its end and the rename are read from the old file
-// before the new one.
+// before the new one, and a second rename during that read does not lose the file between.
 func TestTailExport_ReadsWhatARenamedFileGotAfterItsLastRead(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "tetragon.log")
 	writeFile(t, path, "history\n")
 	opened := make(chan struct{}, 8)
-	var arm atomic.Bool
+	var rotations atomic.Int32
 	mapper, sink := startTail(t, path, func(r io.Reader) io.Reader {
 		opened <- struct{}{}
 		return &eofReader{r: r, atEOF: func() {
-			if arm.CompareAndSwap(true, false) {
-				appendLine(t, path, "late\n")
-				if err := os.Rename(path, path+".1"); err != nil {
-					t.Error(err)
-				}
-				writeFile(t, path, "new\n")
+			left := rotations.Load()
+			if left == 0 {
+				return
 			}
+			appendLine(t, path, fmt.Sprintf("late-%d\n", left))
+			if err := os.Rename(path, fmt.Sprintf("%s.%d", path, left)); err != nil {
+				t.Error(err)
+			}
+			writeFile(t, path, "new\n")
+			rotations.Add(-1)
 		}}
 	})
 	<-opened
 	appendLine(t, path, "one\n")
 	waitLines(t, mapper, "one")
-	arm.Store(true)
-	waitLines(t, mapper, "one,late,new")
+	rotations.Store(2)
+	waitLines(t, mapper, "one,late-2,new,late-1,new")
 	if got := sink.droppedCount(); got != 0 {
 		t.Errorf("dropped = %d, want 0", got)
 	}

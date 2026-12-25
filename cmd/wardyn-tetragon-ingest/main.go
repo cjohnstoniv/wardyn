@@ -470,6 +470,9 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 		if place.f != nil {
 			_ = place.f.Close()
 		}
+		if place.successor != nil {
+			_ = place.successor.Close()
+		}
 	}()
 
 	for ctx.Err() == nil {
@@ -494,6 +497,8 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 				// more. One truncated in place no longer holds what was read, and is not.
 				if same, herr := place.holds(place.f); !drained && same && herr == nil {
 					drained = true
+					// Opened before that read: by its end the path can name the file after this one.
+					place.successor, _ = os.Open(path)
 					continue
 				}
 				reopen, resume = true, false
@@ -559,6 +564,9 @@ type exportPlace struct {
 	// again has other bytes there.
 	last      []byte
 	readFails int // read errors at pos since the last byte read
+	// successor is the file that took f's name, open while f is read to its end; nil when there is none or it
+	// could not be opened.
+	successor *os.File
 }
 
 // resumption says where the next place starts: on from the old one (keep), or at another offset, with unread bytes
@@ -594,11 +602,14 @@ func (p *exportPlace) holds(f *os.File) (bool, error) {
 }
 
 // reopen opens the export now at path and answers the place to read it from. resume says it is after a read error.
-// With no file open yet, that is the file's end unless fromStart.
+// With no file open yet, that is the file's end unless fromStart. A successor already open is taken before the path.
 func (p *exportPlace) reopen(path string, resume, fromStart bool) (next exportPlace, r resumption, err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return next, r, err
+	f := p.successor
+	p.successor = nil
+	if f == nil {
+		if f, err = os.Open(path); err != nil {
+			return next, r, err
+		}
 	}
 	defer func() {
 		if err != nil {
