@@ -131,10 +131,10 @@ func (f flakyRecorder) Capabilities(context.Context) (runner.Capabilities, error
 	return runner.Capabilities{SessionRecording: true}, nil
 }
 
-// hangingRecorder is a runner that answers no capabilities read: it returns when the read's context ends.
-type hangingRecorder struct{ runner.Runner }
+// hangingCapabilities is a runner that answers no capabilities read: it returns when the read's context ends.
+type hangingCapabilities struct{ runner.Runner }
 
-func (hangingRecorder) Capabilities(ctx context.Context) (runner.Capabilities, error) {
+func (hangingCapabilities) Capabilities(ctx context.Context) (runner.Capabilities, error) {
 	<-ctx.Done()
 	return runner.Capabilities{}, ctx.Err()
 }
@@ -153,7 +153,7 @@ func TestAwaitTargetRecords(t *testing.T) {
 	}{
 		{"back after two reads", flakyRecorder{reads: new(int), fails: 2}, time.Minute, true},
 		{"never back", flakyRecorder{reads: new(int), fails: math.MaxInt}, 50 * time.Millisecond, false},
-		{"a read that hangs", hangingRecorder{}, 50 * time.Millisecond, false},
+		{"a read that hangs", hangingCapabilities{}, 50 * time.Millisecond, false},
 	} {
 		recordingFactsLimit = tc.limit
 		s := &Server{cfg: Config{Runner: tc.rn}}
