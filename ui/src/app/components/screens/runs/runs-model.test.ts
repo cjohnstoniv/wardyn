@@ -39,9 +39,8 @@ describe("rowPresentation — held approval (design.md §2.2 row 1)", () => {
     const p = rowPresentation(run({ attention: { kind: "approval", by: "you", pending: 1 } }), false);
     expect(p).toMatchObject({ hue: "amber", word: "1 decision needs you", action: "review", needsYou: true });
     expect(p.subword).toBe("1 waiting · sandbox held");
-    expect(rowPresentation(run({ attention: { kind: "approval", by: "you", pending: 3 } }), false).word).toBe(
-      "3 decisions need you",
-    );
+    const many = rowPresentation(run({ attention: { kind: "approval", by: "you", pending: 3 } }), false);
+    expect(many).toMatchObject({ word: "Needs you", subword: "3 waiting · sandbox held" });
   });
 
   it("by=you in the admin view: the R6 row, Needs you with its held count, still Review", () => {
@@ -49,10 +48,10 @@ describe("rowPresentation — held approval (design.md §2.2 row 1)", () => {
     expect(p).toMatchObject({ hue: "amber", word: "Needs you", subword: "2 held", action: "review", needsYou: true });
   });
 
-  it("by=you with several pending: the plural phrase", () => {
+  it("by=you with several pending: the total is not said to be the viewer's", () => {
     const r = run({ attention: { kind: "approval", by: "you", pending: 2 } });
     const p = rowPresentation(r);
-    expect(p).toMatchObject({ hue: "amber", word: "2 decisions need you", action: "review", needsYou: true });
+    expect(p).toMatchObject({ hue: "amber", word: "Needs you", action: "review", needsYou: true });
   });
 
   it("by=admin (H-3): Waiting for an admin, amber, no action, NOT needs-you — in either view", () => {

@@ -104,9 +104,10 @@ export function rowPresentation(run: AgentRun, adminView = false): RowPresentati
             needsYou: false,
           };
         }
+        // pending counts the run's requests for every decider, so it is put to this viewer only when there is one.
         return {
           hue: "amber",
-          word: adminView ? RUNS_ROW_WORD.NEEDS_YOU : RUN_HEADER.DECISIONS_NEED_YOU(Math.max(1, a.pending)),
+          word: adminView || a.pending > 1 ? RUNS_ROW_WORD.NEEDS_YOU : RUN_HEADER.DECISIONS_NEED_YOU(1),
           subword: adminView ? RUNS_ROW_WORD.HELD(a.pending) : RUN_WAIT.waitingHeld(a.pending),
           action: "review",
           needsYou: true,
