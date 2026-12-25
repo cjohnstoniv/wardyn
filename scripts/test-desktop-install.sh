@@ -200,14 +200,23 @@ for step in cp chown chmod sed mv; do
   { [ "$(registered)" = "${copy}" ] && [ -x "${copy}/deploy/desktop/wardyn-desktop.sh" ] && [ -e "${copy}/scripts/lib/common.sh" ]; } || fail "a run stopped at ${step} left the converge job with: $(registered)"
 done
 if grep -q '^# updated' "${copy}/deploy/desktop/wardyn-desktop.sh"; then fail "an edit to the checkout reached the files root runs"; fi
+# kept COPY… — the copies are exactly these. The one the job ran until now stays, for a converge still running it.
+kept() { [ "$(printf '%s\n' "${copies}"/* | sort)" = "$(printf '%s\n' "$@" | sort)" ]; }
+previous="${copy}"
 enrol "${d}" || fail "install.sh run again from a home checkout failed: $(last "${d}/out.log" 3)"
 copy="$(registered)"
-[ "$(echo "${copies}"/*)" = "${copy}" ] || fail "copies are left beside the registered one: $(echo "${copies}"/*)"
+[ "${copy}" != "${previous}" ] || fail "install.sh run again registered no new copy"
+kept "${previous}" "${copy}" || fail "want the registered copy and the one it replaced, got: $(echo "${copies}"/*)"
+oldest="${previous}"; previous="${copy}"
+enrol "${d}" || fail "a third install.sh failed: $(last "${d}/out.log" 3)"
+copy="$(registered)"
+{ kept "${previous}" "${copy}" && [ ! -e "${oldest}" ]; } || fail "an older copy was not removed: $(echo "${copies}"/*)"
 grep -q '^# updated' "${copy}/deploy/desktop/wardyn-desktop.sh" || fail "install.sh run again did not update the copy"
 # One run waits right after it registered its copy, before it removes the others. Another cannot take over meanwhile.
 uninstall() { STUB_ROOT=1 PATH="${d}/bin:${PATH}" timeout 30 bash "${d}/deploy/desktop/install.sh" --uninstall > "$1" 2>&1; }
 cp "${d}/bin/systemctl" "${d}/systemctl.stub"
 printf '#!/usr/bin/env bash\n[ "$STUB_WHO $1" != "first enable" ] || { : > "%s/waiting"; for _ in $(seq 200); do [ ! -e "%s/go-on" ] || break; sleep 0.1; done; }\nexec "%s/systemctl.stub" "$@"\n' "${d}" "${d}" "${d}" > "${d}/bin/systemctl"
+previous="${copy}"
 STUB_WHO=first LOG="${d}/first.log" enrol "${d}" & pid=$!
 for _ in $(seq 200); do [ ! -e "${d}/waiting" ] || break; sleep 0.1; done
 [ -e "${d}/waiting" ] || fail "the first run never registered the job: $(last "${d}/first.log" 3)"
@@ -216,7 +225,7 @@ if STUB_WHO=second enrol "${d}"; then fail "a second install.sh ran while the fi
 grep -q 'another run of this installer' "${d}/out.log" || fail "the second install.sh did not say why it stopped: $(last "${d}/out.log" 3)"
 if STUB_WHO=second uninstall "${d}/out.log"; then fail "an uninstall ran while install.sh was working"; fi
 : > "${d}/go-on"; wait "${pid}" || fail "the first run failed: $(last "${d}/first.log" 3)"
-{ [ "$(registered)" = "${copy}" ] && [ "$(echo "${copies}"/*)" = "${copy}" ] && [ -x "${copy}/deploy/desktop/wardyn-desktop.sh" ]; } || fail "overlapping runs left the job with $(registered), and the copies $(echo "${copies}"/*)"
+{ [ "$(registered)" = "${copy}" ] && kept "${previous}" "${copy}" && [ -x "${copy}/deploy/desktop/wardyn-desktop.sh" ]; } || fail "overlapping runs left the job with $(registered), and the copies $(echo "${copies}"/*)"
 [ -z "$(ls "${d}/var/run")" ] || fail "a finished run left $(ls "${d}/var/run")"
 STUB_WHO=third uninstall "${d}/out.log" || fail "uninstall failed: $(last "${d}/out.log" 3)"
 { [ ! -e "${copies}" ] && [ -s "${d}/etc/wardyn/age.key" ]; } || fail "uninstall left the copy, or removed the key"
