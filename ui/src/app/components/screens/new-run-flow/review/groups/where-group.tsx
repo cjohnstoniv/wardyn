@@ -9,6 +9,7 @@ import * as React from "react";
 import { Button } from "../../../../ui/button";
 import { Label } from "../../../../ui/label";
 import { MAC_BASES } from "../../../../wardyn/copy/mac-bases";
+import { NR_LAUNCH_STALE } from "../../../../wardyn/copy/new-run/launch";
 import { NR_MACHINE } from "../../../../wardyn/copy/new-run/machine";
 import { NR_REVIEW } from "../../../../wardyn/copy/new-run/review";
 import { NR_RUN } from "../../../../wardyn/copy/new-run/run";
@@ -144,6 +145,7 @@ export function WhereGroup({ draft, pre, docRows, dispatch, runIn }: GroupProps 
           )}
         </span>
       )}
+      {unit && runIn?.stale && <span className="block text-warning">{NR_LAUNCH_STALE}</span>}
       {poolDetail && (unit ? <span className="block">{poolDetail}</span> : poolDetail)}
       {base && <span className="block">{MAC_BASES.B16(base)}</span>}
       {keptCleared && <span className="block">{keptCleared}</span>}

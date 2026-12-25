@@ -46,7 +46,8 @@ const unread = (text: string, held: number | undefined, parse: (t: string) => nu
 function LimitsEditor({ cpuMillis, memoryMib, fill, pre, dispatch, close, onInvalid }: Pick<GroupProps, "pre" | "dispatch"> & {
   cpuMillis?: number; memoryMib?: number; fill: NewRunDraft["guided"]["macosFill"]; close: () => void; onInvalid: OnInvalid;
 }) {
-  const [cpuText, setCpuText] = React.useState(cpuMillis === undefined ? "" : cpuNumber(cpuMillis));
+  // The exact figure, not the row's two-decimal label: reopening must show what the draft holds.
+  const [cpuText, setCpuText] = React.useState(cpuMillis === undefined ? "" : String(cpuMillis / 1000));
   const [memoryText, setMemoryText] = React.useState(memoryMib === undefined ? "" : String(memoryMib));
   const applied = pre?.resources_applied;
   const limits = pre?.limits;
