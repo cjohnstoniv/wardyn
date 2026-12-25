@@ -429,15 +429,7 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 				fromStart = true // a file made after this start holds no history to skip
 			}
 			openFailStreak++
-			// First failure and then every 30th (~30s at the 1s retry interval)
-			// so a persistently bad path stays visible without spamming the log.
-			if openFailStreak == 1 || openFailStreak%30 == 0 {
-				slog.WarnContext(ctx, "wardyn-tetragon-ingest: cannot open export file — sensor is blind until this clears",
-					slog.String("path", path),
-					slog.Any("err", err),
-					slog.Int("consecutive_failures", openFailStreak),
-				)
-			}
+			logOpenFailure(ctx, path, err, openFailStreak)
 			return false
 		}
 		if openFailStreak > 0 {
@@ -454,12 +446,7 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 				r.unread += int64(len(pending))
 				pending, resyncing = pending[:0], false
 			}
-			if r.unread > 0 || r.sizeErr != nil {
-				sink.skipped.Add(uint64(r.unread))
-				sink.dropped.Add(1) // one loss, of an unknown number of events
-				slog.WarnContext(ctx, "wardyn-tetragon-ingest: left part of the export unread; kernel events may be missing",
-					slog.String("path", path), slog.Int64("bytes", r.unread), slog.Any("size_err", r.sizeErr))
-			}
+			countUnread(ctx, path, r, sink)
 			_ = place.f.Close()
 		}
 		place, drained = next, false
@@ -533,6 +520,28 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 				return
 			}
 		}
+	}
+}
+
+// logOpenFailure logs the first failure to open the export and then every 30th (~30s at the 1s retry interval), so a
+// persistently bad path stays visible without spamming the log.
+func logOpenFailure(ctx context.Context, path string, err error, streak int) {
+	if streak == 1 || streak%30 == 0 {
+		slog.WarnContext(ctx, "wardyn-tetragon-ingest: cannot open export file — sensor is blind until this clears",
+			slog.String("path", path),
+			slog.Any("err", err),
+			slog.Int("consecutive_failures", streak),
+		)
+	}
+}
+
+// countUnread counts and logs what the tail left unread in the file it is leaving, if anything.
+func countUnread(ctx context.Context, path string, r resumption, sink *eventSink) {
+	if r.unread > 0 || r.sizeErr != nil {
+		sink.skipped.Add(uint64(r.unread))
+		sink.dropped.Add(1) // one loss, of an unknown number of events
+		slog.WarnContext(ctx, "wardyn-tetragon-ingest: left part of the export unread; kernel events may be missing",
+			slog.String("path", path), slog.Int64("bytes", r.unread), slog.Any("size_err", r.sizeErr))
 	}
 }
 
