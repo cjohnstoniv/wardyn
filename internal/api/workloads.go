@@ -913,13 +913,15 @@ func (s *Server) restartLaunch(r *http.Request, ws store.WorkloadStore, wl store
 	ctx := r.Context()
 	si, err := s.serviceRecord(ctx, name)
 	// refuseInactive records the refusal as an apply's is, so the workload does not read as queued after a refresh.
+	// The spec it was decided for may have been replaced, or started, meanwhile: then it says nothing of the new one.
 	refuseInactive := func() (client.WorkloadLaunch, error) {
 		const msg = "The service identity is suspended or retired, or its sponsor's session is not live, so nothing launches as it."
-		claimed, ok, err := ws.ClaimWorkloadLaunch(ctx, wl.ID)
-		if err != nil || !ok {
-			return client.WorkloadLaunch{State: client.WorkloadRefused, Reason: reasonServiceIdentityInactive, Message: msg}, err
+		recorded, err := ws.RefuseUnclaimedLaunch(ctx, wl.ID, store.WorkloadRefusal{Generation: wl.Generation,
+			Reason: reasonServiceIdentityInactive, Message: msg, At: s.cfg.Now().UTC()})
+		if err != nil || !recorded {
+			return client.WorkloadLaunch{State: client.WorkloadNoLaunch}, err
 		}
-		return s.refuseWorkloadLaunch(r, ws, claimed, reasonServiceIdentityInactive, msg, nil)
+		return s.refusedWorkloadLaunch(r, wl, nil, reasonServiceIdentityInactive, msg, nil), nil
 	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
