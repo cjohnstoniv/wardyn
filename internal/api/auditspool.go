@@ -73,7 +73,8 @@ type AuditSpool struct {
 	counted    int64
 	moved      bool
 	miscounted bool
-	// mark digests the bytes ending at markAt, counted as it stood when the file lock was last let go (markTail).
+	// mark digests how the file's first markAt bytes start, counted as it stood when the file lock was last let go
+	// (markStart).
 	// replacementLogged: restoreDeleted has said what became of the file that a.f no longer names. Both are
 	// guarded by mu.
 	mark              [sha256.Size]byte
