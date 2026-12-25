@@ -317,7 +317,7 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds, driveCatalog
           >
             <BlockedGroups.Provider value={groupsBlockedBy(hard)}>
               <RunGroup {...group} docRows={docRows.run} />
-              <WhereGroup {...group} docRows={docRows.where} />
+              <WhereGroup {...group} docRows={docRows.where} runIn={runIn} />
               <WorkGroup {...group} docRows={docRows.work} />
               <ToolsGroup {...group} docRows={docRows.tools} />
               <AccessGroup {...group} docRows={docRows.access} onLeftOut={setWallsLeftOut} walls={walls} />

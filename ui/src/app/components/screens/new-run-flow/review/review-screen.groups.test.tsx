@@ -270,6 +270,12 @@ describe("Review groups", () => {
     expect(within(blockerList()).queryByText(NR_REVIEW.BLOCKER_LIMITS)).toBeNull();
   });
 
+  it("reads the units to run in once, so Check again refreshes the Where row with the blockers", async () => {
+    open(AGENT);
+    await ready();
+    expect(wfetchMock.mock.calls.filter(([p]) => String(p).startsWith("/policies/default"))).toHaveLength(1);
+  });
+
   it("edits an application's command in place", async () => {
     const user = userEvent.setup();
     open(APP);

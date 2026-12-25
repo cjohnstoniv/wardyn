@@ -24,7 +24,7 @@ import { barrierRows, poolChoices, selectedPoolId, usablePools } from "../../ste
 import { loadPools, usePools } from "../../steps/run/pool-source";
 import { useMacOSOffer } from "../../steps/run/macos-offer";
 import { itemFor } from "../../steps/run/run-in-model";
-import { useRunIn } from "../../steps/run/use-run-in";
+import type { RunInRead } from "../../steps/run/use-run-in";
 import { weekdayClock } from "../../../run-detail/run-ends-row";
 import { chooseWindowIn, macWindowOn } from "../../steps/run/window-choice";
 import { WindowCheckbox, WindowCleared } from "../../steps/run/window-option";
@@ -105,7 +105,8 @@ function WhereEditor({ draft, dispatch, close }: Pick<GroupProps, "draft" | "dis
   );
 }
 
-export function WhereGroup({ draft, pre, docRows, dispatch }: GroupProps) {
+/** `runIn` is Review's own read of the units, so Check again refreshes this row with the blockers. */
+export function WhereGroup({ draft, pre, docRows, dispatch, runIn }: GroupProps & { runIn?: RunInRead }) {
   const pool = pre?.runner_pool;
   // A blocker that points at this row while no pool is known (the pool-required refusal): the row says so (#3043).
   const blocked = React.useContext(BlockedGroups).has("where");
@@ -129,7 +130,7 @@ export function WhereGroup({ draft, pre, docRows, dispatch }: GroupProps) {
   const keptLines = keptReviewLines(draft.intent, useKeptMachines(), runner);
   const keptCleared = !draft.intent.machine ? draft.guided.machineCleared : undefined;
   // The unit the run runs in, first among the detail lines: its end too, for a unit the person holds an elevation in.
-  const unit = itemFor(useRunIn().choices, draft.intent.run_in);
+  const unit = itemFor(runIn?.choices, draft.intent.run_in);
   const detail = !unit && !base && !windowLine && !cleared && !keptLines && !keptCleared ? poolDetail : (
     <>
       {unit && (
