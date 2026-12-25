@@ -179,7 +179,7 @@ func (sy *Syncer) pull(ctx context.Context, rel string, r os.FileInfo, walked *s
 		if tmpName, tmp, now, err = sy.fetchListed(ctx, rel, rel, r, mode, rep, pulled); now == nil {
 			break
 		}
-		if try == pullTries || !now.Mode().IsRegular() {
+		if try == pullTries || rep.discarded > sy.Opts.MaxPullBytes || !now.Mode().IsRegular() {
 			sy.refuseChanged(rep, rel)
 			return nil
 		}
@@ -258,7 +258,7 @@ func (sy *Syncer) fetch(ctx context.Context, rel, dst string, r os.FileInfo, mod
 }
 
 // fetchListed copies the sandbox's rel into a new temp file beside dst, with mode and the sandbox's
-// mtime, within the pull budget, which a read that is thrown away does not use. A nil file is a refusal
+// mtime, within the pull budget. The reads that are thrown away have as much again. A nil file is a refusal
 // (in rep), the returned error, or a file that shrank or changed since r listed it, returned as now.
 func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInfo, mode fs.FileMode, rep *Report, pulled *int64) (_ string, _ *os.File, now os.FileInfo, _ error) {
 	allowed := sy.pullAllowed(*pulled)
@@ -266,7 +266,7 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 	case r.Size() > MaxPullFile:
 		rep.refuse(rel, fmt.Sprintf("too large (over %d bytes)", MaxPullFile))
 		return "", nil, nil, nil
-	case r.Size() > allowed:
+	case r.Size() > allowed || rep.discarded > sy.Opts.MaxPullBytes:
 		rep.refuse(rel, "over --max-pull-bytes for this pass")
 		return "", nil, nil, nil
 	}
@@ -310,6 +310,7 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 	}
 	_ = tmp.Close()
 	_ = removeIn(sy.Root, tmpName)
+	rep.discarded += n
 	return "", nil, now, err
 }
 

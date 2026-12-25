@@ -1117,8 +1117,8 @@ func TestPauseStop_EndUnsupportedUnconfirmedKeepsIntent(t *testing.T) {
 			t.Fatalf("%s: calls %v starts %v: Resume started an agent whose exit is unconfirmed", tc.want, f.log.snapshot(), f.sr.starts())
 		}
 		f.sr.flushOut, f.sr.pid1, f.sr.execHang = "", "", false // the agent exits
-		if w := f.post(t, "resume", ""); w.Code != http.StatusOK || len(f.sr.starts()) != 1 || f.ss.owing() {
-			t.Fatalf("%s: resume after the exit = %d %s starts %v owing %v, want 200, one start, no record",
+		if w := f.post(t, "resume", ""); w.Code != http.StatusOK || len(f.sr.starts()) != 1 || !f.ss.owing() {
+			t.Fatalf("%s: resume after the exit = %d %s starts %v owing %v, want 200, one start, the record kept for the sweep",
 				tc.want, w.Code, w.Body.String(), f.sr.starts(), f.ss.owing())
 		}
 	}

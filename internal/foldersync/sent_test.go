@@ -512,17 +512,21 @@ func TestSync_AFileChangingDuringAPull(t *testing.T) {
 		listed string               // the sandbox's content as the walk lists it
 		edit   func(n int32) string // the sandbox's content as open n finds it; "": left as it is
 		want   string               // the laptop's content after the pass
+		opens  int32                // the opens expected; 0: not checked
 	}{
 		{"settles", 0, full + " (walked)", func(n int32) string {
 			return map[int32]string{1: "the", 2: full}[n]
-		}, full},
+		}, full, 0},
 		{"settles with budget for one read", int64(len(full)) + 10, full + " (walked)", func(n int32) string {
 			return map[int32]string{1: full[:len(full)-1], 2: full}[n]
-		}, full},
-		{"only appended to", 0, line, func(n int32) string { return strings.Repeat(line, int(n)+1) }, line + line},
+		}, full, 0},
+		{"only appended to", 0, line, func(n int32) string { return strings.Repeat(line, int(n)+1) }, line + line, 0},
 		{"keeps changing", 0, full + " (walked)", func(n int32) string {
 			return strings.Repeat(string(rune('a'+n)), 10+int(n))
-		}, "first"},
+		}, "first", 0},
+		{"keeps changing past the budget for discarded reads", 40, full + " (walked)", func(n int32) string {
+			return strings.Repeat(string(rune('a'+n)), 31-int(n))
+		}, "first", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sy, box, root := pipeSyncer(t, true)
@@ -554,6 +558,9 @@ func TestSync_AFileChangingDuringAPull(t *testing.T) {
 			}
 			if pulled := tc.want != "first"; pulled != slices.Equal(rep.Pulled, []string{"a.txt"}) || pulled != (len(rep.Refused) == 0) {
 				t.Errorf("report = %+v", rep)
+			}
+			if got := c.opens.Load(); tc.opens != 0 && got != tc.opens {
+				t.Errorf("%d opens, want %d", got, tc.opens)
 			}
 		})
 	}

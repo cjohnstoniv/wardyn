@@ -65,6 +65,8 @@ type Report struct {
 	// or on Windows a read-only file's flush): what it wrote stands, but may not survive a power loss. It refuses nothing.
 	DurabilityWarning string `json:"durability_warning,omitempty"`
 	seenSet           map[string]bool
+	// discarded is the bytes of this pass's reads that were thrown away, because the file changed under them.
+	discarded int64
 }
 
 type Rename struct {

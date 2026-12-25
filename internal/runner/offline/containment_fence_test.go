@@ -269,6 +269,7 @@ func TestARepeatedStopOfAContainedRunSucceeds(t *testing.T) {
 	}{
 		"stop":  {runnerwire.MethodStopProxy, nil, false},
 		"other": {runnerwire.MethodReplaceProxy, nil, true},
+		"end":   {runnerwire.MethodEnd, nil, true},
 		"started": {runnerwire.MethodStopProxy, func(r *localRun, f *types.RunnerMutationFailure) {
 			r.Generation, f.Generation, r.ExecID = gen, gen, "exec"
 			r.Executions = map[uuid.UUID]string{gen: runnerwire.MethodStart}

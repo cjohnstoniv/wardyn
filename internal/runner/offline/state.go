@@ -147,10 +147,10 @@ func (m *Manager) load() error {
 		if err := validateRetirementState(r); err != nil {
 			return err
 		}
-		// An earlier runner recorded a repeated stop of a contained run as a failed change, though the stop had
-		// succeeded, and a run that reports one is refused a new proxy. Cleared only once containment is confirmed;
-		// the containment itself stays. A real stop failure contained since reads the same, so what is dropped is logged.
-		if f := r.MutationFailure; f != nil && f.Contained && isContainmentMethod(f.Operation) &&
+		// An earlier runner recorded a repeated proxy stop of a contained run as a failed change, though it had
+		// succeeded, and a run that reports one is refused a new proxy. Cleared only once the proxy's stop is
+		// confirmed; the containment itself stays, as does a failure of any other operation. What is dropped is logged.
+		if f := r.MutationFailure; f != nil && f.Contained && f.Operation == runnerwire.MethodStopProxy &&
 			r.Containment != nil && r.Containment.Contained && r.ProxyStoppedAt != nil && clearableFailure(r) == nil {
 			slog.Info("runner dropped a contained run's saved stop failure", "run_id", id, "failure_id", f.ID, "operation", f.Operation)
 			r.MutationFailure = nil
