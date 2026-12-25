@@ -85,6 +85,35 @@ func TestDialSyncGateway_SilentProxyCommandTimesOut(t *testing.T) {
 	}
 }
 
+// The caller's deadline ends a handshake before its own timeout does: a --wait that is nearly over does not
+// wait out the handshake's.
+func TestDialSyncGateway_TheCallersDeadlineEndsTheHandshake(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // connects, and is never accepted or answered
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(priv)
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := dialSyncGateway(ctx, sshGateway{host: host, port: port, fingerprint: "SHA256:x"}, "run", signer)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "handshake") {
+			t.Fatalf("err = %v, want a handshake error", err)
+		}
+	case <-time.After(syncHandshakeTimeout - 5*time.Second):
+		t.Fatal("the handshake outlived the caller's deadline")
+	}
+}
+
 // The gateway's stderr is read to the end so its channel drains, but only the first 64 KiB is kept.
 func TestCappedBuffer_KeepsAtMost64KiBAndDrains(t *testing.T) {
 	var b foldersync.CappedBuffer

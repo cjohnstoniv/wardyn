@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -476,7 +477,7 @@ func dialSyncGateway(ctx context.Context, gw sshGateway, runID string, signer ss
 		HostKeyCallback: syncHostKeyCallback(gw),
 		Timeout:         syncDialTimeout,
 	}
-	return syncHandshake(conn, gw, cfg)
+	return syncHandshake(ctx, conn, gw, cfg)
 }
 
 // syncHostKeyCallback trusts only the host key whose fingerprint /healthz advertised.
@@ -489,9 +490,10 @@ func syncHostKeyCallback(gw sshGateway) ssh.HostKeyCallback {
 	}
 }
 
-// syncHandshake is the SSH handshake over conn, bounded by syncHandshakeTimeout.
-func syncHandshake(conn net.Conn, gw sshGateway, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+// syncHandshake is the SSH handshake over conn, bounded by syncHandshakeTimeout and by ctx.
+func syncHandshake(ctx context.Context, conn net.Conn, gw sshGateway, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	port := portOr22(gw.port)
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	// Closing the connection ends the handshake on either transport: a ProxyCommand's
 	// pipes take no deadline, so a socket deadline alone would not bound it.
 	timer := time.AfterFunc(syncHandshakeTimeout, func() { _ = conn.Close() })
@@ -541,22 +543,25 @@ func dialSyncTicket(ctx context.Context, c *sdk.Client, gw sshGateway, runID str
 		return nil, fmt.Errorf("sync: connect to the gateway: %w", err)
 	}
 	conn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
-	return syncHandshake(conn, gw, &ssh.ClientConfig{User: runID, HostKeyCallback: syncHostKeyCallback(gw), Timeout: syncDialTimeout})
+	return syncHandshake(ctx, conn, gw, &ssh.ClientConfig{User: runID, HostKeyCallback: syncHostKeyCallback(gw), Timeout: syncDialTimeout})
 }
 
 // procConn is the connection a ProxyCommand provides: its stdout and stdin.
 type procConn struct {
-	cmd *exec.Cmd
-	r   io.ReadCloser
-	w   io.WriteCloser
+	cmd    *exec.Cmd
+	r      io.ReadCloser
+	w      io.WriteCloser
+	closed sync.Once // the handshake's two bounds and its error path may close together
 }
 
 func (p *procConn) Read(b []byte) (int, error)  { return p.r.Read(b) }
 func (p *procConn) Write(b []byte) (int, error) { return p.w.Write(b) }
 func (p *procConn) Close() error {
-	_ = p.w.Close()
-	_ = p.cmd.Process.Kill()
-	_ = p.cmd.Wait()
+	p.closed.Do(func() {
+		_ = p.w.Close()
+		_ = p.cmd.Process.Kill()
+		_ = p.cmd.Wait()
+	})
 	return nil
 }
 func (p *procConn) LocalAddr() net.Addr              { return procAddr{} }
@@ -851,7 +856,8 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remot
 			var reported reportedSyncError
 			switch {
 			case errors.As(err, &reported):
-				return fmt.Errorf("%w\nthe failure was reported, so run %s will end without starting its agent", err, id)
+				// The gateway's answer says it took the report, not that the run recorded it.
+				return fmt.Errorf("%w\nthe failure was reported for run %s. Check it with 'wardyn run get %s': if it still waits for this folder, seed it with: %s", err, id, id, syncCommand(id, dir, remoteDir))
 			case err != nil:
 				return fmt.Errorf("%w\nthe agent of run %s is held for this folder: before the run's seed wait ends, seed it with: %s", err, id, syncCommand(id, dir, remoteDir))
 			}
