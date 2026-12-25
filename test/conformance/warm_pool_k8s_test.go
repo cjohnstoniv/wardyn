@@ -7,10 +7,12 @@ package conformance_test
 
 // warm_pool_k8s_test.go proves warm pools against a real cluster: the idle placeholder holds nothing, and a run that
 // fits the pool takes it and starts on its node while the pool refills. Guarded by WARDYN_TEST_K8S=1, and run under
-// both backends (WARDYN_TEST_K8S_AGENT_SANDBOX=1 switches it, as for every k8s.New in this package).
+// both backends (WARDYN_TEST_K8S_AGENT_SANDBOX=1 switches it, as for every k8s.New in this package). It also times a
+// start that claims a placeholder against one that finds none (TestWarmPoolStartTiming, opt-in).
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 
@@ -189,4 +192,106 @@ func prefersNode(pod *corev1.Pod, node string) bool {
 		}
 	}
 	return false
+}
+
+// warmTimingPairs is how many claimed and how many cold starts TestWarmPoolStartTiming times.
+const warmTimingPairs = 5
+
+// TestWarmPoolStartTiming measures what a warm pool saves at run start: the wall time of the create call for paired
+// starts from one pool on a one-node cluster, one that claims the Ready placeholder and one that finds none Ready, both
+// with the agent image already on the node. It fails on a failed start, or a start meant to claim that did not, never
+// on a time: hosted runners vary. Opt-in (WARDYN_TEST_K8S=1 WARDYN_TEST_K8S_WARM_TIMING=1); ci.yml runs it in a go
+// test of its own.
+func TestWarmPoolStartTiming(t *testing.T) {
+	if os.Getenv("WARDYN_TEST_K8S_WARM_TIMING") != "1" {
+		t.Skip("WARDYN_TEST_K8S_WARM_TIMING=1 not set; skipping the warm pool start timing")
+	}
+	e, r := warmPoolRunner(t)
+	ctx, cancel := context.WithTimeout(context.Background(), conformance.ASWarmTimingLimit)
+	defer cancel()
+	var claimed, cold []time.Duration
+	for pair := range warmTimingPairs {
+		for turn := range 2 {
+			warm := turn == pair%2 // each kind goes first in turn
+			var held *corev1.Pod
+			if warm {
+				held = waitReadyPlaceholder(ctx, t, e, conformance.ASWarmReadyWait)
+			} else {
+				emptyWarmPool(ctx, t, e)
+			}
+			took, outcome := timeStart(ctx, t, e, r)
+			switch {
+			case warm:
+				left, err := e.cs.CoreV1().Pods(e.ns).Get(ctx, held.Name, metav1.GetOptions{})
+				stands := err == nil && left.UID == held.UID && left.DeletionTimestamp == nil
+				if outcome != runner.WarmPoolClaimed || stands {
+					t.Errorf("pair %d: the start beside a Ready placeholder came back %q, placeholder still there %t; want a claim", pair+1, outcome, stands)
+					continue
+				}
+				claimed = append(claimed, took)
+			case outcome == runner.WarmPoolNoReady:
+				cold = append(cold, took)
+			default: // the pool refilled first: not a cold start, so not a sample
+				t.Logf("pair %d: the cold start came back %q after %s and is left out", pair+1, outcome, took)
+			}
+		}
+	}
+	t.Logf("warm pool start timing: class=%s image=on-node claimed %s; cold %s", suiteClass(), timingGroup(claimed), timingGroup(cold))
+}
+
+// emptyWarmPool deletes the pool's placeholders, so a start made at once finds none Ready: a replacement is made at the
+// driver's next pass and is not Ready until the node has started it.
+func emptyWarmPool(ctx context.Context, t *testing.T, e *asEnv) {
+	t.Helper()
+	list, err := e.cs.CoreV1().Pods(e.ns).List(ctx, metav1.ListOptions{LabelSelector: "wardyn.warm-pool=" + warmConfPool})
+	if err != nil {
+		t.Fatalf("list the placeholders: %v", err)
+	}
+	grace := int64(1)
+	for i := range list.Items {
+		err := e.cs.CoreV1().Pods(e.ns).Delete(ctx, list.Items[i].Name, metav1.DeleteOptions{GracePeriodSeconds: &grace})
+		if err != nil && !apierrors.IsNotFound(err) {
+			t.Fatalf("delete placeholder %s: %v", list.Items[i].Name, err)
+		}
+	}
+}
+
+// timeStart starts one run that fits the pool, times CreateSandbox alone, and kills the run before the next start. It
+// returns the time and what the start made of the warm pool.
+func timeStart(ctx context.Context, t *testing.T, e *asEnv, r *orchestrator.Orchestrator) (time.Duration, string) {
+	t.Helper()
+	spec := runner.SandboxSpec{
+		RunID:            uuid.New(),
+		Image:            e.image,
+		ConfinementClass: suiteClass(),
+		Labels:           map[string]string{"wardyn.conformance": "true"},
+		ProxyConfig:      conformance.LoadableProxyConfig(),
+		Resources:        runner.Resources{CPUMillis: 200, MemoryMiB: 128},
+	}
+	start := time.Now()
+	sb, err := r.CreateSandbox(ctx, spec)
+	took := time.Since(start)
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	stopCtx, stop := context.WithTimeout(context.Background(), conformance.ASKillBound)
+	defer stop()
+	if err := r.KillSandbox(stopCtx, sb.Ref); err != nil {
+		t.Logf("kill %s: %v", sb.Ref, err)
+	}
+	return took, sb.WarmPool
+}
+
+// timingGroup is one group's count, median and samples in the order taken, in seconds.
+func timingGroup(took []time.Duration) string {
+	if len(took) == 0 {
+		return "n=0"
+	}
+	secs := make([]float64, len(took))
+	for i, d := range took {
+		secs[i] = d.Seconds()
+	}
+	sorted := slices.Sorted(slices.Values(secs))
+	median := (sorted[(len(sorted)-1)/2] + sorted[len(sorted)/2]) / 2
+	return fmt.Sprintf("n=%d median_s=%.2f samples_s=%.2f", len(secs), median, secs)
 }
