@@ -1260,6 +1260,22 @@ func TestHeldGitScript_ARecreatedSandboxIsNotHeld(t *testing.T) {
 	if got := held(); got != "held" {
 		t.Errorf("after a send and a sandbox commit: %q, want held", got)
 	}
+	// As a send cut after the branch update and before the index leaves it.
+	if err := os.Mkdir(filepath.Join(dir, sendGitIncomplete), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, ".git", "index")); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got != "" {
+		t.Errorf("an unfinished repository: %q, want the send to carry on", got)
+	}
+	if out, errs, rc := g.send(dir); rc != 0 || held() != "held" {
+		t.Errorf("the send after an unfinished one: rc %d out %q stderr %q held %q", rc, out, errs, held())
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "index")); err != nil {
+		t.Errorf("the index was not built: %v", err)
+	}
 	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
 		t.Fatal(err)
 	}
@@ -1274,32 +1290,70 @@ func TestHeldGitScript_ARecreatedSandboxIsNotHeld(t *testing.T) {
 	}
 }
 
-// A commit made on the review branch here stays reachable when the sandbox's history does not contain it.
+// A commit made on the review branch here stays reachable when the sandbox's history does not contain it, also
+// after the same two sandbox tips are pulled again, and the branch is not moved off a commit made during a pull.
 func TestKeepDivergedTip(t *testing.T) {
 	g := newGitRig(t)
-	bundle := filepath.Join(t.TempDir(), "sandbox.bundle")
-	g.run(g.lap, "bundle", "create", "-q", bundle, "HEAD")
-	keep := func() string {
+	const branch = "wardyn/sync-1"
+	// bundle is a sandbox tip past the sent base, as a bundle of its own.
+	bundle := func(name string) string {
+		g.run(g.lap, "checkout", "-q", "--detach", g.head)
+		g.run(g.lap, "commit", "-q", "--allow-empty", "-m", name)
+		file := filepath.Join(t.TempDir(), name+".bundle")
+		g.run(g.lap, "bundle", "create", "-q", file, "HEAD")
+		g.run(g.lap, "checkout", "-q", "feature/x")
+		return file
+	}
+	a, b := bundle("a"), bundle("b")
+	pull := func(file string) string {
 		t.Helper()
-		kept, err := keepDivergedTip(t.Context(), g.lap, bundle, "wardyn/sync-1")
+		old, tip, kept, err := keepDivergedTip(t.Context(), g.lap, file, branch)
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := publishReviewTip(t.Context(), g.lap, file, branch, old, tip); err != nil {
 			t.Fatal(err)
 		}
 		return kept
 	}
-	if got := keep(); got != "" {
+	commit := func(on string) string {
+		g.run(g.lap, "checkout", "-q", on)
+		g.run(g.lap, "commit", "-q", "--allow-empty", "-m", "mine")
+		sha := g.run(g.lap, "rev-parse", "HEAD")
+		g.run(g.lap, "checkout", "-q", "feature/x")
+		return sha
+	}
+	if got := pull(a); got != "" {
 		t.Errorf("no review branch yet: kept %q", got)
 	}
-	g.run(g.lap, "branch", "wardyn/sync-1")
-	if got := keep(); got != "" {
-		t.Errorf("a review branch the sandbox contains: kept %q", got)
+	tipA := g.run(g.lap, "rev-parse", branch)
+	keptA := pull(b)
+	if keptA != branch+"-kept-"+tipA[:12] || g.run(g.lap, "rev-parse", keptA) != tipA {
+		t.Errorf("a diverged tip: kept %q, want a branch at %s", keptA, tipA)
 	}
-	g.run(g.lap, "checkout", "-q", "wardyn/sync-1")
-	g.run(g.lap, "commit", "-q", "--allow-empty", "-m", "mine")
-	mine := g.run(g.lap, "rev-parse", "HEAD")
-	g.run(g.lap, "checkout", "-q", "feature/x")
-	kept := keep()
-	if kept != "wardyn/sync-1-kept-"+mine[:12] || g.run(g.lap, "rev-parse", kept) != mine {
-		t.Errorf("a local commit: kept %q, want a branch at %s", kept, mine)
+	mine := commit(keptA)
+	pull(a)
+	pull(b)
+	if got := g.run(g.lap, "rev-parse", keptA); got != mine {
+		t.Errorf("the kept branch moved off the commit made on it: %s, want %s", got, mine)
+	}
+	// A kept branch that no longer holds the tip is left, and the tip takes another name.
+	pull(a)
+	g.run(g.lap, "branch", "-f", keptA, g.head)
+	if got := pull(b); got != keptA+"-2" || g.run(g.lap, "rev-parse", got) != tipA {
+		t.Errorf("a kept branch in the way: kept %q, want %s-2 at %s", got, keptA, tipA)
+	}
+	old, tip, _, err := keepDivergedTip(t.Context(), g.lap, a, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	during := commit(branch)
+	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip); err == nil || g.run(g.lap, "rev-parse", branch) != during {
+		t.Errorf("a commit made during the pull: err %v, want a refusal that leaves the branch at %s", err, during)
+	}
+	old = during
+	g.run(g.lap, "checkout", "-q", branch)
+	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip); err == nil || g.run(g.lap, "rev-parse", "HEAD") != during {
+		t.Errorf("a checked-out review branch: err %v, want a refusal that leaves it", err)
 	}
 }

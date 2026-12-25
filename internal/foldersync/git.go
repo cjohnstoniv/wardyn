@@ -531,10 +531,11 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"else " + check + "git fetch -q --no-tags " + b + " " + cliutil.ShellQuote("+refs/heads/"+branch+":refs/remotes/laptop/"+branch) + "; echo existing; fi; rm -f " + b
 }
 
-// heldGitScript prints "held" when the repository in dir still has commit on branch, or on its ref for the laptop's
-// branch, and nothing otherwise.
+// heldGitScript prints "held" when the repository in dir is set up and still has commit on branch, or on its ref for
+// the laptop's branch, and nothing otherwise.
 func heldGitScript(dir, branch, commit string) string {
-	return "cd " + cliutil.ShellQuote(dir) + " 2>/dev/null && for r in " + cliutil.ShellQuote("refs/heads/"+branch) + " " + cliutil.ShellQuote("refs/remotes/laptop/"+branch) +
+	// A repository a send has not finished setting up is not held: the next send carries on with it.
+	return "cd " + cliutil.ShellQuote(dir) + " 2>/dev/null && { [ -L .git ] || [ ! -d " + cliutil.ShellQuote(sendGitIncomplete) + " ]; } && for r in " + cliutil.ShellQuote("refs/heads/"+branch) + " " + cliutil.ShellQuote("refs/remotes/laptop/"+branch) +
 		"; do git --git-dir=.git merge-base --is-ancestor " + cliutil.ShellQuote(commit) + " \"$r\" 2>/dev/null && { echo held; break; }; done; :"
 }
 
@@ -587,11 +588,11 @@ func PullCommits(ctx context.Context, w io.Writer, sy *Syncer, c *ssh.Client, ru
 		return err
 	}
 	branch := reviewBranch(runID)
-	kept, err := keepDivergedTip(ctx, root, tmp.Name(), branch)
+	old, tip, kept, err := keepDivergedTip(ctx, root, tmp.Name(), branch)
 	if err != nil {
 		return err
 	}
-	if _, err := laptopGit(ctx, root, pullCommitsFetch(tmp.Name(), "+HEAD:refs/heads/"+branch)...); err != nil {
+	if err := publishReviewTip(ctx, root, tmp.Name(), branch, old, tip); err != nil {
 		return err
 	}
 	if kept != "" {
@@ -601,27 +602,53 @@ func PullCommits(ctx context.Context, w io.Writer, sy *Syncer, c *ssh.Client, ru
 	return nil
 }
 
-// keepDivergedTip keeps branch's tip under a new name when the bundle's head does not contain it, so the forced fetch
-// that follows never drops a commit made on the review branch here. It returns that name, or "" when there is none.
-func keepDivergedTip(ctx context.Context, root, bundle, branch string) (string, error) {
-	old, err := laptopGit(ctx, root, "rev-parse", "-q", "--verify", "refs/heads/"+branch)
-	if err != nil {
-		return "", nil // no review branch yet
+// keepDivergedTip fetches the bundle's objects and, when its head does not contain branch's tip, keeps that tip on a
+// branch of its own, so publishReviewTip never drops a commit made on the review branch here. It returns the tip branch
+// has ("" when there is no branch), the bundle's head, and the name the old tip is kept under ("" when it needs none).
+func keepDivergedTip(ctx context.Context, root, bundle, branch string) (old, tip, kept string, err error) {
+	// for-each-ref, unlike rev-parse --verify, tells a missing branch (no output) from a failed read.
+	if old, err = laptopGit(ctx, root, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch); err != nil {
+		return "", "", "", err
 	}
-	if _, err := laptopGit(ctx, root, pullCommitsFetch(bundle, "HEAD")...); err != nil { // the objects, no ref
-		return "", err
+	if _, err = laptopGit(ctx, root, pullCommitsFetch(bundle, "HEAD")...); err != nil { // the objects, no ref
+		return "", "", "", err
 	}
 	heads, err := laptopGit(ctx, root, "bundle", "list-heads", bundle, "HEAD")
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
-	tip, _, _ := strings.Cut(heads, " ")
-	if _, err := laptopGit(ctx, root, "merge-base", "--is-ancestor", old, tip); err == nil {
-		return "", nil
+	tip, _, _ = strings.Cut(heads, " ")
+	contains := func(of, commit string) bool {
+		_, err := laptopGit(ctx, root, "merge-base", "--is-ancestor", commit, of)
+		return err == nil
 	}
-	kept := branch + "-kept-" + old[:12]
-	_, err = laptopGit(ctx, root, "update-ref", "refs/heads/"+kept, old)
-	return kept, err
+	if old == "" || contains(tip, old) {
+		return old, tip, "", nil
+	}
+	// A kept branch is only ever created, never moved: one of that name may hold commits of its own.
+	for i := 1; ; i++ {
+		kept = branch + "-kept-" + old[:12]
+		if i > 1 {
+			kept += fmt.Sprintf("-%d", i)
+		}
+		if _, err = laptopGit(ctx, root, "update-ref", "refs/heads/"+kept, old, ""); err == nil || contains("refs/heads/"+kept, old) {
+			return old, tip, kept, nil
+		}
+		if i == maxConflictCopies {
+			return "", "", "", err
+		}
+	}
+}
+
+// publishReviewTip moves branch to tip, only while it is still at old ("": still not there).
+func publishReviewTip(ctx context.Context, root, bundle, branch, old, tip string) error {
+	ref := "refs/heads/" + branch
+	// update-ref would move a checked-out branch under its work tree. git's fetch refuses one, also on a dry run.
+	if _, err := laptopGit(ctx, root, "fetch", "--dry-run", "-q", "--no-tags", "--no-recurse-submodules", bundle, "+HEAD:"+ref); err != nil {
+		return err
+	}
+	_, err := laptopGit(ctx, root, "update-ref", ref, tip, old)
+	return err
 }
 
 // bundleHash is the object format a bundle's header names: sha256 when it has the object-format capability, SHA-1
