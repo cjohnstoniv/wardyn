@@ -33,7 +33,7 @@ export const sshKeys = {
   // matches the stored (decoded) fingerprint. encodeURIComponent, same as
   // secrets.ts's setSecret/deleteSecret(name).
   async deleteKey(fingerprint: string): Promise<void> {
-    const res = await wfetch(`/me/ssh-keys/${encodeURIComponent(fingerprint)}`, { method: "DELETE" });
+    const res = await wfetch(`/me/ssh-keys/${encodeURIComponent(fingerprint)}`, { method: "DELETE", asPerson: true });
     // 204 has no body — do not asJson/res.json() it (matches
     // secrets.ts's deleteSecret; a 404 is also tolerated as "already gone").
     if (!res.ok && res.status !== 404) {
