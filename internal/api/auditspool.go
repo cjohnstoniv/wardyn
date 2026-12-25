@@ -73,6 +73,12 @@ type AuditSpool struct {
 	counted    int64
 	moved      bool
 	miscounted bool
+	// mark digests the bytes ending at markAt, counted as it stood when the file lock was last let go (markTail).
+	// replacementLogged: restoreDeleted has said what became of the file that a.f no longer names. Both are
+	// guarded by mu.
+	mark              [sha256.Size]byte
+	markAt            int64
+	replacementLogged bool
 	// dirUnsynced: the directory sync after a deleted spool file was made again failed, and is still owed.
 	// Guarded by mu.
 	dirUnsynced bool
@@ -213,6 +219,7 @@ func NewAuditSpool(path string) (*AuditSpool, error) {
 		return nil, err
 	}
 	a.seed(fi.Size())
+	a.markTail()
 	a.quarantined.Store(bootQuarantineDepth(a.quarantinePath()))
 	// Said once, at boot, where an operator reads it — not left to be inferred
 	// from a quarantine counter that came back 0 after a deploy. WARN rather
