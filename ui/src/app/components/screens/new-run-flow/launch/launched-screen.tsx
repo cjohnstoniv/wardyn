@@ -58,11 +58,13 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
   // a cancel that said nothing was set up into an End run under the press.
   const [killNotStarted, setKillNotStarted] = React.useState(false);
 
-  // The create is done with the draft: what was typed does not come back.
+  // The create is done with the draft: what was typed does not come back. A draft edited while the create was out is
+  // not the one that launched, so it stays.
   const owner = draft.owner;
+  const keepDraft = !!(router.state as Partial<LaunchedState> | null)?.keepDraft;
   React.useEffect(() => {
-    dispatch({ type: "reset", owner });
-  }, [dispatch, owner]);
+    if (!keepDraft) dispatch({ type: "reset", owner });
+  }, [dispatch, owner, keepDraft]);
 
   const loaded = run?.id === runId;
   const waiting = run?.state === "QUEUED";

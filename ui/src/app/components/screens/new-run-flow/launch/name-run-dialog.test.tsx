@@ -246,7 +246,7 @@ describe("Name this run: Launch", () => {
     await userEvent.type(within(box).getByLabelText(NR_LAUNCH.DESCRIPTION_LABEL), "for the team");
     await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW);
     await userEvent.click(launchButton());
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith({ id: "run-1", state: "PENDING" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith({ id: "run-1", state: "PENDING" }, false));
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0][0]).toMatchObject({ mode_contract: "0.9", shape: "environment", title: "nightly", description: "for the team" });
   });

@@ -46,7 +46,7 @@ import { RefusalFixButtons } from "../review/refusal-fix-buttons";
 import { cpuNumber, resolvedLifetime, resolvedLifetimeText } from "../review/format";
 import type { ReviewPreflight } from "../review/review-seams";
 import { AdoLaunchDialog } from "./ado-launch-dialog";
-import { useLaunchRun, type PendingLaunch } from "./use-launch-run";
+import { unchangedSince, useLaunchRun, type PendingLaunch } from "./use-launch-run";
 
 const startProblemText = (): Record<StartProblem, string> => ({ missing: NR_RUN.START_MISSING, clock: NR_RUN.START_CLOCK, past: NR_RUN.START_PAST, far: NR_RUN.START_FAR(scheduleDaysAhead()) });
 
@@ -72,10 +72,10 @@ export function summaryLine(pre: ReviewPreflight, intent: RunIntent): string {
 export interface NameRunDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The create answered 2xx: the caller moves to the Launched screen. */
-  onCreated: (created: CreateRunResult) => void;
+  /** The create answered 2xx: the caller moves to the Launched screen. `edited`: the draft changed after Launch was pressed. */
+  onCreated: (created: CreateRunResult, edited: boolean) => void;
   /** A repeating start made its schedule: the caller moves to the Schedules screen. */
-  onScheduled?: () => void;
+  onScheduled?: (edited: boolean) => void;
   /** The create in flight, held by the dialog's owner so that closing and reopening cannot start a second. */
   pending?: PendingLaunch;
   /** Moves to a step, as a refusal's fix does (Choose another runner); a fix that goes somewhere closes the dialog first. */
@@ -178,7 +178,10 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
     }
     void modelDoor.refresh();
   };
-  const create = useLaunchRun(identity, onCreated, refused, pending);
+  // The draft the request was made from: an answer that comes after an edit must not clear it.
+  const sent = React.useRef(draft);
+  const edited = () => !!pending?.draft.current && !unchangedSince(pending.draft.current, sent.current);
+  const create = useLaunchRun(identity, (created) => onCreated(created, edited()), refused, pending);
 
   const pre = checks.preflightIsCurrent ? (checks.preflightResult as ReviewPreflight | null) : null;
   const answered = pre !== null;
@@ -209,11 +212,12 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
         onSubmit={(e) => {
           e.preventDefault();
           if (!canLaunch) return;
+          sent.current = draft;
           const session = draft.origin.kind === "assistant" ? draft.origin.assistantSession : undefined;
           if (start && repeat) {
             // A repeating start is a schedule: the create request goes in it, with no start time of its own.
             const request = intentToWire(draft.intent, { title: title.trim(), description: description.trim() }).body;
-            void create.schedule({ name: title.trim(), every: repeat, ...(weekday === undefined ? {} : { weekday }), time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(), session);
+            void create.schedule({ name: title.trim(), every: repeat, ...(weekday === undefined ? {} : { weekday }), time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(edited()), session);
             return;
           }
           void create.launch(intentToWire(draft.intent, { title: title.trim(), description: description.trim(), start: start && startWire(start.choice) }).body, session);

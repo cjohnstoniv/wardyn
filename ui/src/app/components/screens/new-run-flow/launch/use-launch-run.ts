@@ -17,6 +17,7 @@ import type { CreateRunResult } from "../../../../lib/types/run-create";
 import { useDeferredBusy } from "../../../../lib/use-deferred-busy";
 import type { DraftIdentity } from "../draft/use-intent-checks";
 import type { CreateRunWire } from "../draft/intent-to-wire";
+import type { NewRunDraft } from "../draft/run-intent";
 import { refusalText } from "./refusal-text";
 
 /**
@@ -27,12 +28,19 @@ export interface PendingLaunch {
   inFlight: React.MutableRefObject<boolean>;
   creating: boolean;
   setCreating: (creating: boolean) => void;
+  /** The route's draft as it is now, so an answer can tell whether it was edited after its request left. */
+  draft: React.MutableRefObject<NewRunDraft | null>;
 }
+
+/** True while nothing a create sends has changed: the answer may then clear the draft. */
+export const unchangedSince = (now: NewRunDraft, sent: NewRunDraft): boolean =>
+  now.revision === sent.revision && now.launch === sent.launch && now.schedule === sent.schedule && now.doc === sent.doc;
 
 export function usePendingLaunch(): PendingLaunch {
   const inFlight = React.useRef(false);
   const [creating, setCreating] = React.useState(false);
-  return { inFlight, creating, setCreating };
+  const draft = React.useRef<NewRunDraft | null>(null);
+  return { inFlight, creating, setCreating, draft };
 }
 
 export function useLaunchRun(identity: DraftIdentity, onCreated: (created: CreateRunResult) => void, onRefused: (e: unknown) => void, held?: PendingLaunch) {

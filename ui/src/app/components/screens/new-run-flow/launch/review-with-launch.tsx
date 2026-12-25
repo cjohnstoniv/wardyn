@@ -8,6 +8,7 @@
 
 import * as React from "react";
 import { useNavigate } from "react-router-dom";
+import { useRequestLeave } from "../../../../lib/use-unsaved-guard";
 import type { CreateRunResult } from "../../../../lib/types/run-create";
 import { useRequestIdentity } from "../../../wardyn/operator-context";
 import { newRunHref } from "../draft/new-run-url";
@@ -26,14 +27,20 @@ export function ReviewWithLaunch(props: NewRunScreenProps) {
   const { catalogue } = useDriveCatalogue(draft.intent.runner_pool_id);
   // A catalogue still loading, or that failed, is unknown, not "no drives": pass nothing then.
   const ownDriveIds = React.useMemo(() => (catalogue ? new Set(catalogue.drives.filter((d) => d.owned).map((d) => d.id)) : undefined), [catalogue]);
-  const created = (result: CreateRunResult) => {
-    const state: LaunchedState = { created: result, owner: principal };
+  const requestLeave = useRequestLeave();
+  const created = (result: CreateRunResult, edited: boolean) => {
+    const state: LaunchedState = { created: result, owner: principal, ...(edited && { keepDraft: true }) };
     void navigate(newRunHref({ screen: "launched", runId: result.id }), { state });
   };
-  // A schedule is done with the draft, as a launch is: what was typed does not come back.
-  const scheduled = () => {
-    dispatch({ type: "reset", owner: draft.owner });
-    void navigate("/runs/schedules");
+  // A schedule is done with the draft, as a launch is: what was typed does not come back. Edits made while it was
+  // out are asked about before they go.
+  const scheduled = (edited: boolean) => {
+    const leave = () => {
+      dispatch({ type: "reset", owner: draft.owner });
+      void navigate("/runs/schedules");
+    };
+    if (edited) requestLeave(leave);
+    else leave();
   };
   return (
     <>

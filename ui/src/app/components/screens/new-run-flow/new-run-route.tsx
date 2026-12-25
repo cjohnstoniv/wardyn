@@ -118,6 +118,8 @@ function guardTarget(draft: NewRunDraft, loc: NewRunLocation): NewRunLocation | 
 export interface LaunchedState {
   created: CreateRunResult;
   owner: string;
+  /** The draft was edited while the create was out, so Launched leaves it as it is. */
+  keepDraft?: boolean;
 }
 /** Launched state from another person (Back into their entry) is never shown. */
 const foreignLaunched = (state: unknown, principal: string): boolean => {
@@ -131,6 +133,7 @@ const seedKey = (from: NewRunFrom) =>
 function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Record<NewRunScreenName, Screen> }) {
   const draft = useNewRunDraft();
   const dispatch = useNewRunDispatch();
+  useNewRunPendingLaunch().draft.current = draft;
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
