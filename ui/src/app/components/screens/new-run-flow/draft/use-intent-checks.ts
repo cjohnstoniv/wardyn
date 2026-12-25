@@ -270,7 +270,9 @@ export function useIntentChecks(params: Params) {
       if (latest.current.recheckOnExpiry && aged.generation >= 0 && !flight.controller && !flight.stopped && Date.now() - aged.at >= PREFLIGHT_FRESH_MS) {
         flight.pending = true;
         flight.due = 0;
-        schedule(0);
+        // A caller with no automatic preflight (the Name dialog) is asked as a manual check, or it would be skipped.
+        if (latest.current.autoCheck.local) schedule(0);
+        else void dispatcher.current(true);
       }
       tick((n) => n + 1);
     }, Math.min(...times) + 1);

@@ -145,6 +145,34 @@ describe("Review launches through the Name dialog to Launched", { timeout: 20_00
       expect(runs.createRunWire).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ["keeps", true],
+      ["clears", false],
+    ])("an answer that comes after the dialog closed %s the draft (edited: %s)", async (_verb, edit) => {
+      let finish!: (r: unknown) => void;
+      vi.mocked(runs.createRunWire).mockImplementation(() => new Promise((resolve) => { finish = resolve; }) as never);
+      mount();
+      let box = await openDialog();
+      await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "once");
+      await press(box);
+      await userEvent.click(within(box).getByRole("button", { name: NR_LAUNCH.CANCEL }));
+      if (edit) {
+        box = await openDialog();
+        await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), " more");
+        await userEvent.click(within(box).getByRole("button", { name: NR_LAUNCH.CANCEL }));
+      }
+      finish({ id: RUN_ID, state: "PENDING", title: "once" });
+      expect(await screen.findByText(NR_LAUNCH.BADGE_STARTING)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "to review" }));
+      if (edit) {
+        box = await openDialog();
+        expect(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL)).toHaveValue("once more");
+      } else {
+        // A cleared draft has no shape, so Review says so.
+        expect(await screen.findByRole("button", { name: "Choose a shape for this run." })).toBeInTheDocument();
+      }
+    });
+
     it("a later deliberate launch works once the first create has answered", async () => {
       let fail!: (e: unknown) => void;
       vi.mocked(runs.createRunWire).mockImplementationOnce(() => new Promise((_ok, no) => { fail = no; }) as never);

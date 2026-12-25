@@ -63,6 +63,8 @@ export function DocumentScreen({ location, go, copy = NR_DOCUMENT, deps }: NewRu
   const [lines, setLines] = React.useState<string[]>([]);
   const [valid, setValid] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  // True while a picked file is being read: the editor's text is about to be replaced, so nothing checks or commits it.
+  const [reading, setReading] = React.useState(false);
   // undefined while the roster loads (or could not be read), null when it holds no enabled harness.
   const [harness, setHarness] = React.useState<string | null | undefined>(undefined);
   const check = React.useRef<{ id: number; abort?: AbortController }>({ id: 0 });
@@ -91,11 +93,16 @@ export function DocumentScreen({ location, go, copy = NR_DOCUMENT, deps }: NewRu
     setLines([]);
   };
 
+  const dropRead = () => {
+    read.current = cancelRead(read.current);
+    setReading(false);
+  };
+
   /** The editor buffer exists only while the text differs from the serialised intent. */
   const buffer = (next: string, as: DocumentFormat, rest: Pick<DocBuffer, "diagnostics" | "validated">): DocBuffer | undefined =>
     next === runDocumentText(latest.current.intent, as) ? undefined : { format: as, text: next, ...rest };
   const setSource = (next: string, as: DocumentFormat) => {
-    read.current = cancelRead(read.current);
+    dropRead();
     supersede();
     dispatch({ type: "doc", doc: buffer(next, as, { diagnostics: [], validated: false }) });
     if (as !== format) go({ screen: "document", format: as }, { replace: true });
@@ -164,16 +171,22 @@ export function DocumentScreen({ location, go, copy = NR_DOCUMENT, deps }: NewRu
 
   const importFile = (file: File | undefined) => {
     if (!file) return;
-    read.current = cancelRead(read.current);
+    dropRead();
+    // A check in flight is about the text this file replaces: its answer must not commit it.
+    supersede();
     if (file.size > MAX_DOCUMENT_BYTES) {
-      supersede();
       return refuse(check.current.id, [copy.TOO_LARGE]);
     }
     const reader = new FileReader();
     const mine = { id: read.current.id, reader };
     read.current = mine;
     reader.onload = () => mine.id === read.current.id && setSource(String(reader.result), /\.json$/i.test(file.name) ? "json" : "yaml");
-    reader.onerror = () => mine.id === read.current.id && refuse(check.current.id, [copy.FILE_UNREADABLE]);
+    reader.onerror = () => {
+      if (mine.id !== read.current.id) return;
+      setReading(false);
+      refuse(check.current.id, [copy.FILE_UNREADABLE]);
+    };
+    setReading(true);
     reader.readAsText(file);
   };
 
@@ -183,19 +196,21 @@ export function DocumentScreen({ location, go, copy = NR_DOCUMENT, deps }: NewRu
   const problems = [...new Set(diagnostics.map((d) => d.text)), ...lines];
   const status: DocumentStatus = problems.length > 0 ? { kind: "issues", count: problems.length, lines: problems } : valid ? { kind: "valid" } : { kind: "ready" };
 
+  const held = busy || reading;
+
   return (
     <StepShell
       eyebrow={copy.EYEBROW}
       title={copy.TITLE}
       lede={copy.LEDE}
-      headingAside={<Button type="button" variant="outline" disabled={busy} onClick={() => void proceed({ screen: "step", step: "shape" })}>{copy.OPEN_IN_GUIDED}</Button>}
+      headingAside={<Button type="button" variant="outline" disabled={held} onClick={() => void proceed({ screen: "step", step: "shape" })}>{copy.OPEN_IN_GUIDED}</Button>}
       headingAsideAlign="end"
       footerExtras={{
         // With extras StepShell's own Back is replaced, so Back comes here: Make's order is Back · Validate + Continue.
         start: <Button type="button" variant="ghost" onClick={() => go({ screen: "start" })}>{NR_SHARED.BACK}</Button>,
-        end: <Button type="button" variant="outline" disabled={busy} onClick={() => void validate()}>{copy.VALIDATE}</Button>,
+        end: <Button type="button" variant="outline" disabled={held} onClick={() => void validate()}>{copy.VALIDATE}</Button>,
       }}
-      primary={{ label: copy.CONTINUE_REVIEW, onActivate: () => void proceed({ screen: "review", view: "pretty" }), disabled: busy }}
+      primary={{ label: copy.CONTINUE_REVIEW, onActivate: () => void proceed({ screen: "review", view: "pretty" }), disabled: held }}
     >
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">

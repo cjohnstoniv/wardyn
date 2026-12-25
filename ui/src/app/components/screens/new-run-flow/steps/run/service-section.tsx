@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as React from "react";
 import { Input } from "../../../../ui/input";
 import { Label } from "../../../../ui/label";
 import { Segmented } from "../../../../wardyn/segmented";
@@ -26,9 +27,30 @@ export interface ServiceSectionProps {
   pauses?: boolean;
 }
 
-/** Digits only: a half-typed number is 0 until it parses, and the server fills a health check's 0 with its default. */
-const whole = (text: string): number => Number(text.replace(/\D/g, "").slice(0, 5)) || 0;
+/**
+ * The number the field says, never a different one: 0 when empty (the server fills a health check's 0 with its
+ * default), and -1 for text that is no number, so the range check refuses it.
+ */
+const typedNumber = (text: string): number => (/^\s*(\d+(\.\d*)?|\.\d+)?\s*$/.test(text) ? Number(text) : -1);
 const shown = (n: number | undefined): string => (n ? String(n) : "");
+
+/** A numeric field that keeps what was typed: the draft's number redraws it only when it says something else. */
+function NumberInput({ value, onValue, ...props }: Omit<React.ComponentProps<typeof Input>, "value" | "onChange"> & {
+  value: number | undefined; onValue: (n: number) => void;
+}) {
+  const [text, setText] = React.useState(() => shown(value));
+  return (
+    <Input
+      {...props}
+      inputMode="numeric"
+      value={typedNumber(text) === (value ?? 0) ? text : shown(value)}
+      onChange={(e) => {
+        setText(e.target.value);
+        onValue(typedNumber(e.target.value));
+      }}
+    />
+  );
+}
 
 const FIELD_ID: Record<ServiceField, string> = { port: "nr-service-port", path: "nr-service-path", interval: "nr-service-every", failures: "nr-service-failures" };
 const FIELD_TEXT: Record<ServiceField, string> = { port: E.PORT_INVALID, path: E.PATH_INVALID, interval: E.EVERY_INVALID, failures: E.FAILURES_INVALID };
@@ -77,7 +99,7 @@ export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHe
           <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_2fr]">
             <div className="flex flex-col gap-2">
               <Label htmlFor={FIELD_ID.port}>{T.PORT_LABEL}</Label>
-              <Input {...attrs("port", "nr-service-port-help")} className="font-mono" inputMode="numeric" value={shown(service.port)} onChange={(e) => onPort(whole(e.target.value))} />
+              <NumberInput {...attrs("port", "nr-service-port-help")} className="font-mono" value={service.port} onValue={onPort} />
               <p id="nr-service-port-help" className="text-xs leading-snug text-muted-foreground">{T.PORT_HELP}</p>
               {error("port")}
             </div>
@@ -92,7 +114,7 @@ export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHe
             <div className="flex flex-col gap-2">
               <Label htmlFor={FIELD_ID.interval}>{T.EVERY_LABEL}</Label>
               <span className="flex items-center gap-2 text-sm">
-                <Input {...attrs("interval")} className="w-20" inputMode="numeric" placeholder={String(DEFAULT_HEALTH_INTERVAL_SEC)} disabled={noCheck} value={shown(health?.interval_sec)} onChange={(e) => onHealth({ interval_sec: whole(e.target.value) })} />
+                <NumberInput {...attrs("interval")} className="w-20" placeholder={String(DEFAULT_HEALTH_INTERVAL_SEC)} disabled={noCheck} value={health?.interval_sec} onValue={(n) => onHealth({ interval_sec: n })} />
                 {T.SECONDS}
               </span>
               {error("interval")}
@@ -100,7 +122,7 @@ export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHe
             <div className="flex flex-col gap-2">
               <Label htmlFor={FIELD_ID.failures}>{T.FAILURES_LABEL}</Label>
               <span className="flex items-center gap-2 text-sm">
-                <Input {...attrs("failures")} className="w-16" inputMode="numeric" placeholder={String(DEFAULT_HEALTH_FAILURES)} disabled={noCheck} value={shown(health?.failure_threshold)} onChange={(e) => onHealth({ failure_threshold: whole(e.target.value) })} />
+                <NumberInput {...attrs("failures")} className="w-16" placeholder={String(DEFAULT_HEALTH_FAILURES)} disabled={noCheck} value={health?.failure_threshold} onValue={(n) => onHealth({ failure_threshold: n })} />
                 {T.FAILED_CHECKS}
               </span>
               {error("failures")}

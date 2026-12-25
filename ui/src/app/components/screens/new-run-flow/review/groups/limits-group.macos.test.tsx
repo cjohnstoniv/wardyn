@@ -23,7 +23,7 @@ const draft = (resources: { cpu_millis: number; memory_mib: number }, machine_ki
 function show(d: NewRunDraft, offer: MacOSOffer | null = OFFER) {
   render(
     <MacOSOfferContext.Provider value={offer ?? undefined}>
-      <LimitsGroup draft={d} pre={null} preview={null} docRows={[]} go={vi.fn()} dispatch={vi.fn()} />
+      <LimitsGroup draft={d} pre={null} preview={null} docRows={[]} go={vi.fn()} dispatch={vi.fn()} onInvalid={vi.fn()} />
     </MacOSOfferContext.Provider>,
   );
 }

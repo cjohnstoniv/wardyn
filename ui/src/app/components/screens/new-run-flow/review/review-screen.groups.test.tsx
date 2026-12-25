@@ -235,7 +235,7 @@ describe("Review groups", () => {
     expect(path()).toContain("step=files");
   });
 
-  it("edits the CPU and memory in place and the draft follows", async () => {
+  it("edits the CPU and memory in place and the draft follows; text it cannot read holds Launch and Done", async () => {
     const user = userEvent.setup();
     open(AGENT);
     await ready();
@@ -245,7 +245,35 @@ describe("Review groups", () => {
     expect(intentNow().resources).toEqual({ cpu_millis: 500, memory_mib: 1536 });
     setField(screen.getByLabelText(NR_REVIEW.CPU_LABEL), "abc");
     expect(screen.getByLabelText(NR_REVIEW.CPU_LABEL)).toHaveAttribute("aria-invalid", "true");
+    // The draft keeps the last valid CPU, so neither Launch nor Done goes on over the field that shows something else.
     expect(intentNow().resources?.cpu_millis).toBe(500);
+    expect(within(blockerList()).getByText(NR_REVIEW.BLOCKER_LIMITS)).toBeInTheDocument();
+    expect(launch()).toBeDisabled();
+    expect(screen.getByRole("button", { name: NR_REVIEW.DONE })).toBeDisabled();
+    // An emptied field holds too; closing the editor drops the text and the hold.
+    setField(screen.getByLabelText(NR_REVIEW.CPU_LABEL), "");
+    expect(launch()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: `${NR_REVIEW.CLOSE} ${NR_REVIEW.GROUP_LIMITS}` }));
+    expect(within(blockerList()).queryByText(NR_REVIEW.BLOCKER_LIMITS)).toBeNull();
+  });
+
+  it("takes memory as Review prints it, and holds Launch over a fraction", async () => {
+    const user = userEvent.setup();
+    open({ ...AGENT, resources: { cpu_millis: 2000, memory_mib: 4096 } });
+    await ready();
+    await user.click(screen.getByRole("button", { name: `${NR_REVIEW.CHANGE} ${NR_REVIEW.GROUP_LIMITS}` }));
+    setField(screen.getByLabelText(NR_REVIEW.MEMORY_LABEL), "8192.5");
+    expect(launch()).toBeDisabled();
+    expect(intentNow().resources?.memory_mib).toBe(4096);
+    setField(screen.getByLabelText(NR_REVIEW.MEMORY_LABEL), "8,192");
+    expect(intentNow().resources?.memory_mib).toBe(8192);
+    expect(within(blockerList()).queryByText(NR_REVIEW.BLOCKER_LIMITS)).toBeNull();
+  });
+
+  it("reads the units to run in once, so Check again refreshes the Where row with the blockers", async () => {
+    open(AGENT);
+    await ready();
+    expect(wfetchMock.mock.calls.filter(([p]) => String(p).startsWith("/policies/default"))).toHaveLength(1);
   });
 
   it("edits an application's command in place", async () => {
