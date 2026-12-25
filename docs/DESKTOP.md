@@ -427,7 +427,8 @@ What the plist actually runs. In order, it:
 - `install.sh` branches on `uname -s`: the macOS path is unchanged, and the Linux path installs the systemd unit + timer.
 - They are genuinely different files rather than one portable script because the divergence is not cosmetic — `chown root:wheel` is a **hard failure** on Debian and Ubuntu, which have no `wheel` group, under `set -euo pipefail`.
 - **Two shapes the bundle arrives in.**
-  - From a checkout (a trial install), or any bundle another account can write, `install.sh` copies the bundle to a new directory under `/etc/wardyn/bundle`, owned by root, and registers the copy. The job runs those files as root. Re-run `install.sh` after you update the checkout, and once on a trial device enrolled before 0.12.1. The copy it replaces stays until the run after, for a job still using it.
+  - From a checkout (a trial install), or any bundle another account can write, `install.sh` copies the bundle to a new directory under `/etc/wardyn/bundle`, owned by root, and registers the copy. The job runs those files as root. Re-run `install.sh` after you update the checkout, and once on a trial device enrolled before 0.12.1.
+    - The copy it replaces stays until the next re-run, for a job still using it.
   - For a fleet, [`scripts/build-desktop-package.sh`](../scripts/build-desktop-package.sh) builds a `.deb`/tarball (`--rpm` adds a `.rpm`, built inside a Fedora container — it costs a docker pull, so it is opt-in, not the default) from a **clean git tree**
     - never the working directory,
     - because `deploy/compose/.env` on a maintainer's box carries a live `WARDYN_AGE_KEY` and packaging it would make every device's secret store decryptable by anyone holding the package.
