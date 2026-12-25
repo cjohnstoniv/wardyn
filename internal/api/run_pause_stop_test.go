@@ -664,6 +664,9 @@ func TestResumeStopped_SettlesOwedRecordFirst(t *testing.T) {
 	if strings.Count(strings.Join(calls, ","), "end") != 1 {
 		t.Fatalf("calls %v: want one end", calls)
 	}
+	if !f.ss.owing() {
+		t.Fatalf("calls %v: want the record kept for the sweep's late look", calls)
+	}
 }
 
 // TestResumeStopped_CrashAfterStartOnlyClears: a resuming row whose start landed is only cleared: no revive.
