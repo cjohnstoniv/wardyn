@@ -82,5 +82,5 @@ export function sameValue(a: unknown, b: unknown): boolean {
 /** The unsaved guard's rule. A successful create resets the draft, which clears it. */
 export function isDirty(draft: NewRunDraft): boolean {
   return !sameValue(draft.intent, draft.base) || draft.doc !== undefined ||
-    draft.launch.title !== "" || draft.launch.description !== "" || draft.schedule !== undefined;
+    draft.launch.title !== "" || draft.launch.description !== "" || draft.schedule !== undefined || !!draft.guided.mainDriveEdit;
 }

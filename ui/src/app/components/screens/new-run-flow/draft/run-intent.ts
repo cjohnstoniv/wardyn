@@ -60,6 +60,8 @@ export interface GuidedFacts {
   startFrom: "scratch" | "template" | "again";
   /** The main drive size as typed; committed to the intent on blur or Continue. */
   mainDriveText: string;
+  /** The person typed in the size field and it is not stored in the intent yet. A pool's fill never sets it. */
+  mainDriveEdit?: boolean;
   /** The pool's default the field was filled with, while the person has not changed it. */
   mainDriveFill?: string;
   mainDriveClampNote?: string;
