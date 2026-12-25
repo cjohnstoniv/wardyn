@@ -62,6 +62,8 @@ export interface GuidedFacts {
   mainDriveText: string;
   /** The person typed in the size field and it is not stored in the intent yet. A pool's fill never sets it. */
   mainDriveEdit?: boolean;
+  /** The service's number fields as typed: the draft's number cannot say what text that is no number was. */
+  serviceText?: Partial<Record<"port" | "interval" | "failures", string>>;
   /** The pool's default the field was filled with, while the person has not changed it. */
   mainDriveFill?: string;
   mainDriveClampNote?: string;

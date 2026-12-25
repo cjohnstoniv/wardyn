@@ -174,6 +174,8 @@ export function RunStep({ go, deps }: NewRunScreenProps & { deps?: { load: LoadP
               onProbe={(on) => edit((i) => setProbe(i, on))}
               refusal={serviceRefusal}
               pauses={pauses}
+              typed={draft.guided.serviceText}
+              onTyped={(field, text) => dispatch({ type: "guided", patch: { serviceText: { ...draft.guided.serviceText, [field]: text } } })}
             />
           )}
         </CommandSection>
