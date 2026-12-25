@@ -217,7 +217,8 @@ func TestIdentityController_RefusesEveryOtherField(t *testing.T) {
 		"prewrapped_prefix": `"prewrapped_prefix":"registry.example/team/*"`,
 		"description":       `"description":"changed"`,
 	} {
-		for _, body := range []string{`{` + frag + `}`, `{` + frag + `,"suspended":true}`} {
+		null := `"` + field + `":null`
+		for _, body := range []string{`{` + frag + `}`, `{` + frag + `,"suspended":true}`, `{` + null + `}`, `{` + null + `,"suspended":true}`} {
 			w := e.patch(t, ctlTarget, body)
 			if w.Code != http.StatusForbidden || respReason(w) != "identity_control_field" {
 				t.Errorf("PATCH %s: %d %s, want 403 identity_control_field", body, w.Code, w.Body.String())
