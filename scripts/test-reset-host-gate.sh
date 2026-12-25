@@ -272,14 +272,20 @@ run_failed "a-test-postgres-left-is-reported"    '^rm -f -v pg'  0 "wardyn-test-
 run_failed "an-image-left-behind-is-reported"    '^rmi '         0 "wardyn/wardynd:local"
 
 # One setup or reset at a time: while another process holds the lock, reset and reset-all remove nothing, and a holder
-# that was killed leaves nothing to clear. With flock(1) and, as on macOS where there is none, with perl.
+# that was killed leaves nothing to clear. With flock(1) and, as on macOS where there is none, with perl. MODE 444 is a
+# lock file this account can read and not write, as one a sudo run left owned by root.
 HOLDER=""
 trap '[ -z "${HOLDER}" ] || kill -9 "${HOLDER}" 2>/dev/null || true; rm -rf "${WORK}"' EXIT
 run_locked() {
-  local tool="$1" cmd="$2" name="lock-$1-$2"
+  local tool="$1" cmd="$2" mode="${3:-}" name="lock-$1-$2${3:+-mode-$3}"
   local calllog="${WORK}/calls-${name}" out="${WORK}/out-${name}" home="${WORK}/home-${name}"
   mkdir -p "${home}"
   : > "${calllog}"
+  if [ -n "${mode}" ]; then
+    mkdir -p "${home}/.wardyn"
+    : > "${home}/.wardyn/setup.lock"
+    chmod "${mode}" "${home}/.wardyn/setup.lock"
+  fi
   # shellcheck disable=SC2016 # expanded by the holder, not here
   HOME="${home}" bash -c '
     [ "$2" = flock ] || command() { [ "$*" != "-v flock" ] && builtin command "$@"; }
@@ -312,7 +318,48 @@ run_locked() {
 for tool in flock perl; do
   run_locked "${tool}" cmd_reset
   run_locked "${tool}" cmd_reset_all
+  run_locked "${tool}" cmd_reset 444
 done
+
+# run_lockless NAME MODE TOOLS: cmd_reset where TOOLS=none hides flock and perl, or the lock file has MODE.
+run_lockless() {
+  local name="$1" mode="$2" tools="$3" rc=0
+  local calllog="${WORK}/calls-${name}" out="${WORK}/out-${name}" home="${WORK}/home-${name}"
+  mkdir -p "${home}/.wardyn"
+  : > "${calllog}"
+  if [ -n "${mode}" ]; then : > "${home}/.wardyn/setup.lock"; chmod "${mode}" "${home}/.wardyn/setup.lock"; fi
+  (
+    set -euo pipefail
+    HOME="${home}"
+    [ "${tools}" != none ] || command() { case "$*" in "-v flock" | "-v perl") return 1 ;; *) builtin command "$@" ;; esac; }
+    docker() { echo "docker $*" >> "${calllog}"; case "$*" in *" config") echo "name: compose" ;; esac; }
+    # shellcheck source=/dev/null
+    . "${FUNCS}"
+    # As the real cmd_up does, so that a second warning would show.
+    cmd_up() { wardyn_setup_lock; echo "cmd_up" >> "${calllog}"; }
+    REPO_ROOT="${WORK}/fake-repo"
+    export WARDYN_FORCE_RESET=1
+    cmd_reset < /dev/null
+  ) > "${out}" 2>&1 || rc=$?
+  if grep -q 'setup or reset is running' "${out}"; then fail "${name}: it says another run holds the lock: $(cat "${out}")"; fi
+  if [ "${tools}" = none ]; then
+    [ "${rc}" = 0 ] || fail "${name}: exit ${rc}: $(cat "${out}")"
+    [ "$(grep -c 'No lock is available' "${out}")" = 1 ] || fail "${name}: it did not warn exactly once: $(cat "${out}")"
+    grep -q '^cmd_up$' "${calllog}" || fail "${name}: it did not carry on: $(cat "${out}")"
+  else
+    [ "${rc}" != 0 ] || fail "${name}: it went on without the lock: $(cat "${out}")"
+    grep -qF "cannot open ${home}/.wardyn/setup.lock" "${out}" && grep -q 'owned by root' "${out}" \
+      || fail "${name}: it did not name the file and its owner: $(cat "${out}")"
+    if grep -qE ' down |cmd_up' "${calllog}"; then fail "${name}: something was removed: $(cat "${calllog}")"; fi
+  fi
+  echo "ok  ${name}"
+}
+run_lockless "no-flock-and-no-perl-warns-once-and-carries-on" "" none
+if [ "$(id -u)" = 0 ]; then
+  echo "skip a-lock-file-that-cannot-be-read-is-named: root reads any file"
+else
+  run_lockless "a-lock-file-that-cannot-be-read-is-named" 000 all
+fi
 
 # The host daemon outlives setup, so it must not inherit the lock: setup.sh's own launch_wardynd, then the lock again.
 (
