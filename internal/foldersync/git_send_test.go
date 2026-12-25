@@ -1238,3 +1238,68 @@ func TestSendGit_RefusesADeniedHistoryBeforeUploadOrRecord(t *testing.T) {
 		t.Errorf("a refused send left %v", left)
 	}
 }
+
+// The "already sent" check holds only while the sandbox's repository still has the commit.
+func TestHeldGitScript_ARecreatedSandboxIsNotHeld(t *testing.T) {
+	g := newGitRig(t)
+	dir := g.box(t.TempDir())
+	held := func() string {
+		t.Helper()
+		out, errs, rc := g.sh(heldGitScript(dir, "feature/x", g.head))
+		if rc != 0 {
+			t.Fatalf("rc %d stderr %q", rc, errs)
+		}
+		return out
+	}
+	if got := held(); got != "" {
+		t.Errorf("a directory with no repository: %q", got)
+	}
+	out, errs, rc := g.send(dir)
+	g.wantSetUp(dir, out, errs, rc)
+	g.run(dir, "commit", "-q", "--allow-empty", "-m", "sandbox work")
+	if got := held(); got != "held" {
+		t.Errorf("after a send and a sandbox commit: %q, want held", got)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got != "" {
+		t.Errorf("after the repository was removed: %q", got)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got != "" {
+		t.Errorf("after the directory was removed: %q", got)
+	}
+}
+
+// A commit made on the review branch here stays reachable when the sandbox's history does not contain it.
+func TestKeepDivergedTip(t *testing.T) {
+	g := newGitRig(t)
+	bundle := filepath.Join(t.TempDir(), "sandbox.bundle")
+	g.run(g.lap, "bundle", "create", "-q", bundle, "HEAD")
+	keep := func() string {
+		t.Helper()
+		kept, err := keepDivergedTip(t.Context(), g.lap, bundle, "wardyn/sync-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
+	if got := keep(); got != "" {
+		t.Errorf("no review branch yet: kept %q", got)
+	}
+	g.run(g.lap, "branch", "wardyn/sync-1")
+	if got := keep(); got != "" {
+		t.Errorf("a review branch the sandbox contains: kept %q", got)
+	}
+	g.run(g.lap, "checkout", "-q", "wardyn/sync-1")
+	g.run(g.lap, "commit", "-q", "--allow-empty", "-m", "mine")
+	mine := g.run(g.lap, "rev-parse", "HEAD")
+	g.run(g.lap, "checkout", "-q", "feature/x")
+	kept := keep()
+	if kept != "wardyn/sync-1-kept-"+mine[:12] || g.run(g.lap, "rev-parse", kept) != mine {
+		t.Errorf("a local commit: kept %q, want a branch at %s", kept, mine)
+	}
+}
