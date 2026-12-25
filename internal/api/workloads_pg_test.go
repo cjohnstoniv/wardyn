@@ -1121,6 +1121,9 @@ func TestPG_Workload_AdminRestartChecksTheSponsorSinceTheSpec(t *testing.T) {
 	if res.Launch.State != client.WorkloadRefused || res.Launch.Reason != reasonServiceIdentityInactive {
 		t.Fatalf("restart after the sponsor's access was revoked = %+v, want refused %s", res.Launch, reasonServiceIdentityInactive)
 	}
+	if f := res.Workload.LastRefusal; f == nil || f.Reason != reasonServiceIdentityInactive || f.Generation != res.Workload.Generation {
+		t.Fatalf("recorded refusal = %+v, want %s at the spec's generation", f, reasonServiceIdentityInactive)
+	}
 }
 
 // suspendBeforeInsert runs hook once, just before a run row is inserted: the moment after a launch's
