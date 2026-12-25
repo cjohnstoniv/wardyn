@@ -146,6 +146,13 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
   const held = startHeld(draft, on);
   const repeat = start?.choice.repeat;
   const startAt = start && !start.problem && !repeat ? startInstant(start.choice) : null;
+  // A start a few seconds out passes while the dialog is open: draw again then, so its line and Launch say so.
+  const [, redraw] = React.useState(0);
+  React.useEffect(() => {
+    if (startAt === null) return;
+    const timeout = setTimeout(() => redraw((n) => n + 1), Math.max(0, startAt - Date.now()) + 1);
+    return () => clearTimeout(timeout);
+  }, [startAt]);
   const serverFirst = moved && moved.key === startKey ? moved.first : undefined;
   const serverWeekday = start && serverFirst !== undefined ? zoneWeekday(serverFirst, start.choice.zone) : undefined;
   const repeats = start && !start.problem && repeat ? repeatLine(start.choice, now, serverFirst) : null;
@@ -186,7 +193,9 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
 
   const pre = checks.preflightIsCurrent ? (checks.preflightResult as ReviewPreflight | null) : null;
   const answered = pre !== null;
-  const checking = checks.preflighting || (!answered && checks.preflightError === null && !checks.preflightNotChecked);
+  // A recheck of an answer or a refusal already on screen changes nothing until it lands: Launch keeps its focus and
+  // the refusal is not announced again.
+  const checking = !answered && checks.preflightError === null && (checks.preflighting || !checks.preflightNotChecked);
   const sentence = create.refusal ?? (checking ? null : checks.preflightError);
   // The note for a launch the token refused. When the server's sentence is the note's own, it is said once.
   const adoNote = create.refusal && adoDoor.refusal ? adoLaunchNoteKind(adoAccess, adoDoor.refusal) : null;
@@ -213,6 +222,8 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
         onSubmit={(e) => {
           e.preventDefault();
           if (!canLaunch) return;
+          // The clock may have passed the start since the last draw.
+          if (launchStart(draft, on, Date.now())?.problem) return redraw((n) => n + 1);
           sent.current = draft;
           const session = draft.origin.kind === "assistant" ? draft.origin.assistantSession : undefined;
           if (start && repeat) {
@@ -296,6 +307,7 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
           )}
           {!checking && !answered && checks.preflightError !== null && (
             <Button type="button" variant="outline" size="sm" className="w-fit" onClick={() => void check()}>
+              <Loader2 className={checks.preflighting ? "size-4 animate-spin" : "hidden"} />
               {NR_REVIEW.CHECK_AGAIN}
             </Button>
           )}
