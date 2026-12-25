@@ -269,7 +269,8 @@ export function SignOutDialog({
                 {/* The count above and the button's stay outside the scroll. Six and a half rows show, so a half-cut row says there is more; the list takes focus so the keyboard can scroll it. */}
                 <ul className="scroll-thin max-h-[214px] divide-y divide-border overflow-y-auto border-y border-border" tabIndex={0} aria-labelledby={listId}>
                   {listed.map((row) => {
-                    const r = { ...row, state: fresh[row.name] ?? row.state };
+                    // Own keys only: "constructor" is a valid identity name.
+                    const r = { ...row, state: Object.hasOwn(fresh, row.name) ? fresh[row.name] : row.state };
                     return (
                       <li key={r.name} className="flex items-center justify-between gap-3 py-2">
                         <div className="min-w-0 text-body">
