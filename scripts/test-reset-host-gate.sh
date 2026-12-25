@@ -180,6 +180,36 @@ run_late "reset-all-stops-when-a-daemon-started-meanwhile" cmd_reset_all asked
 run_late "reset-stops-when-a-daemon-started-meanwhile"     cmd_reset     asked
 run_late "reset-all-keeps-a-daemon-that-started-later"     cmd_reset_all down
 
+# WARDYN_FORCE_RESET alone confirms the wipe, not the daemon's stop: reset-all removes nothing under it.
+for stop_ok in "" 1; do
+  name="reset-all-live-daemon-force-stop-${stop_ok:-unset}"
+  calllog="${WORK}/calls-${name}" out="${WORK}/out-${name}" run="${WORK}/home-${name}/.wardyn" rc=0
+  : > "${calllog}"
+  mkdir -p "${run}"; echo 999999 > "${run}/host-wardynd.pid"
+  (
+    set -euo pipefail
+    HOME="${WORK}/home-${name}"
+    kill() { return 0; }
+    ps() { echo "${WORK}/fake-repo/bin/wardynd"; }
+    make() { echo "make $*" >> "${calllog}"; }
+    docker() { echo "docker $*" >> "${calllog}"; case "$*" in *" config") echo "name: compose" ;; esac; }
+    # shellcheck source=/dev/null
+    . "${FUNCS}"
+    REPO_ROOT="${WORK}/fake-repo"
+    export WARDYN_FORCE_RESET=1 WARDYN_FORCE_STOP_HOST="${stop_ok}"
+    cmd_reset_all < /dev/null
+  ) > "${out}" 2>&1 || rc=$?
+  if [ -z "${stop_ok}" ]; then
+    [ "${rc}" = 2 ] || fail "${name}: exit ${rc}, want 2: $(cat "${out}")"
+    if grep -qE '^make | down |^docker (rm|rmi|network rm)' "${calllog}"; then fail "${name}: it acted: $(cat "${calllog}")"; fi
+    [ -e "${run}/host-wardynd.pid" ] || fail "${name}: the pidfile is gone"
+  else
+    grep -q 'stop-host STOP_HOST_PID=999999$' "${calllog}" || fail "${name}: the daemon was not stopped: $(cat "${calllog}")"
+    grep -q ' down -v' "${calllog}" || fail "${name}: nothing was reset: $(cat "${out}")"
+  fi
+  echo "ok  ${name}"
+done
+
 # run_failed NAME PATTERN KEPT_VOLUME WANT: docker calls matching PATTERN fail, and the volumes stay when KEPT_VOLUME
 # is 1. Everything else is still cleaned up, WANT is named at the end, and the exit is not 0.
 run_failed() {

@@ -315,7 +315,7 @@ cmd_reset_all() {
   # ── manifest ─────────────────────────────────────────────────────────
   log "reset-all — full undo of local Wardyn setup (daemon: ${DOCKER_HOST:-default socket}). Manifest:"
   if [ "${_ra_host_live}" = 1 ]; then
-    _ra_mark 1 "host-mode wardynd (PID ${_ra_host_pid}, ~/.wardyn/host-wardynd.pid) — will be stopped"
+    _ra_mark 1 "host-mode wardynd (PID ${_ra_host_pid}, ~/.wardyn/host-wardynd.pid) — will be stopped, asked separately"
   elif [ -n "${_ra_host_keep}" ]; then
     printf '  [keep]    %s — reset-all removes nothing while it runs\n' "${_ra_host_keep}"
   else
@@ -366,6 +366,13 @@ cmd_reset_all() {
   warn "This removes everything marked [present]: all runs, the audit log, recordings, and staged Claude creds."
   if ! _confirm "Proceed with reset-all?"; then
     [ -t 0 ] && { log "Aborted — nothing was removed."; exit 0; }
+    exit 2
+  fi
+
+  # Stopping the daemon has its own yes (WARDYN_FORCE_STOP_HOST), as in reset; nothing is removed under a running one.
+  if [ "${_ra_host_live}" = 1 ] && ! _confirm_host_stop "Stop the host daemon (PID ${_ra_host_pid})? reset-all removes nothing while it runs."; then
+    [ -t 0 ] && { log "Aborted — nothing was removed."; exit 0; }
+    warn "Nothing was removed."
     exit 2
   fi
 
