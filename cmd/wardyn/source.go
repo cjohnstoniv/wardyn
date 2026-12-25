@@ -135,7 +135,7 @@ func sourceCmd(client clientFn) *cobra.Command {
 	del := &cobra.Command{
 		Use:     "delete <source-id>",
 		Aliases: []string{"rm"},
-		Short:   "Remove a library source (409 naming the attaching workspaces; --force detaches them)",
+		Short:   "Remove a library source (409 naming the attaching workspaces; --force detaches them, unless one would be left with no source)",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := parseID("source", args[0])
@@ -154,7 +154,7 @@ func sourceCmd(client clientFn) *cobra.Command {
 			return nil
 		},
 	}
-	del.Flags().BoolVar(&delForce, "force", false, "detach from every workspace still using it (those workspaces stop mounting this source; their next runs succeed without it)")
+	del.Flags().BoolVar(&delForce, "force", false, "detach from every workspace still using it (those workspaces stop mounting this source; their next runs succeed without it). Refused if a workspace would be left with no source: give it another first")
 
 	cmd.AddCommand(list, create, scan, del)
 	return subcommandGroup(cmd)

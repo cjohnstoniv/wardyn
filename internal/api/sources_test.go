@@ -29,7 +29,8 @@ type sourcesEndpointFake struct {
 	attached []string // WorkspacesAttaching answer
 	// lateAttach attaches after the handler's listing: a forced DeleteSource detaches these too.
 	lateAttach []string
-	notFound   bool // DeleteSource answer for a genuinely-absent id
+	workspaces []types.Workspace // ListWorkspaces answer
+	notFound   bool              // DeleteSource answer for a genuinely-absent id
 	deleted    *uuid.UUID
 	detached   bool
 }
@@ -56,6 +57,9 @@ func (s *sourcesEndpointFake) GetSource(_ context.Context, id uuid.UUID) (types.
 }
 func (s *sourcesEndpointFake) WorkspacesAttaching(context.Context, uuid.UUID) ([]string, error) {
 	return s.attached, nil
+}
+func (s *sourcesEndpointFake) ListWorkspaces(context.Context) ([]types.Workspace, error) {
+	return s.workspaces, nil
 }
 func (s *sourcesEndpointFake) UpdateSourceConfig(_ context.Context, id uuid.UUID, name string, reqs map[string]types.WorkspaceRequirement) (types.Source, error) {
 	for key, src := range s.lib.sources {
@@ -232,6 +236,21 @@ func TestSources_ContractRefusesIntegrationKeys(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "integrations compose at the workspace") {
 		t.Errorf("body = %s, want the tier-3-only explanation", w.Body.String())
+	}
+}
+
+// The in-use hint does not offer force where force is refused: a workspace with no other source.
+func TestSources_DeleteInUseHintNamesWorkspacesForceWouldEmpty(t *testing.T) {
+	h := newHarness(t)
+	id, other := uuid.New(), uuid.New()
+	fake := &sourcesEndpointFake{attached: []string{"only-ws", "two-ws"}, workspaces: []types.Workspace{
+		{Name: "only-ws", Attachments: []types.WorkspaceAttachment{{SourceID: &id}}},
+		{Name: "two-ws", Attachments: []types.WorkspaceAttachment{{SourceID: &id}, {SourceID: &other}}},
+		{Name: "scratch-ws", Attachments: []types.WorkspaceAttachment{{Ephemeral: true}}},
+	}}
+	w := do(t, New(baseTestConfig(h, fake)), http.MethodDelete, "/api/v1/sources/"+id.String(), adminToken, "")
+	if body := w.Body.String(); w.Code != http.StatusConflict || !strings.Contains(body, "only source of: only-ws. Give") {
+		t.Errorf("code = %d body=%s, want 409 naming only-ws as the one force would empty", w.Code, body)
 	}
 }
 
