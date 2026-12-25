@@ -84,7 +84,7 @@ var deleteLooked = func() {}
 // leaves the file where it was. rel is then moved aside in one step, onto an empty temp of its own,
 // and what was moved is looked at: a save made after the first look is moved back, never over a file
 // made since, its Trash copy is dropped, and it is errSavedLocally. Only the file the walk listed is
-// removed.
+// removed. A copy that could not take rel's own name in Trash is named to Notify.
 func (sy *Syncer) moveToTrash(rel string, walked *syncFile) error {
 	if !sy.unchangedLocally(rel, walked) {
 		return errSavedLocally
@@ -108,6 +108,9 @@ func (sy *Syncer) moveToTrash(rel string, walked *syncFile) error {
 	if !sy.unchangedLocally(aside, walked) {
 		_ = os.Remove(trash)
 		return sy.putBack(aside, rel, errSavedLocally)
+	}
+	if sy.Opts.Notify != nil && trash != filepath.Join(sy.Opts.Trash, filepath.FromSlash(rel)) {
+		fmt.Fprintf(sy.Opts.Notify, "the kept copy of %s is %s: its own name was taken there\n", Shown(rel), Shown(trash))
 	}
 	return removeIn(sy.Root, aside)
 }
