@@ -417,6 +417,8 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 		// forever (F158): no line anywhere named the bad path while heartbeats
 		// and the stats loop kept printing as if the sensor were healthy.
 		openFailStreak int
+		// drained: the renamed-away file has had its last read.
+		drained bool
 	)
 	// The first open skips to the end, so an existing large historical log is not replayed on startup. The
 	// bytes it skips are counted (sink.skipped): some may have been written while no sensor was reading.
@@ -460,7 +462,7 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 			}
 			_ = place.f.Close()
 		}
-		place = next
+		place, drained = next, false
 		slog.InfoContext(ctx, "wardyn-tetragon-ingest: opened export", slog.String("path", path), slog.Int64("offset", r.at))
 		return true
 	}
@@ -488,6 +490,12 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 		if err == io.EOF {
 			// Rotated or truncated: the new file is read from its start, however late it appears.
 			if rotated(place.opened, place.pos, path) {
+				// A renamed file may have been written to since the read above, so it is read to its end once
+				// more. One truncated in place no longer holds what was read, and is not.
+				if same, herr := place.holds(place.f); !drained && same && herr == nil {
+					drained = true
+					continue
+				}
 				reopen, resume = true, false
 				continue
 			}
