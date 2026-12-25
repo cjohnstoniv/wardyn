@@ -473,11 +473,12 @@ func (f AuditFilter) queryValues() url.Values {
 }
 
 // AuditEventsPage is AuditEvents plus the server's X-Wardyn-Truncated signal
-// and the optional filter predicates (AuditFilter): truncated=true means this
-// page did NOT reach the run's newest event (including run.complete, since
-// the per-run trail is chronological/ASC) and the caller must page forward —
-// Offset += len(events) — to see the rest. This is the fix for the audit-gap
-// where a >1000-event run's newest events could silently drop with no way for
+// and the optional filter predicates (AuditFilter): truncated=true means more
+// results follow this page in the chosen order (oldest first by default, so the
+// run's newest events, run.complete among them; with Order "desc", the older
+// ones) and the caller must page forward — Offset += len(events) — to see the
+// rest. This is the fix for the audit-gap
+// where a >1000-event run's events could silently drop with no way for
 // a caller to even detect it: AuditEvents alone (below) cannot tell "this is
 // everything" from "this is page 1 of more".
 func (c *Client) AuditEventsPage(ctx context.Context, runID uuid.UUID, filter AuditFilter, opts ...ListOpts) (events []types.AuditEvent, truncated bool, err error) {
