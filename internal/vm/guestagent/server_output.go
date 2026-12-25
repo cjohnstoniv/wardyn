@@ -20,17 +20,12 @@ const drainWait = 2 * time.Second
 // itself wrote is there to read at once, so nothing of it is left then, however slowly the session takes the rest.
 const outputIdle = 100 * time.Millisecond
 
-// outputDrainLimit is how long past its drain wait a copy may go on, for a process the exec left behind that writes
-// with no pause of outputIdle. The copy still goes on until all the exec itself wrote is sent, however slowly the
-// session takes it: until outputHeld bytes were read since, or a read waited for limitIdle.
+// outputDrainLimit is how long past its drain wait an exited exec's output may go on at all, whether a process the exec
+// left behind keeps writing or the session takes it slowly.
 var outputDrainLimit = 30 * time.Second
 
-const (
-	// outputHeld is the most a pipe or a terminal can hold of what an exited exec wrote: what an unprivileged
-	// process may raise a pipe to.
-	outputHeld = 1 << 20
-	limitIdle  = outputIdle / 10
-)
+// outputCut is what a session is told, ahead of the exit code, when its output was cut at that limit.
+const outputCut = "\r\nwardyn: the command has exited, but its output did not end. The rest was cut off.\r\n"
 
 // outputCopy copies one output of an attached exec to its session.
 type outputCopy struct {
@@ -39,8 +34,8 @@ type outputCopy struct {
 	// reading is when the read in progress began (nanoseconds since born, from 1), 0 while what a read
 	// returned is being sent, and copyCut once wait has given the copy up.
 	reading atomic.Int64
-	read    atomic.Int64 // bytes read so far
 	done    chan struct{}
+	sending bool // once wait has cut the copy: what its last read returned was still being sent
 }
 
 const copyCut = -1
@@ -58,7 +53,6 @@ func (c *outputCopy) Read(p []byte) (int, error) {
 		return 0, io.EOF // cut while the last read was being sent
 	}
 	n, err := c.r.Read(p)
-	c.read.Add(int64(n))
 	if !c.reading.CompareAndSwap(began, 0) {
 		return 0, io.EOF // cut meanwhile: the session has its exit code and takes no more
 	}
@@ -66,33 +60,45 @@ func (c *outputCopy) Read(p []byte) (int, error) {
 }
 
 // wait returns once the copy has ended, or, past until or once the session is gone, once it only waits for a process
-// the exec left behind, or past outputDrainLimit; nothing more is sent after it returns. The exec's process must have
-// exited. A session that stays and takes nothing is waited for: its exit code comes behind the output.
-func (c *outputCopy) wait(session context.Context, until time.Time) {
+// the exec left behind. At last the copy is cut whatever it does, and cut says so: some of the output may be lost. No
+// read is sent after wait returns, but one may still be on its way (sending). The exec's process must have exited.
+func (c *outputCopy) wait(session context.Context, until, last time.Time) (cut bool) {
 	t := time.NewTicker(outputIdle / 2)
 	defer t.Stop()
-	last, base := until.Add(outputDrainLimit), c.read.Load()
 	for {
 		select {
 		case <-c.done:
-			return
+			return false
 		case <-t.C:
 		}
-		limit := time.Now().After(last)
-		if limit && c.read.Load()-base >= outputHeld {
-			if c.reading.Swap(copyCut) == 0 {
-				<-c.done // a send is in progress: the next read ends the copy
-			}
-			return
-		}
-		wait := outputIdle
-		if limit {
-			wait = limitIdle
-		}
 		began := c.reading.Load()
-		idle := began > 0 && time.Since(c.born)-time.Duration(began) >= wait
+		idle := began > 0 && time.Since(c.born)-time.Duration(began) >= outputIdle
 		if idle && (time.Now().After(until) || session.Err() != nil) && c.reading.CompareAndSwap(began, copyCut) {
-			return
+			return false
+		}
+		if time.Now().After(last) {
+			c.sending = c.reading.Swap(copyCut) == 0
+			return true
 		}
 	}
+}
+
+// drain waits for the copies of an exited exec's output, and tells a session whose output was cut, on the stream
+// notice. A session that does not take what is left to send, the exit code included, within drainWait of the cut has
+// its stream reset: it gets an error in place of the exit code.
+func (f *frameWriter) drain(session context.Context, copies []*outputCopy, notice byte) {
+	until, cut := time.Now().Add(drainWait), false
+	for _, c := range copies {
+		cut = c.wait(session, until, until.Add(outputDrainLimit)) || cut
+	}
+	if !cut {
+		return
+	}
+	_ = f.rc.SetWriteDeadline(time.Now().Add(drainWait))
+	for _, c := range copies {
+		if c.sending {
+			<-c.done
+		}
+	}
+	_ = f.frame(notice, []byte(outputCut))
 }

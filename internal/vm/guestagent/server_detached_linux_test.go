@@ -135,6 +135,44 @@ func TestAttachedExecDoesNotWaitForAProcessLeftBehind(t *testing.T) {
 	}
 }
 
+// A process left behind that never stops writing puts the exit code off by the drain limit only, and the session is
+// told its output was cut. A session that takes nothing past that is ended with an error, not kept open.
+func TestAttachedExecOutputIsCutAtTheDrainLimit(t *testing.T) {
+	orig := outputDrainLimit
+	outputDrainLimit = 200 * time.Millisecond
+	t.Cleanup(func() { outputDrainLimit = orig })
+	c := newRig(t).client(t)
+	for _, tc := range []struct{ tty, stalled bool }{{false, false}, {true, false}, {false, true}} {
+		s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; yes & exit 3`}, TTY: tc.tty})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.stalled {
+			time.Sleep(2*drainWait + outputDrainLimit + time.Second)
+		}
+		start := time.Now()
+		stderr := make(chan []byte, 1)
+		go func() { b, _ := io.ReadAll(s.Stderr); stderr <- b }()
+		out, _ := io.ReadAll(s.Stdout)
+		code, err := s.Wait()
+		took := time.Since(start)
+		s.Close()
+		told := strings.Contains(string(<-stderr), outputCut)
+		if tc.tty {
+			told = strings.HasSuffix(string(out), outputCut)
+		}
+		if tc.stalled {
+			if err == nil || took > time.Second {
+				t.Errorf("stalled session: exit %d, %v %v after it read on; want an error at once", code, err, took)
+			}
+			continue
+		}
+		if err != nil || code != 3 || !told || took > drainWait+3*time.Second {
+			t.Errorf("tty %v: exit %d, %v after %v, told of the cut %v; want 3 and a notice about %v after the exit", tc.tty, code, err, took, told, drainWait+outputDrainLimit)
+		}
+	}
+}
+
 func TestDetachedExecGetsATerminalWhenAskedFor(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")
