@@ -120,6 +120,8 @@ export interface LaunchedState {
   owner: string;
   /** The draft was edited while the create was out, so Launched leaves it as it is. */
   keepDraft?: boolean;
+  /** Review of the kept draft, with the template or run it was seeded from, which the Launched URL drops. */
+  draftHref?: string;
 }
 /** Launched state from another person (Back into their entry) is never shown. */
 const foreignLaunched = (state: unknown, principal: string): boolean => {
@@ -230,14 +232,16 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
   }, [requestLeave, navigate]);
   // The draft lives as long as New Run is open on the same seed, so moving between its own screens (Back,
   // Forward) loses nothing; a move to another template or run would seed over it.
+  // The Launched URL names no template or run, so a draft kept under it is still the one that was seeded last.
+  const heldKey = screenOf(parsed.location) === "launched" ? seeded.key : key;
   const staysWithDraft = React.useCallback(
     (href: string) => {
       const url = new URL(href, window.location.origin);
       const to = parseNewRunSearch(url.searchParams);
       // The launched screen starts a fresh draft, so landing there loses this one.
-      return url.pathname.endsWith(NEW_RUN_PATH) && to.location.screen !== "launched" && seedKey({ template: to.template, again: to.again }) === key;
+      return url.pathname.endsWith(NEW_RUN_PATH) && to.location.screen !== "launched" && seedKey({ template: to.template, again: to.again }) === heldKey;
     },
-    [key],
+    [heldKey],
   );
   useUnsavedGuard("new-run-flow", isDirty(draft), () =>
     [draft.launch.title, draft.launch.description, draft.intent.workload?.task, draft.doc?.text].filter(Boolean).join("\n\n"), staysWithDraft);
