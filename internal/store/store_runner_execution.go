@@ -266,21 +266,26 @@ func (s PG) RunnerExecutionOf(ctx context.Context, runID uuid.UUID) (RunnerExecu
 // heartbeat, which is never older than the execution (BeginRunnerExecution). A dispatcher silent that long is gone
 // (RunWatcherFresh), and a runner records a sandbox before it creates it, so a hand-off the runner took is in that
 // inventory. A run with a sandbox, or an execution that is bound or that an exit or a runner action names, is never
-// unsent; nor is one whose runner has not reported since. ask is true when only that report is missing: the dispatcher
-// is silent and the inventory lacks the run but began too early to say so, and a session that lasts sends no other.
-func (s PG) RunnerExecutionUnsent(ctx context.Context, runID uuid.UUID, silentFor time.Duration) (unsent, ask bool, err error) {
-	err = s.Pool.QueryRow(ctx, `SELECT i.created_at > a.watcher_heartbeat + $2::interval FROM runner_executions e
+// unsent; nor is one whose runner has not reported since. ask is not uuid.Nil when only that report is missing: the
+// dispatcher is silent and the inventory lacks the run but began too early to say so, and ask, the session it is of,
+// sends no other while it lasts.
+func (s PG) RunnerExecutionUnsent(ctx context.Context, runID uuid.UUID, silentFor time.Duration) (unsent bool, ask uuid.UUID, err error) {
+	var session uuid.UUID
+	err = s.Pool.QueryRow(ctx, `SELECT i.created_at > a.watcher_heartbeat + $2::interval, i.session_id FROM runner_executions e
 		JOIN agent_runs a ON a.id=e.run_id AND a.runner_id=e.runner_id
 		JOIN runner_inventories i ON i.runner_id=e.runner_id
 		WHERE e.run_id=$1 AND e.exec_id='' AND a.sandbox_ref=''
 		AND i.complete AND a.watcher_heartbeat < now() - $2::interval
 		AND NOT EXISTS (SELECT 1 FROM runner_inventory_observations o WHERE o.runner_id=i.runner_id AND o.run_id=e.run_id)
 		AND NOT EXISTS (SELECT 1 FROM runner_execution_exits x WHERE x.run_id=e.run_id)
-		AND NOT EXISTS (SELECT 1 FROM runner_pending_actions p WHERE p.run_id=e.run_id)`, runID, silentFor.String()).Scan(&unsent)
+		AND NOT EXISTS (SELECT 1 FROM runner_pending_actions p WHERE p.run_id=e.run_id)`, runID, silentFor.String()).Scan(&unsent, &session)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+		return false, uuid.Nil, nil
 	}
-	return unsent, err == nil && !unsent, err
+	if err != nil || unsent {
+		return unsent, uuid.Nil, err
+	}
+	return false, session, nil
 }
 
 // RunTokenRenewedAt is the run's token renewal stamp, the one the lapsed-token sweep reads.
