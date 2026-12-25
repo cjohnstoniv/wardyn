@@ -949,10 +949,11 @@ jobs:
   # Each published agent image, pulled by its index digest from the registry it was just pushed to, runs on a real
   # node with a read-only root filesystem and the writable mounts of its recipe, its home copied from the image
   # (test/conformance/readonly_root_k8s_test.go, TestConformanceK8sReadOnlyRoot). wardynd and wardyn-runnerd are built
-  # only after every image here passed, so the digests they stamp name images that ran this way. The job is never
-  # skipped: a dry run pushed nothing, so its steps only say that.
+  # only after every image here passed, so the digests they stamp name images that ran this way. Each image runs on an
+  # amd64 and an arm64 runner, because the list stamps both platforms' digests. The job is never skipped: a dry run
+  # pushed nothing, so its steps only say that.
   readonly-conformance:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ matrix.runner }}
     needs: [preflight-green, proxy-image, agent-images, agent-ro-digests]
     if: needs.preflight-green.outputs.path == 'build'
     timeout-minutes: 40
@@ -965,6 +966,7 @@ jobs:
       fail-fast: false
       matrix:
         name: [agent-base, agent-codex-cli, agent-aws-sso]
+        runner: [ubuntu-26.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: plan
@@ -1008,8 +1010,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # The pinned binary is linux-amd64 only; on the arm64 runner kind-action fetches its own.
       - uses: ./.github/actions/kind-binary
-        if: steps.plan.outputs.run == 'true'
+        if: steps.plan.outputs.run == 'true' && runner.arch == 'X64'
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         if: steps.plan.outputs.run == 'true'
         with:
