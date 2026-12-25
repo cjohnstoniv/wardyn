@@ -562,6 +562,80 @@ func TestSync_AFileChangingDuringAPull(t *testing.T) {
 			if got := c.opens.Load(); tc.opens != 0 && got != tc.opens {
 				t.Errorf("%d opens, want %d", got, tc.opens)
 			}
+			// What was recorded is what was installed: a sandbox no one edited again has nothing more to bring.
+			if strings.HasPrefix(tc.name, "settles") {
+				if again := pass(t, sy); !again.Empty() {
+					t.Errorf("a second pass = %+v", again)
+				}
+			}
+		})
+	}
+}
+
+// editOnStat runs edit once, just before the client's first lstat after it opened a file.
+type editOnStat struct {
+	net.Conn
+	opened, done atomic.Bool
+	edit         func()
+}
+
+func (c *editOnStat) Write(b []byte) (int, error) {
+	const openRequest, lstatRequest = 3, 7 // SSH_FXP_OPEN and SSH_FXP_LSTAT
+	if len(b) > 4 {
+		if b[4] == openRequest {
+			c.opened.Store(true)
+		}
+		if b[4] == lstatRequest && c.opened.Load() && c.done.CompareAndSwap(false, true) {
+			c.edit()
+		}
+	}
+	return c.Conn.Write(b)
+}
+
+// A file appended to after it was read to its end is not counted as brought back whole: what was read is
+// installed and the file is listed, and one that read as empty is read again rather than installed.
+func TestSync_AFileGrowingAfterItWasRead(t *testing.T) {
+	const tail = "the result\n"
+	for _, tc := range []struct {
+		name, listed, want string
+		runner, short      bool
+	}{
+		{"a part was read", "a log line\n", "a log line\n", false, true},
+		{"a part was read, on a runner pass", "a log line\n", "a log line\n", true, true},
+		{"nothing was read", "", tail, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sy, box, root := pipeSyncer(t, true)
+			sy.Opts.RunnerPass = tc.runner
+			putSyncFile(t, filepath.Join(root, "a.txt"), "first", 0o644)
+			pass(t, sy)
+			near, far := net.Pipe()
+			srv, err := sftp.NewServer(far)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.Serve() }()
+			b := filepath.Join(box, "a.txt")
+			putSyncFile(t, b, tc.listed, 0o644)
+			c := &editOnStat{Conn: near, edit: func() { putSyncFile(t, b, tc.listed+tail, 0o644) }}
+			if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sy.Client.Close() })
+			rep := pass(t, sy)
+			if got := getSyncFile(t, filepath.Join(root, "a.txt")); got != tc.want {
+				t.Errorf("laptop = %q, want %q (report %+v)", got, tc.want, rep)
+			}
+			if listed := len(rep.Refused) == 1; listed != tc.short {
+				t.Errorf("refused = %+v, want listed %v", rep.Refused, tc.short)
+			}
+			if owed := rep.Unsynced == 1 && rep.NotPreserved != ""; owed != (tc.short && tc.runner) {
+				t.Errorf("unsynced %d, not preserved %q", rep.Unsynced, rep.NotPreserved)
+			}
+			pass(t, sy)
+			if got := getSyncFile(t, filepath.Join(root, "a.txt")); got != tc.listed+tail {
+				t.Errorf("laptop after the next pass = %q, want %q", got, tc.listed+tail)
+			}
 		})
 	}
 }

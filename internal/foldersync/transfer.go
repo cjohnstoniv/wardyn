@@ -176,11 +176,11 @@ func (sy *Syncer) pull(ctx context.Context, rel string, r os.FileInfo, walked *s
 		err     error
 	)
 	for try := 1; ; try++ {
-		if tmpName, tmp, now, err = sy.fetchListed(ctx, rel, rel, r, mode, rep, pulled); now == nil {
+		if tmpName, tmp, now, err = sy.fetchListed(ctx, rel, rel, r, mode, rep, pulled); tmp != nil || now == nil {
 			break
 		}
 		if try == pullTries || rep.discarded > sy.Opts.MaxPullBytes || !now.Mode().IsRegular() {
-			sy.refuseChanged(rep, rel)
+			sy.refuseChanged(rep, rel, "changed while syncing")
 			return nil
 		}
 		select {
@@ -193,6 +193,7 @@ func (sy *Syncer) pull(ctx context.Context, rel string, r os.FileInfo, walked *s
 	if tmp == nil {
 		return err
 	}
+	r = now // the listing the bytes match, which a read of a grown file may have moved on from r
 	defer removeIn(sy.Root, tmpName)
 	defer tmp.Close()
 	// Synced before the re-check, so a save made while the bytes reach the disk is still seen.
@@ -240,8 +241,9 @@ const (
 	pullRetryWait = 200 * time.Millisecond
 )
 
-func (sy *Syncer) refuseChanged(rep *Report, rel string) {
-	rep.refuse(rel, "changed while syncing")
+// refuseChanged lists rel, not brought back whole because the sandbox changed it while it was read.
+func (sy *Syncer) refuseChanged(rep *Report, rel, reason string) {
+	rep.refuse(rel, reason)
 	if sy.Opts.RunnerPass {
 		rep.unsynced(rel)
 		rep.notPreserved("bring back " + rel + ": it changed while it was read")
@@ -251,8 +253,8 @@ func (sy *Syncer) refuseChanged(rep *Report, rel string) {
 // fetch is fetchListed for a caller that records r: a file that did not stay as listed is refused.
 func (sy *Syncer) fetch(ctx context.Context, rel, dst string, r os.FileInfo, mode fs.FileMode, rep *Report, pulled *int64) (string, *os.File, error) {
 	tmpName, tmp, now, err := sy.fetchListed(ctx, rel, dst, r, mode, rep, pulled)
-	if now != nil {
-		sy.refuseChanged(rep, rel)
+	if tmp == nil && now != nil {
+		sy.refuseChanged(rep, rel, "changed while syncing")
 	}
 	return tmpName, tmp, err
 }
@@ -260,6 +262,7 @@ func (sy *Syncer) fetch(ctx context.Context, rel, dst string, r os.FileInfo, mod
 // fetchListed copies the sandbox's rel into a new temp file beside dst, with mode and the sandbox's
 // mtime, within the pull budget. The reads that are thrown away have as much again. A nil file is a refusal
 // (in rep), the returned error, or a file that shrank or changed since r listed it, returned as now.
+// With a file, now is the listing to record it by: the one after the read when it has the size read, else r.
 func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInfo, mode fs.FileMode, rep *Report, pulled *int64) (_ string, _ *os.File, now os.FileInfo, _ error) {
 	allowed := sy.pullAllowed(*pulled)
 	switch {
@@ -288,7 +291,6 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 	if err == nil && n <= allowed {
 		now, serr = sy.Client.Lstat(path.Join(sy.Opts.Remote, rel))
 	}
-	mt := r.ModTime()
 	switch {
 	case err != nil:
 		err = sy.keptFailed(ctx, rep, rel, "copy into the laptop", err) // the read or the write
@@ -299,14 +301,19 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 	case !now.Mode().IsRegular() || (n != r.Size() || remoteSide(now) != remoteSide(r)) && !sy.grewOnly(rel, tmp, n, r, now):
 		// Short or rewritten since it was listed: the bytes may be part of a file.
 	default:
-		now = nil
 		if err = tmp.Chmod(mode); err != nil {
-			err = sy.keptFailed(ctx, rep, rel, "set the local mode", err)
+			now, err = nil, sy.keptFailed(ctx, rep, rel, "set the local mode", err)
 			break
 		}
-		_ = chtimesIn(sy.Root, tmpName, mt, mt)
+		if n < now.Size() {
+			sy.refuseChanged(rep, rel, "still growing: only its first part was brought back")
+		}
+		if n != now.Size() {
+			now = r
+		}
+		_ = chtimesIn(sy.Root, tmpName, now.ModTime(), now.ModTime())
 		*pulled += n
-		return tmpName, tmp, nil, nil
+		return tmpName, tmp, now, nil
 	}
 	_ = tmp.Close()
 	_ = removeIn(sy.Root, tmpName)
@@ -315,9 +322,10 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 }
 
 // grewOnly reports whether rel, listed as r and now as now, was only appended to, as a log is: the n
-// bytes read into tmp are at least those listed and are still its first n.
+// bytes read into tmp are at least those listed and are still its first n. No bytes at all is no such
+// part: an empty file is never installed for one that has since been written.
 func (sy *Syncer) grewOnly(rel string, tmp *os.File, n int64, r, now os.FileInfo) bool {
-	if n < r.Size() || now.Size() <= r.Size() || now.Size() < n {
+	if n == 0 || n < r.Size() || now.Size() <= r.Size() || now.Size() < n {
 		return false
 	}
 	sum, ok := sumOf(tmp, n)
