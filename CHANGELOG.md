@@ -66,7 +66,7 @@ migration. Read "Before you upgrade", because a few scripts and refusals changed
 **Audit and telemetry**
 
 - The proxy sends batches of egress decisions again that were refused while a run's token had lapsed. It can keep its own batches in a spool while there is room.
-- Rows waiting in the audit spool are read again when another process has emptied and refilled its file. Before, some could be skipped. The server's log says when a replaced file may have held waiting rows.
+- The server notices many more cases in which another process has emptied and refilled the audit spool file, and reads the waiting rows again. The server's log says when a replaced file may have held waiting rows.
 - Kernel events written just before an export file is rotated are read.
 - An elevation that expires keeps its approval's id when the approval cannot be read.
 - `-migrate-only` and other maintenance modes work with `pool_min_conns` in the database URL.

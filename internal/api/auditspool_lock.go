@@ -155,9 +155,9 @@ func (a *AuditSpool) restoreDeleted(size int64) error {
 	if err := a.stageRewrite(tf, nil, from, size); err != nil {
 		return err
 	}
-	if err := a.resetSpoolCursor(); err != nil { // it describes the deleted file
-		return err
-	}
+	// It describes the deleted file. One that cannot be reset is logged and does not keep the waiting events unnamed:
+	// they would go with this process, while a cursor is trusted only over the bytes it was saved for.
+	_ = a.resetSpoolCursor()
 	log := slog.With(slog.String("path", a.path), slog.Int64("waiting_bytes", size-from))
 	err = os.Link(tmp, a.path) // not a rename, which would replace a spool made meanwhile
 	if err != nil && !errors.Is(err, fs.ErrExist) {

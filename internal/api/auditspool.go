@@ -724,6 +724,7 @@ func (a *AuditSpool) compact(head [][]byte, tailStart, size int64) error {
 	}
 	if err != nil {
 		tf.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	_, _ = a.f.WriteString(spoolMovedMark)
