@@ -122,20 +122,24 @@ export function FleetCapacityCard() {
   const [failMessage, setFailMessage] = React.useState<string | undefined>();
   const [showAll, setShowAll] = React.useState(false);
 
-  const load = React.useCallback(
-    () =>
-      runsApi.getAdminRunCapacity().then(
-        (d) => {
-          setData(d);
-          setFailed(false);
-        },
-        (e) => {
-          setFailMessage(failureSentence(e));
-          setFailed(true);
-        },
-      ),
-    [],
-  );
+  // Only the newest read answers: the mount read is outside usePoll's own guard, so a slow one can still be out when a
+  // refocus starts the next.
+  const newest = React.useRef(0);
+  const load = React.useCallback(() => {
+    const mine = ++newest.current;
+    return runsApi.getAdminRunCapacity().then(
+      (d) => {
+        if (mine !== newest.current) return;
+        setData(d);
+        setFailed(false);
+      },
+      (e) => {
+        if (mine !== newest.current) return;
+        setFailMessage(failureSentence(e));
+        setFailed(true);
+      },
+    );
+  }, []);
 
   React.useEffect(() => {
     if (securityOperator) void load();
@@ -177,12 +181,14 @@ export function FleetCapacityCard() {
     : "";
 
   return (
-    <CollapsibleCard title={FC.TITLE} summary={summary} testId="fleet-capacity-card" className="mb-4">
+    <div className="mb-4">
+    {/* Outside the body, so a collapsed card says its figures are old too. */}
+    {data && failed && <StaleNote onRetry={load} />}
+    <CollapsibleCard title={FC.TITLE} summary={summary} testId="fleet-capacity-card">
       {!data ? (
         failed && <ErrorState message={failMessage} onRetry={load} as="h4" />
       ) : (
         <div className="space-y-3 text-body">
-          {failed && <StaleNote onRetry={load} />}
           <p className="text-muted-foreground">{FC.LEDE}</p>
           <div>
             <p data-testid="fleet-capacity-states">{stateLine}</p>
@@ -271,5 +277,6 @@ export function FleetCapacityCard() {
         </div>
       )}
     </CollapsibleCard>
+    </div>
   );
 }

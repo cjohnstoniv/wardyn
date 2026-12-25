@@ -119,6 +119,21 @@ describe("FleetCapacityCard", () => {
     expect(getMock).toHaveBeenCalledTimes(2);
   });
 
+  it("says a collapsed card's figures are old, and a slow first read does not replace a newer one", async () => {
+    let first!: (r: RunCapacityResponse) => void;
+    getMock.mockReturnValueOnce(new Promise((resolve) => (first = resolve))).mockResolvedValueOnce(response());
+    renderCard();
+    document.dispatchEvent(new Event("visibilitychange"));
+    const summary = (await screen.findByTestId("fleet-capacity-card-summary")).textContent;
+    first(response({ states: {}, by_runner: {} }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByTestId("fleet-capacity-card-summary").textContent).toBe(summary);
+    getMock.mockRejectedValue(new HttpError(500, "boom", "load_failed"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await screen.findByText(STALE_NOTE)).toBeInTheDocument();
+    expect(screen.queryByTestId("fleet-capacity-states")).toBeNull();
+  });
+
   it("collapsed summary says configured reservations and the unknown count", async () => {
     getMock.mockResolvedValue(response());
     renderCard();
