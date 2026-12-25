@@ -44,6 +44,7 @@ const RUN_PAGE: Record<keyof typeof MAC_WINDOW, [id: string, actual: string, can
   notOpened: ["W2-12", MAC_WINDOW.notOpened, "The window didn't open when the run started."],
   background: ["W-12", MAC_WINDOW.background, "This is a background run. What you type in the window goes into it."],
   watchLine: ["watch line", MAC_WINDOW.watchLine, "In the browser you can watch, not type or click. To work in it, open the window on the Mac."],
+  unconfirmed: ["no server sentence", MAC_WINDOW.unconfirmed, "Wardyn couldn't check whether the window can be opened."],
   thisMac: ["runner fallback", MAC_WINDOW.thisMac, "the run's Mac"],
 };
 

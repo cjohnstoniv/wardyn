@@ -21,7 +21,7 @@ describe("useDemoRuns end", () => {
   it("says the run may still be ending when no answer came", async () => {
     killRun.mockRejectedValueOnce(new HttpError(TIMEOUT_STATUS, "no answer"));
     const { result } = renderHook(() => useDemoRuns());
-    await act(() => result.current.end({ id: "d" } as Parameters<typeof result.current.end>[0], "run-1"));
+    await act(() => result.current.end({ id: "d" } as unknown as Parameters<typeof result.current.end>[0], "run-1"));
     expect(toast.info).toHaveBeenCalledWith(END_RESULT_UNKNOWN);
     expect(toast.error).not.toHaveBeenCalled();
   });
