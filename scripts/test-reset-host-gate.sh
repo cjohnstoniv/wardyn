@@ -322,6 +322,8 @@ for tool in flock perl; do
 done
 
 # run_lockless NAME MODE TOOLS: cmd_reset where TOOLS=none hides flock and perl, or the lock file has MODE.
+# TOOLS=broken is a flock that fails for another reason than a holder; needs-write is one that, as on NFS, fails on
+# a descriptor it cannot write.
 run_lockless() {
   local name="$1" mode="$2" tools="$3" rc=0
   local calllog="${WORK}/calls-${name}" out="${WORK}/out-${name}" home="${WORK}/home-${name}"
@@ -332,6 +334,8 @@ run_lockless() {
     set -euo pipefail
     HOME="${home}"
     [ "${tools}" != none ] || command() { case "$*" in "-v flock" | "-v perl") return 1 ;; *) builtin command "$@" ;; esac; }
+    [ "${tools}" != broken ] || flock() { return 65; }
+    [ "${tools}" != needs-write ] || flock() { echo 2>/dev/null >&9 || return 65; }
     docker() { echo "docker $*" >> "${calllog}"; case "$*" in *" config") echo "name: compose" ;; esac; }
     # shellcheck source=/dev/null
     . "${FUNCS}"
@@ -342,7 +346,13 @@ run_lockless() {
     cmd_reset < /dev/null
   ) > "${out}" 2>&1 || rc=$?
   if grep -q 'setup or reset is running' "${out}"; then fail "${name}: it says another run holds the lock: $(cat "${out}")"; fi
-  if [ "${tools}" = none ]; then
+  if [ "${tools}" = needs-write ]; then
+    [ "${rc}" = 0 ] || fail "${name}: exit ${rc}: $(cat "${out}")"
+  elif [ "${tools}" = broken ]; then
+    [ "${rc}" != 0 ] || fail "${name}: it went on without the lock: $(cat "${out}")"
+    grep -qF 'the lock command failed (exit 65)' "${out}" || fail "${name}: it did not say the lock failed: $(cat "${out}")"
+    if grep -qE ' down |cmd_up' "${calllog}"; then fail "${name}: something was removed: $(cat "${calllog}")"; fi
+  elif [ "${tools}" = none ]; then
     [ "${rc}" = 0 ] || fail "${name}: exit ${rc}: $(cat "${out}")"
     [ "$(grep -c 'No lock is available' "${out}")" = 1 ] || fail "${name}: it did not warn exactly once: $(cat "${out}")"
     grep -q '^cmd_up$' "${calllog}" || fail "${name}: it did not carry on: $(cat "${out}")"
@@ -355,6 +365,8 @@ run_lockless() {
   echo "ok  ${name}"
 }
 run_lockless "no-flock-and-no-perl-warns-once-and-carries-on" "" none
+run_lockless "a-lock-that-fails-is-not-called-another-run" "" broken
+run_lockless "the-lock-file-is-opened-for-writing-when-it-can-be" "" needs-write
 if [ "$(id -u)" = 0 ]; then
   echo "skip a-lock-file-that-cannot-be-read-is-named: root reads any file"
 else
