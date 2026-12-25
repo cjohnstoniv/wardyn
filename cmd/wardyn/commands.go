@@ -746,72 +746,6 @@ func parseDecisionUntil(s string) (time.Time, error) {
 	return t, nil
 }
 
-// logTail follows a run's audit-event stream across repeated polls for
-// runLogsCmd. What it keeps is the set of events already printed, never a
-// position: a time filter misses an event the daemon stored late (a spooled
-// event keeps the time it was stamped with), and an offset into the trail runs
-// ahead when retention drops its oldest rows between polls and skips the next
-// event for good. Each poll instead reads the trail newest first, which only
-// ever gains rows at the front and loses them at the far end, and stops at the
-// first event it printed before: everything past that point is older and was
-// printed with it.
-// It keeps the newest logTailSeenMax printed ids: the trail is read newest first and only gains rows at the front, so the newest event printed is always among them, and a long follow stays bounded.
-type logTail struct {
-	seen  map[uuid.UUID]bool
-	order []uuid.UUID // seen's ids, oldest printed first
-}
-
-// logTailSeenMax is how many printed ids a follow keeps: the server's per-run page cap.
-const logTailSeenMax = 1000
-
-// logFetch reads one page of a run's audit trail newest first, from offset events in.
-type logFetch func(offset int) (page []types.AuditEvent, truncated bool, err error)
-
-// poll returns the events no earlier poll returned, oldest first, and marks them. A truncated page is the
-// server's per-run cap (1000 events), not the end of the trail: it pages on until it reaches an event it has
-// seen or the end of the trail. An event that appears on two pages because rows were appended between them is
-// returned once.
-func (t *logTail) poll(fetch logFetch) ([]types.AuditEvent, error) {
-	if t.seen == nil {
-		t.seen = map[uuid.UUID]bool{}
-	}
-	var fresh []types.AuditEvent // newest first
-	got := map[uuid.UUID]bool{}
-	for offset := 0; ; {
-		page, truncated, err := fetch(offset)
-		if err != nil {
-			return nil, err
-		}
-		reached := false
-		for _, e := range page {
-			if t.seen[e.ID] {
-				reached = true
-				break
-			}
-			if !got[e.ID] {
-				got[e.ID] = true
-				fresh = append(fresh, e)
-			}
-		}
-		if reached || !truncated || len(page) == 0 {
-			break
-		}
-		offset += len(page)
-	}
-	slices.Reverse(fresh)
-	for _, e := range fresh {
-		t.seen[e.ID] = true
-		t.order = append(t.order, e.ID)
-	}
-	if over := len(t.order) - logTailSeenMax; over > 0 {
-		for _, id := range t.order[:over] {
-			delete(t.seen, id)
-		}
-		t.order = slices.Clone(t.order[over:])
-	}
-	return fresh, nil
-}
-
 // runMissing says whether the server answered a run read with 404.
 func runMissing(err error) bool {
 	var apiErr *sdk.APIError
@@ -874,13 +808,7 @@ only at the end.`,
 				}
 			}
 			var tail logTail
-			// Polls taken AFTER the run was first seen terminal. The completion
-			// watcher flips the state BEFORE finalizeRunTail writes run.complete,
-			// and the revoke/teardown audits land after that again — so stopping
-			// on the first terminal read drops the completion line this command
-			// promises. Bounded: two extra polls, and it stops as soon as one
-			// comes back with nothing new.
-			drains := 0
+			var end followEnd
 			wait := interval
 			for later := false; ; later = true {
 				newEvents, err := tail.poll(func(offset int) ([]types.AuditEvent, bool, error) {
@@ -889,8 +817,12 @@ only at the end.`,
 				if err != nil {
 					return err
 				}
+				if !follow { // a server too old for ?order=desc answered oldest first, and poll reversed it
+					slices.SortStableFunc(newEvents, func(a, b types.AuditEvent) int { return a.Time.Compare(b.Time) })
+				}
 				for _, e := range newEvents {
 					fmt.Fprintln(cmd.OutOrStdout(), logLine(e))
+					end.see(e)
 				}
 				fresh := len(newEvents)
 				if !follow {
@@ -903,11 +835,11 @@ only at the end.`,
 				if err != nil {
 					return err
 				}
-				if run.State.IsTerminal() {
-					if drains >= 2 || (drains > 0 && fresh == 0) {
-						return nil
+				if end.done(run.State, fresh) {
+					if end.owed(run.State) {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: the run ended but no completion line arrived; check again with 'wardyn run logs --follow=false %s'\n", id)
 					}
-					drains++
+					return nil
 				}
 				// A quiet run is read less often (logsMaxInterval at most); anything new, or its end, returns to --interval.
 				wait = nextLogsWait(wait, interval, fresh, run.State.IsTerminal())

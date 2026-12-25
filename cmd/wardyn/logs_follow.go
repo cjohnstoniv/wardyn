@@ -7,9 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -74,4 +78,107 @@ func nextLogsWait(last, interval time.Duration, fresh int, ended bool) time.Dura
 		return interval
 	}
 	return min(2*last, max(interval, logsMaxInterval))
+}
+
+// logTail follows a run's audit-event stream across repeated polls for
+// runLogsCmd. What it keeps is the set of events already printed, never a
+// position: a time filter misses an event the daemon stored late (a spooled
+// event keeps the time it was stamped with), and an offset into the trail runs
+// ahead when retention drops its oldest rows between polls and skips the next
+// event for good. Each poll instead reads the trail newest first, which only
+// ever gains rows at the front and loses them at the far end, and stops at the
+// first event it printed before: everything past that point is older and was
+// printed with it.
+// It keeps the newest logTailSeenMax printed ids: the trail is read newest first and only gains rows at the front, so the newest event printed is always among them, and a long follow stays bounded.
+type logTail struct {
+	seen  map[uuid.UUID]bool
+	order []uuid.UUID // seen's ids, oldest printed first
+}
+
+// logTailSeenMax is how many printed ids a follow keeps: the server's per-run page cap.
+const logTailSeenMax = 1000
+
+// logFetch reads one page of a run's audit trail newest first, from offset events in.
+type logFetch func(offset int) (page []types.AuditEvent, truncated bool, err error)
+
+// poll returns the events no earlier poll returned, oldest first, and marks them. A truncated page is the
+// server's per-run cap (1000 events), not the end of the trail: it pages on until it reaches an event it has
+// seen or the end of the trail. An event that appears on two pages because rows were appended between them is
+// returned once.
+func (t *logTail) poll(fetch logFetch) ([]types.AuditEvent, error) {
+	if t.seen == nil {
+		t.seen = map[uuid.UUID]bool{}
+	}
+	var fresh []types.AuditEvent // newest first
+	got := map[uuid.UUID]bool{}
+	for offset := 0; ; {
+		page, truncated, err := fetch(offset)
+		if err != nil {
+			return nil, err
+		}
+		reached := false
+		for _, e := range page {
+			if t.seen[e.ID] {
+				reached = true
+				break
+			}
+			if !got[e.ID] {
+				got[e.ID] = true
+				fresh = append(fresh, e)
+			}
+		}
+		if reached || !truncated || len(page) == 0 {
+			break
+		}
+		offset += len(page)
+	}
+	slices.Reverse(fresh)
+	for _, e := range fresh {
+		t.seen[e.ID] = true
+		t.order = append(t.order, e.ID)
+	}
+	if over := len(t.order) - logTailSeenMax; over > 0 {
+		for _, id := range t.order[:over] {
+			delete(t.seen, id)
+		}
+		t.order = slices.Clone(t.order[over:])
+	}
+	return fresh, nil
+}
+
+// followEnd says when a follow of a finished run stops. The run turns terminal BEFORE its completion row is
+// written, and the revoke/teardown rows land after that again: two more reads (one, if it brings nothing new),
+// and for a run that completed or failed, further reads until the completion row is seen or completionWait ends.
+type followEnd struct {
+	drains int
+	since  time.Time      // the first read that found the run terminal
+	row    completionFold // the run.complete rows printed
+	other  bool           // the run was ended by the reconciler, whose run.reconcile row stands for run.complete
+}
+
+func (f *followEnd) see(e types.AuditEvent) {
+	switch {
+	case e.Action == "run.complete":
+		f.row.add(e)
+	case e.Action == "run.reconcile" && e.Outcome == "success":
+		f.other = true
+	}
+}
+
+// owed is whether the completion row is still to come. A killed or stopped run need not have one.
+func (f *followEnd) owed(state types.RunState) bool {
+	return (state == types.RunCompleted || state == types.RunFailed) && !f.other && f.row.kind == completionAbsent
+}
+
+// done is asked after each read, with how many events it printed.
+func (f *followEnd) done(state types.RunState, fresh int) bool {
+	if !state.IsTerminal() {
+		return false
+	}
+	if f.since.IsZero() {
+		f.since = time.Now()
+	}
+	drained := f.drains >= 2 || (f.drains > 0 && fresh == 0)
+	f.drains++
+	return drained && (!f.owed(state) || time.Since(f.since) >= completionWait)
 }

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,5 +220,87 @@ func TestLogsCmd_FollowRefusesAServerOlderThan094(t *testing.T) {
 	srv := f.serve(t, runID)
 	if out, err := followFor(t, srv, runID, "--follow=false"); err != nil || strings.Count(out, "egress.decision") != 2 {
 		t.Errorf("--follow=false against 0.9.3: %v\n%s", err, out)
+	}
+}
+
+// shortCompletionWait keeps a follow of a finished run with no completion row from waiting the real limit.
+func shortCompletionWait(t *testing.T) {
+	t.Helper()
+	old := completionWait
+	completionWait = 20 * time.Millisecond
+	t.Cleanup(func() { completionWait = old })
+}
+
+// The completion row can land well after the run turned terminal: a follow reads on until it does, and warns when
+// the limit ends first.
+func TestLogsCmd_FollowWaitsForTheCompletionLine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   int // the read that finds run.complete; 0 never
+	}{{"written late", 6}, {"never written", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := completionWait
+			completionWait = 10 * time.Second
+			t.Cleanup(func() { completionWait = old })
+			if tc.at == 0 {
+				shortCompletionWait(t)
+			}
+			runID := uuid.New()
+			var reads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if !strings.HasPrefix(r.URL.Path, "/api/v1/audit") {
+					_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunCompleted})
+					return
+				}
+				page := []types.AuditEvent{}
+				if int(reads.Add(1)) == tc.at {
+					page = append(page, types.AuditEvent{ID: uuid.New(), Time: time.Now(), Action: "run.complete", Outcome: "success"})
+				}
+				_ = json.NewEncoder(w).Encode(page)
+			}))
+			t.Cleanup(srv.Close)
+			root := rootCmd()
+			var out, errOut strings.Builder
+			root.SetOut(&out)
+			root.SetErr(&errOut)
+			root.SetArgs([]string{"run", "logs", runID.String(), "--interval", "1ms", "--url", srv.URL, "--token", "tok"})
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if err := root.ExecuteContext(ctx); err != nil {
+				t.Fatalf("run logs: %v", err)
+			}
+			if got := strings.Contains(out.String(), "run.complete"); got != (tc.at > 0) {
+				t.Errorf("completion line printed = %v:\n%s", got, out.String())
+			}
+			if got := strings.Contains(errOut.String(), "no completion line arrived"); got != (tc.at == 0) {
+				t.Errorf("warned = %v: %s", got, errOut.String())
+			}
+		})
+	}
+}
+
+// A server too old for ?order=desc answers oldest first; --follow=false still prints oldest first.
+func TestLogsCmd_NonFollowPrintsOldestFirstFromAnOldServer(t *testing.T) {
+	runID := uuid.New()
+	trail := trailOf(3)
+	for i := range trail {
+		trail[i].Action = "step." + strconv.Itoa(i)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.URL.Path, "/api/v1/audit") {
+			_ = json.NewEncoder(w).Encode(trail) // order ignored
+			return
+		}
+		_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunRunning})
+	}))
+	t.Cleanup(srv.Close)
+	out, err := followFor(t, srv, runID, "--follow=false")
+	if err != nil {
+		t.Fatalf("run logs: %v", err)
+	}
+	if a, b, c := strings.Index(out, "step.0"), strings.Index(out, "step.1"), strings.Index(out, "step.2"); a < 0 || a > b || b > c {
+		t.Errorf("want oldest first:\n%s", out)
 	}
 }
