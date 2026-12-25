@@ -11,6 +11,7 @@
 import * as React from "react";
 import { Layers } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
+import { HttpError, LIST_LIMIT } from "../../lib/api/core";
 import { workloads as workloadsApi } from "../../lib/api/workloads";
 import { usePoll } from "../../lib/use-poll";
 import type { Workload } from "../../lib/types/workloads";
@@ -63,8 +64,29 @@ export function WorkloadsScreen() {
 
   const openName = params.get("workload");
   const openOwner = params.get("owner");
-  const selected = rows?.find((w) => sameWorkload(w, openName, openOwner)) ?? null;
+  const listed = rows?.find((w) => sameWorkload(w, openName, openOwner)) ?? null;
+  // The list is one page: a linked workload past a full one is read by itself, again after each poll.
+  const [linked, setLinked] = React.useState<Workload | null>(null);
+  const full = (rows?.length ?? 0) >= LIST_LIMIT;
+  React.useEffect(() => {
+    if (!openName || !full || listed) return;
+    let live = true;
+    workloadsApi
+      .get(openName, openOwner ?? undefined)
+      .then((w) => live && setLinked(w))
+      // Gone closes the drawer; a failed read keeps what was last read.
+      .catch((e) => live && e instanceof HttpError && e.status === 404 && setLinked(null));
+    return () => {
+      live = false;
+    };
+  }, [rows, full, listed, openName, openOwner]);
+  const selected = listed ?? (full && linked && sameWorkload(linked, openName, openOwner) ? linked : null);
   const open = (w: Workload | null) => setParams(w ? { workload: w.name, owner: w.owner } : {}, { replace: true });
+  // A name-only link takes the owner it first resolved to, so a poll never moves the open drawer to another owner's.
+  const pin = openOwner ? "" : (selected?.owner ?? "");
+  React.useEffect(() => {
+    if (pin && openName) setParams({ workload: openName, owner: pin }, { replace: true });
+  }, [pin, openName, setParams]);
 
   let body: React.ReactNode;
   if (failed && !rows) body = <ErrorState message={failed.message} onRetry={load} />;
@@ -142,7 +164,15 @@ export function WorkloadsScreen() {
         {failed && rows && <StaleNote onRetry={load} />}
         {body}
       </div>
-      <WorkloadDrawer workload={selected} view={view} now={now} onClose={() => open(null)} onChanged={load} />
+      {/* Keyed, so an open delete confirmation never carries over to another workload. */}
+      <WorkloadDrawer
+        key={selected ? `${selected.owner}/${selected.name}` : ""}
+        workload={selected}
+        view={view}
+        now={now}
+        onClose={() => open(null)}
+        onChanged={load}
+      />
     </PageContainer>
   );
 }
