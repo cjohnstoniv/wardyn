@@ -108,7 +108,7 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 			a.syncOwedDir()
 			free := unlock // unlock is the result: the closure must not call itself
 			return func() {
-				a.markTail()
+				a.markStart()
 				free()
 			}, a.catchUp(cur.Size()), nil
 		}
@@ -261,10 +261,11 @@ func (a *AuditSpool) catchUp(size int64) (replaced bool) {
 	return false
 }
 
-// markTail records the bytes ending at counted. A file emptied in place that has grown past counted again differs
-// there, which its size alone does not show. Bytes that cannot be read leave no mark.
-func (a *AuditSpool) markTail() {
-	sum, ok := spoolTail(a.f, a.counted)
+// markStart records how the file starts. One emptied in place that has grown past counted again starts with another
+// line, whose id and time come first, which its size alone does not show; an append changes nothing there. Bytes that
+// cannot be read leave no mark.
+func (a *AuditSpool) markStart() {
+	sum, ok := spoolStart(a.f, a.counted)
 	if !ok {
 		a.markAt = 0
 		return
@@ -282,7 +283,7 @@ func (a *AuditSpool) sameContent(size int64) bool {
 	if a.markAt == 0 {
 		return a.counted == 0
 	}
-	sum, ok := spoolTail(a.f, a.markAt)
+	sum, ok := spoolStart(a.f, a.markAt)
 	return ok && sum == a.mark
 }
 
@@ -306,10 +307,13 @@ func (a *AuditSpool) compactedAway(size int64) bool {
 	return err == nil && string(end) == spoolMovedMark
 }
 
-// spoolTail digests at most spoolCursorAnchor bytes of f ending at end.
-func spoolTail(f io.ReaderAt, end int64) (sum [sha256.Size]byte, ok bool) {
-	buf := make([]byte, min(end, spoolCursorAnchor))
-	if _, err := f.ReadAt(buf, end-int64(len(buf))); err != nil {
+// errSpoolStartUnread ends a pass that retired nothing because the start of the spool could not be read.
+var errSpoolStartUnread = errors.New("audit spool: the start of the file cannot be read")
+
+// spoolStart digests the first size bytes of f, spoolCursorAnchor of them at most. A variable, so a test can fail it.
+var spoolStart = func(f io.ReaderAt, size int64) (sum [sha256.Size]byte, ok bool) {
+	buf := make([]byte, min(size, spoolCursorAnchor))
+	if _, err := f.ReadAt(buf, 0); err != nil {
 		return sum, false
 	}
 	return sha256.Sum256(buf), true
@@ -401,6 +405,10 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 	}
 	defer unlock()
 	if !current {
+		if _, ok := spoolStart(a.f, a.counted); !ok {
+			// The next pass could not tell the content either and would replay the same window: wait for a tick.
+			return errors.Join(replayErr, errSpoolStartUnread)
+		}
 		return replayErr
 	}
 	if a.windowTorn && size > a.windowBase+chunkLen {

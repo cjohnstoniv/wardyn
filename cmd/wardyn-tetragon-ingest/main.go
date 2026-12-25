@@ -491,14 +491,20 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 			continue
 		}
 		if err == io.EOF {
+			// The renamed file is read to its end, and the one that took its name is open: that is next, wherever
+			// the path leads by now.
+			if place.successor != nil {
+				reopen, resume = true, false
+				continue
+			}
 			// Rotated or truncated: the new file is read from its start, however late it appears.
-			if rotated(place.opened, place.pos, path) {
+			if next, is := rotated(place.opened, place.pos, path); is {
+				// Kept open from here: by the end of the read below the path can name the file after this one.
+				place.successor = next
 				// A renamed file may have been written to since the read above, so it is read to its end once
 				// more. One truncated in place no longer holds what was read, and is not.
 				if same, herr := place.holds(place.f); !drained && same && herr == nil {
 					drained = true
-					// Opened before that read: by its end the path can name the file after this one.
-					place.successor, _ = os.Open(path)
 					continue
 				}
 				reopen, resume = true, false
@@ -564,8 +570,8 @@ type exportPlace struct {
 	// again has other bytes there.
 	last      []byte
 	readFails int // read errors at pos since the last byte read
-	// successor is the file that took f's name, open while f is read to its end; nil when there is none or it
-	// could not be opened.
+	// successor is the file the path led to when f was found rotated, open while f is read to its end; nil when
+	// there is none or it could not be opened.
 	successor *os.File
 }
 
@@ -705,12 +711,24 @@ func processLine(line []byte, mapper mapLiner, sink *eventSink) {
 // old check would keep polling the orphaned, no-longer-written old inode
 // forever while new data piles up under the same path. Comparing inode
 // numbers (stable across a rename) catches that case too.
-func rotated(opened os.FileInfo, pos int64, path string) bool {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return false // file gone momentarily; keep our handle and retry
+// next is the file that was judged, open, so a rename right after cannot put another in its place; nil when it could
+// not be opened, and it is then judged by its name.
+func rotated(opened os.FileInfo, pos int64, path string) (next *os.File, is bool) {
+	var fi os.FileInfo
+	next, err := os.Open(path)
+	if err == nil {
+		fi, err = next.Stat()
+	} else {
+		fi, err = os.Stat(path)
 	}
-	return fi.Size() < pos || inode(fi) != inode(opened)
+	// On an error the file is gone momentarily; keep our handle and retry.
+	if err == nil && (fi.Size() < pos || inode(fi) != inode(opened)) {
+		return next, true
+	}
+	if next != nil {
+		_ = next.Close()
+	}
+	return nil, false
 }
 
 // inode extracts the inode number from a os.Stat/os.File.Stat result. Returns
