@@ -16,7 +16,8 @@ import { AlertTriangle, ChevronRight, Laptop, Trash2 } from "lucide-react";
 import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import type { ConfinementClass, Workspace } from "../../../lib/types";
 import { workspaces as workspacesApi } from "../../../lib/api/workspaces";
-import { getExpectedPrincipal } from "../../../lib/api/core";
+import { getExpectedPrincipal, waitEnded } from "../../../lib/api/core";
+import { END_RESULT_UNKNOWN } from "../../wardyn/copy/run-lifetime";
 import { setup as setupApi } from "../../../lib/api/setup";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { getErrorMessage } from "../../../lib/format";
@@ -318,7 +319,11 @@ function WorkspaceDetail({ id }: { id: string }) {
       await runsApi.killRun(runId);
       void q.refetch();
     } catch (e) {
-      accountToast("error", forWorkspace("Failed to stop the session"), startedUnder, { description: getErrorMessage(e) });
+      // No answer is not a failure: the session may be stopping. Say so and read again.
+      if (waitEnded(e)) {
+        accountToast("info", forWorkspace(END_RESULT_UNKNOWN), startedUnder);
+        void q.refetch();
+      } else accountToast("error", forWorkspace("Failed to stop the session"), startedUnder, { description: getErrorMessage(e) });
     }
   };
 
