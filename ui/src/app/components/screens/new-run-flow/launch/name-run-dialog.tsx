@@ -27,14 +27,14 @@ import { NR_RUN } from "../../../wardyn/copy/new-run/run";
 import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
 import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { AdoLaunchNote, AdoOwnTokenNote, adoLaunchNoteKind } from "../../../wardyn/ado-run-token-line";
-import { scheduleDaysAhead, scheduledRuns, startInstant, startWire, whenText, zoneWeekday, type StartProblem } from "../../../../lib/schedule";
+import { scheduledRuns, startInstant, startWire, whenText, zoneWeekday } from "../../../../lib/schedule";
 import { useOwnTokenRows } from "../../../../lib/hooks/use-own-token-rows";
 import { useModelAccessDoor, useShellSetupStatus } from "../../../wardyn/model-access-context";
 import { PolicyRemedy } from "../../../wardyn/policy-remedy";
 import { useAdoLaunchDoor } from "../checks/use-ado-launch-door";
 import { rememberedPreset } from "../steps/tools/use-wall-presets";
 import { intentToWire } from "../draft/intent-to-wire";
-import { launchStart, repeatLine, repeatWeekday, startHeld, startHeldText } from "../draft/launch-start";
+import { launchStart, repeatLine, repeatWeekday, startHeld, startHeldText, startProblemText } from "../draft/launch-start";
 import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
 import type { NewRunLocation } from "../draft/new-run-url";
 import type { RunIntent } from "../draft/run-intent";
@@ -47,8 +47,6 @@ import { cpuNumber, resolvedLifetime, resolvedLifetimeText } from "../review/for
 import type { ReviewPreflight } from "../review/review-seams";
 import { AdoLaunchDialog } from "./ado-launch-dialog";
 import { unchangedSince, useLaunchRun, type PendingLaunch } from "./use-launch-run";
-
-const startProblemText = (): Record<StartProblem, string> => ({ missing: NR_RUN.START_MISSING, clock: NR_RUN.START_CLOCK, past: NR_RUN.START_PAST, far: NR_RUN.START_FAR(scheduleDaysAhead()) });
 
 // Only the manual check runs here: nothing is asked again while the person types.
 const MANUAL_ONLY = { local: false, backendArm: false, modelArm: false };
@@ -256,7 +254,7 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
         {/* The dialog has no start fields, so its start line and held row appear unasked: polite, never an alert. */}
         {start && (
           <p id="name-run-start" role="status" className={start.problem ? "text-sm text-danger" : "text-sm"}>
-            {start.problem ? (repeat ? RUN_SCHEDULE.REPEAT_MISSING : startProblemText()[start.problem]) : <strong>{repeats ?? NR_RUN.STARTS(whenText(startAt ?? 0, start.choice.zone))}</strong>}
+            {start.problem ? startProblemText(start.problem, repeat) : <strong>{repeats ?? NR_RUN.STARTS(whenText(startAt ?? 0, start.choice.zone))}</strong>}
           </p>
         )}
         {held && (

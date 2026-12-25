@@ -32,7 +32,7 @@ import type { Template, TemplateKind, TemplatePublish } from "../../../../lib/ty
 import { harnessIds } from "../lenses/lens-keys";
 import { intentToWire } from "../draft/intent-to-wire";
 import { launchGateOpen } from "../draft/launch-gate";
-import { launchStart, startHeld } from "../draft/launch-start";
+import { launchStart, startHeld, startProblemText } from "../draft/launch-start";
 import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
 import type { NewRunLocation } from "../draft/new-run-url";
 import { useDraftIdentity, useIntentChecks } from "../draft/use-intent-checks";
@@ -178,9 +178,11 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds, driveCatalog
   const marked = markedDrives(draft, { attachments: pre?.attachments, catalogue: driveCatalogue });
   const offered = agentConfigRefusal(refused, marked);
   const refusal = refused && offered.text ? { ...refused, text: offered.text } : refused;
+  const start = launchStart(draft, scheduledRuns(shell.status), Date.now());
   const inputs = {
     issues,
     limitsInvalid,
+    startProblem: start?.problem ? startProblemText(start.problem, start.choice.repeat) : undefined,
     runIn: runInBlocker(draft.intent.run_in, runIn.choices, runIn.list),
     keepLimit: keepAsked && create?.reason === "limit_reached" ? { text: NR_FILES.KEEP_LIMIT(create.count, create.limit), hint: NR_FILES.KEEP_LIMIT_HINT } : undefined,
     unsupported: wire.unsupported,
@@ -203,7 +205,7 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds, driveCatalog
   // A held start marks its row as needing attention (RunGroup), so the section says so too, never Complete.
   const held = startHeld(draft, scheduledRuns(shell.status)) !== null;
   // A repeating start makes a schedule, so the button says so.
-  const repeating = !!launchStart(draft, scheduledRuns(shell.status), Date.now())?.choice.repeat;
+  const repeating = !!start?.choice.repeat;
   // Only age holds Launch: pressing it asks the server again instead of doing nothing.
   const recheckOnLaunch = !open && !hard.length && !issues.length && expired && !checks.preflighting;
 
@@ -339,7 +341,8 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds, driveCatalog
           onOpenChange={(o) => !o && closeSave()}
           kind={saveKind}
           intent={draft.intent}
-          hasBlockers={hard.length > 0}
+          // A start time is no part of a saved template.
+          hasBlockers={hard.some((b) => b.id !== "local:start")}
           publish={publish}
           ownDriveIds={ownDriveIds}
           markedFor={(intent) => markedDrives({ ...draft, intent }, { attachments: pre?.attachments, catalogue: driveCatalogue })}

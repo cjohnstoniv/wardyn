@@ -103,6 +103,12 @@ describe("Review blockers", () => {
     expect(buildBlockers({ ...NOTHING, issues: [{ home, code, focus }] })[0].text).toBe(text);
   });
 
+  it("holds Launch over a later start with no usable time, linked to the Run step and filed under Run", () => {
+    const blockers = buildBlockers({ ...NOTHING, startProblem: "Choose a time in the future." });
+    expect(blockers).toEqual([{ id: "local:start", kind: "local", text: "Choose a time in the future.", to: { screen: "step", step: "run" }, field: "experience" }]);
+    expect([...groupsBlockedBy(blockers)]).toEqual(["run"]);
+  });
+
   it("shows the server's refusal of a macOS base as it came, and links it to the Run step (MAC-B08, MAC-B09)", () => {
     for (const text of ["No Mac in this pool has the macOS base xcode-16. Choose another base or another pool.", "Platform doesn't allow the macOS base security-tools. Choose another base."]) {
       const [b] = buildBlockers({ ...NOTHING, refusal: { text, reason: "placement_denied", field: "macos_base" } });
