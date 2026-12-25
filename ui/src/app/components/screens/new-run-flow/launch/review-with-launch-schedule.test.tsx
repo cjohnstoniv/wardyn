@@ -10,7 +10,7 @@ import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { runs } from "../../../../lib/api/runs";
 import { apiURL } from "../../../../lib/base-path";
 import { toast } from "../../../../lib/account-toasts";
@@ -60,7 +60,14 @@ function ReviewRepeating(props: NewRunScreenProps) {
 
 function Where() {
   const l = useLocation();
-  return <p data-testid="where">{l.pathname + l.search}</p>;
+  const navigate = useNavigate();
+  return (
+    <>
+      <p data-testid="where">{l.pathname + l.search}</p>
+      <button onClick={() => void navigate(`/runs/new?again=${RUN_ID}&step=run`)}>to run step</button>
+      <button onClick={() => void navigate(`/runs/new?again=${RUN_ID}&step=review`)}>to review</button>
+    </>
+  );
 }
 
 const posted = vi.fn();
@@ -121,7 +128,10 @@ describe("Review makes a repeating schedule through the Name dialog", { timeout:
     expect(runs.createRunWire).not.toHaveBeenCalled();
   });
 
-  it("announces a schedule made while newer edits were typed, and does not offer the same Create again", async () => {
+  it.each([
+    ["the dialog that sent it", false],
+    ["a dialog opened again after leaving Review", true],
+  ])("announces a schedule made while newer edits were typed, and does not offer the same Create again (%s)", async (_where, reopen) => {
     let answer!: () => void;
     const held = new Promise<void>((resolve) => (answer = resolve));
     const route = vi.mocked(globalThis.fetch).getMockImplementation()!;
@@ -136,7 +146,7 @@ describe("Review makes a repeating schedule through the Name dialog", { timeout:
         <UnsavedGuardProvider>
           <OperatorProvider operator={false} principal="alice">
             <Routes>
-              <Route path="/runs/new" element={<><NewRunRoute loaders={loaders} screens={{ ...NEW_RUN_SCREENS, review: ReviewRepeating }} /><Where /></>} />
+              <Route path="/runs/new" element={<><NewRunRoute loaders={loaders} screens={{ ...NEW_RUN_SCREENS, review: ReviewRepeating, run: () => <p>run step</p> }} /><Where /></>} />
             </Routes>
           </OperatorProvider>
         </UnsavedGuardProvider>
@@ -150,6 +160,16 @@ describe("Review makes a repeating schedule through the Name dialog", { timeout:
     await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW);
     await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
     await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), " more");
+    if (reopen) {
+      await userEvent.click(within(box).getByRole("button", { name: NR_LAUNCH.CANCEL }));
+      await userEvent.click(screen.getByRole("button", { name: "to run step" }));
+      await screen.findByText("run step");
+      await userEvent.click(screen.getByRole("button", { name: "to review" }));
+      const again = await screen.findByRole("button", { name: RUN_SCHEDULE.CREATE });
+      await waitFor(() => expect(again).toBeEnabled());
+      await userEvent.click(again);
+      await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+    }
     answer();
 
     const ask = await screen.findByRole("alertdialog", { name: UNSAVED.TITLE });

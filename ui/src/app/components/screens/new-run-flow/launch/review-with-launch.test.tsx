@@ -24,6 +24,7 @@ import { LaunchedScreen } from "./launched-screen";
 import { ReviewWithLaunch } from "./review-with-launch";
 
 const RUN_ID = "b2222222-2222-4222-8222-222222222222";
+const OTHER_ID = "c3333333-3333-4333-8333-333333333333";
 const INTENT: RunIntent = { shape: "environment", experience: "interactive", no_repositories_or_drives: true, ends_after_sec: 3600 };
 const loaders: SeedLoaders = {
   template: async (): Promise<Seed> => ({ origin: { kind: "scratch" }, intent: INTENT }),
@@ -38,6 +39,7 @@ function Where() {
       <p data-testid="where">{l.pathname + l.search}</p>
       <button onClick={() => void navigate(`/runs/new?again=${RUN_ID}&step=run`)}>to run step</button>
       <button onClick={() => void navigate(`/runs/new?again=${RUN_ID}&step=review`)}>to review</button>
+      <button onClick={() => void navigate(`/runs/new?template=${OTHER_ID}`)}>to template</button>
     </>
   );
 }
@@ -197,6 +199,23 @@ describe("Review launches through the Name dialog to Launched", { timeout: 20_00
       await userEvent.click(screen.getByRole("link", { name: NR_SHARED.REVIEW_RUN }));
       box = await openDialog();
       expect(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL)).toHaveValue("once more");
+    });
+
+    it("Review run opens the seed the kept draft has now, not the one the create left from", async () => {
+      let finish!: (r: unknown) => void;
+      vi.mocked(runs.createRunWire).mockImplementation(() => new Promise((resolve) => { finish = resolve; }) as never);
+      mount();
+      let box = await openDialog();
+      await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "once");
+      await press(box);
+      await userEvent.click(within(box).getByRole("button", { name: NR_LAUNCH.CANCEL }));
+      await userEvent.click(screen.getByRole("button", { name: "to template" }));
+      await screen.findByRole("button", { name: NR_REVIEW.LAUNCH_RUN });
+      finish({ id: RUN_ID, state: "PENDING", title: "once" });
+      await userEvent.click(await screen.findByRole("link", { name: NR_SHARED.REVIEW_RUN }));
+      expect(screen.getByTestId("where")).toHaveTextContent(`/runs/new?template=${OTHER_ID}&step=review`);
+      box = await openDialog();
+      expect(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL)).toHaveValue("once");
     });
 
     it("a later deliberate launch works once the first create has answered", async () => {

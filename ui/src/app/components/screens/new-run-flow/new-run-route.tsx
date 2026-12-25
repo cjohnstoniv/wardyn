@@ -69,6 +69,8 @@ export interface NewRunScreenProps {
   /** Moves to another screen, keeping the template or run the draft was seeded from in the URL. */
   go: (loc: NewRunLocation, opts?: { replace?: boolean }) => void;
   seedError?: unknown;
+  /** The template or run the draft is seeded from now, which the Launched URL does not name. */
+  draftFrom?: NewRunFrom;
   startFromScratch: () => void;
 }
 type Screen = React.ComponentType<NewRunScreenProps>;
@@ -120,8 +122,6 @@ export interface LaunchedState {
   owner: string;
   /** The draft was edited while the create was out, so Launched leaves it as it is. */
   keepDraft?: boolean;
-  /** Review of the kept draft, with the template or run it was seeded from, which the Launched URL drops. */
-  draftHref?: string;
 }
 /** Launched state from another person (Back into their entry) is never shown. */
 const foreignLaunched = (state: unknown, principal: string): boolean => {
@@ -149,7 +149,7 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
   const from = React.useMemo<NewRunFrom>(() => ({ template: parsed.template, again: parsed.again }), [parsed]);
   const key = seedKey(from);
   const owned = operatorResolved && !!principal && draft.owner === principal;
-  const [seeded, setSeeded] = React.useState<{ key: string; error?: unknown }>({ key: "" });
+  const [seeded, setSeeded] = React.useState<{ key: string; from?: NewRunFrom; error?: unknown }>({ key: "" });
 
   // A different person: everything of the previous one goes, the URL included.
   // The link they had open is never read as the new person, even for the one
@@ -197,10 +197,10 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
       (seed) => {
         if (controller.signal.aborted) return;
         dispatch({ type: "seed", origin: seed.origin, intent: seed.intent });
-        setSeeded({ key });
+        setSeeded({ key, from });
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setSeeded({ key, error });
+        if (!controller.signal.aborted) setSeeded({ key, from, error });
       },
     );
     return () => controller.abort();
@@ -260,7 +260,7 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
   const Current = screens[name];
   return (
     <div className={FRAME[name]}>
-      <Current location={parsed.location} go={go} seedError={seeded.error} startFromScratch={startFromScratch} />
+      <Current location={parsed.location} go={go} seedError={seeded.error} startFromScratch={startFromScratch} draftFrom={seeded.from} />
     </div>
   );
 }

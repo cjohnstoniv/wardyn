@@ -30,6 +30,8 @@ export interface PendingLaunch {
   setCreating: (creating: boolean) => void;
   /** The route's draft as it is now (null once it has closed), so an answer can tell whether it was edited after its request left. */
   draft: React.MutableRefObject<NewRunDraft | null>;
+  /** Closes the Name dialog of the Review on screen now. */
+  dismiss: React.MutableRefObject<(() => void) | null>;
 }
 
 /** True while nothing a create sends has changed: the answer may then clear the draft. */
@@ -42,7 +44,8 @@ export function usePendingLaunch(): PendingLaunch {
   const inFlight = React.useRef(false);
   const [creating, setCreating] = React.useState(false);
   const draft = React.useRef<NewRunDraft | null>(null);
-  return { inFlight, creating, setCreating, draft };
+  const dismiss = React.useRef<(() => void) | null>(null);
+  return { inFlight, creating, setCreating, draft, dismiss };
 }
 
 export function useLaunchRun(identity: DraftIdentity, onCreated: (created: CreateRunResult) => void, onRefused: (e: unknown) => void, held?: PendingLaunch) {
