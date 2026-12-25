@@ -282,4 +282,6 @@ still execute inside the build container's namespaces. Three gaps remain:
   - A shared cache would let one build replace the layers every other build replays, and the build registry is unauthenticated, so Wardyn does not share one.
 - Build logs are streamed to the io.Writer supplied in BuildSpec.LogSink. If LogSink is nil, the Builder's DefaultLogSink takes over; only when both are nil is build output discarded.
 - The build container itself is always removed on completion or timeout, regardless of success or failure (fail closed on orphaned containers).
-- Run one `wardynd` with envbuild per Docker host. A build drops its local reference to the pushed base when it ends, and only builds in the same process are counted, so a second server can remove a base another's build still needs; that build fails, and can be run again.
+- Run one `wardynd` with envbuild per Docker host. A build drops its local reference to the pushed base when it ends.
+  - Only builds in the same process are counted, so a second server can remove a base another's build still needs.
+  - That build fails, and can be run again.
