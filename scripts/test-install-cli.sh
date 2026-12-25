@@ -324,4 +324,43 @@ grep -qF 'if (-not $swapped -and -not (Test-Path $target) -and (Test-Path $old))
 grep -qF 'matches the SHA256SUMS list that cosign verified' "$PS1_SCRIPT" || fail "install-cli.ps1 lost the signed-list checksum line"
 pass "install-cli.ps1 carries the same checks (parsed by pwsh when present)"
 
+# ── 14. the Windows script, run ───────────────────────────────────────────
+# Run under pwsh from a copy with two edits, each checked below: the elevation test uses a Windows-only API, and the
+# fixture server's certificate is not in any trust store. CI must have pwsh, so a missing one fails there.
+if ! command -v pwsh >/dev/null 2>&1; then
+  [ -z "${CI:-}" ] || fail "pwsh is missing, so CI cannot run install-cli.ps1"
+  echo "SKIP  install-cli.ps1 was not run (no pwsh)"
+else
+  pwsh_bin="$(command -v pwsh)"
+  ps1="$tmp/install-cli.ps1"
+  sed -e '/^  \$principal = /,/^  }$/d' -e 's/Invoke-WebRequest -UseBasicParsing/Invoke-WebRequest -SkipCertificateCheck -UseBasicParsing/' "$PS1_SCRIPT" > "$ps1"
+  ! grep -q 'WindowsPrincipal' "$ps1" && grep -q -- '-SkipCertificateCheck' "$ps1" || fail "the pwsh test copy of install-cli.ps1 was not edited"
+  for v in 8.8.8 8.8.7; do
+    mkdir -p "$site/v$v"
+    echo "wardyn windows fixture $v" > "$site/v$v/wardyn-windows-amd64.exe"
+  done
+  printf '%s  wardyn-windows-amd64.exe\n' "$(sha256sum "$site/v8.8.8/wardyn-windows-amd64.exe" | cut -d' ' -f1)" > "$site/v8.8.8/SHA256SUMS"
+  printf '%064d  wardyn-windows-amd64.exe\n' 0 > "$site/v8.8.7/SHA256SUMS"
+  lad="$tmp/localappdata"
+  winps() { env -i HOME="$home" PATH="$tools" TMPDIR="$tmp/tmp" LOCALAPPDATA="$lad" PROCESSOR_ARCHITECTURE=AMD64 \
+    POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off "$@"; }
+  installed() { find "$lad" -name wardyn.exe -type f; }
+
+  rm -rf "$lad"
+  out="$(winps "$pwsh_bin" -NoProfile -File "$ps1" -Version 8.8.8 -ArtifactBase "$BASE" 2>&1)" || fail "pwsh -File: a good checksum exited $?: $out"
+  [ -n "$(installed)" ] && cmp -s "$(installed)" "$site/v8.8.8/wardyn-windows-amd64.exe" || fail "pwsh -File did not install the fixture: $out"
+  cp "$(installed)" "$tmp/kept.exe"
+  rc=0; out="$(winps "$pwsh_bin" -NoProfile -File "$ps1" -Version 8.8.7 -ArtifactBase "$BASE" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] || fail "pwsh -File: a bad checksum exited $rc, want 1: $out"
+  grep -q 'checksum mismatch' <<<"$out" || fail "a bad checksum was refused for another reason: $out"
+  cmp -s "$(installed)" "$tmp/kept.exe" || fail "a bad checksum changed the installed wardyn.exe"
+  # Piped into iex: the session goes on past a failure, with its own preferences back.
+  out="$(winps WARDYN_VERSION=8.8.7 WARDYN_ARTIFACT_BASE="$BASE" "$pwsh_bin" -NoProfile -Command \
+    "\$ErrorActionPreference = 'Continue'; \$ProgressPreference = 'Continue'; Get-Content -Raw '$ps1' | Invoke-Expression; Write-Host \"after=\$ErrorActionPreference,\$ProgressPreference,\$LASTEXITCODE\"" 2>&1)" \
+    || fail "a piped failure ended the session: $out"
+  grep -q 'checksum mismatch' <<<"$out" && grep -q 'after=Continue,Continue,1' <<<"$out" \
+    || fail "a piped failure did not leave the session as it was, with exit code 1: $out"
+  pass "install-cli.ps1 under pwsh: a good checksum installs, a bad one is refused with exit 1, and iex keeps the session"
+fi
+
 echo "test-install-cli: PASS"

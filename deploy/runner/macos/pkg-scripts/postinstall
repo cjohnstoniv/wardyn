@@ -93,8 +93,8 @@ link_bin wardyn
 # ledger there (macOS VMs are unavailable on Intel anyway). hw.optional.arm64 is 1 on Apple silicon even
 # when this script runs translated, which `uname -m` would not show. On Apple silicon the setup stays a hard failure.
 # A failed ledger still ends in exit 1, but only after one attempt to start the managed agent that preinstall stopped,
-# in the session of the person logged in at the console (none, or root, means no attempt, and a refusal by launchctl is
-# ignored): on an upgrade the runner is brought back where it can be, and only the macOS VMs stay off. On macOS with a
+# in the session of the person logged in at the console (none, or root, means no attempt, and a launchctl that still
+# refuses after 30 tries is reported but does not fail the install): on an upgrade the runner is brought back where it can be, and only the macOS VMs stay off. On macOS with a
 # test root set there is no attempt either: the agent is the host's, not the fixture's.
 rc=0
 if [ -e "$R/usr/local/wardyn/bin/wardyn-macvm" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
@@ -105,7 +105,13 @@ if [ "$uid" != 0 ]; then
   if [ "$host" = Darwin ] && [ -n "$R" ]; then
     echo "postinstall: not starting the managed agent: WARDYN_PKG_ROOT is a test root, and the agent belongs to this host" >&2
   else
-    launchctl bootstrap "gui/$uid" /Library/LaunchAgents/com.wardyn.runnerd.managed.plist >/dev/null 2>&1 || true
+    # preinstall's bootout returns before launchd has unloaded the job, and a bootstrap then fails.
+    n=0
+    until err="$(launchctl bootstrap "gui/$uid" /Library/LaunchAgents/com.wardyn.runnerd.managed.plist 2>&1)"; do
+      n=$((n + 1))
+      [ "$n" -lt 30 ] || { echo "postinstall: the managed agent did not load ($err). It loads at the next login." >&2; break; }
+      sleep 1
+    done
   fi
 fi
 exit "$rc"
