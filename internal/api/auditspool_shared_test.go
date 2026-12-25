@@ -618,3 +618,98 @@ func TestAuditSpoolReplacedWithEventsWaitingSaysSo(t *testing.T) {
 		t.Errorf("log = %q, want the loss and the waiting byte count", got)
 	}
 }
+
+// halfReplayed is spoolPair over a spool of three lines of one length, the first replayed and the cursor behind it.
+func halfReplayed(t *testing.T) (path string, daemon, other *AuditSpool) {
+	t.Helper()
+	path, daemon, other = spoolPair(t)
+	spoolAppend(t, daemon, 3)
+	if n, err := daemon.Drain(t.Context(), &appendingRecorder{}, 1); err != nil || n != 1 || daemon.consumed == 0 {
+		t.Fatalf("Drain = %d, %v with the cursor at %d; want 1 and a cursor behind the first line", n, err, daemon.consumed)
+	}
+	return path, daemon, other
+}
+
+// spoolAppend appends n events whose lines have one length.
+func spoolAppend(t *testing.T, sp *AuditSpool, n int) (evs []types.AuditEvent) {
+	t.Helper()
+	for range n {
+		ev := newTestEvent("credential.mint")
+		if err := sp.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+// spoolRefilled empties the spool through sp and appends n new events.
+func spoolRefilled(t *testing.T, sp *AuditSpool, n int) []types.AuditEvent {
+	t.Helper()
+	if _, err := sp.drainUntilIdle(t.Context(), &appendingRecorder{}, 100); err != nil || spoolFileSize(sp.path) != 0 {
+		t.Fatalf("drain: %v, %d bytes left", err, spoolFileSize(sp.path))
+	}
+	return spoolAppend(t, sp, n)
+}
+
+// A process reads the cursor as it opens the spool, with no lock. Another one that empties the spool and fills it to
+// the same size before the first lock costs no line.
+func TestAuditSpoolRefilledWhileItIsOpened(t *testing.T) {
+	path, _, other := halfReplayed(t)
+	opened, err := NewAuditSpool(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.consumed == 0 || opened.markAt != 0 {
+		t.Fatalf("cursor %d, mark at %d; want the saved cursor and no mark taken without the lock", opened.consumed, opened.markAt)
+	}
+	spoolDrained(t, opened, spoolRefilled(t, other, 3)...)
+}
+
+// A spool emptied and filled again by another process, then deleted, is made again whole: the cursor of the old
+// content does not hide the start of the new one, whether it is shorter or as long as the old one.
+func TestAuditSpoolRefilledThenDeletedIsMadeAgainWhole(t *testing.T) {
+	for _, n := range []int{1, 3} {
+		path, daemon, other := halfReplayed(t)
+		want := spoolRefilled(t, other, n)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		spoolDrained(t, daemon, want...)
+	}
+}
+
+// When the end of the spool could not be read as a pass let go of the lock, and another process emptied and filled
+// it during the replay, the pass retires none of the new lines.
+func TestAuditSpoolRefilledDuringAPassWithNoMark(t *testing.T) {
+	_, daemon, other := spoolPair(t)
+	old := spoolAppend(t, daemon, 3)
+	var fresh []types.AuditEvent
+	rec := &appendingRecorder{during: func() {
+		daemon.markAt = 0 // as markTail leaves it after a failed read
+		fresh = spoolRefilled(t, other, 3)
+	}}
+	if n, err := daemon.Drain(t.Context(), rec, 100); err != nil || n != len(old) {
+		t.Fatalf("Drain = %d, %v", n, err)
+	}
+	spoolDrained(t, daemon, fresh...)
+}
+
+// Another process's compaction is not reported as a lost spool: what waited is in the new file.
+func TestAuditSpoolCompactedByAnotherProcessIsNoLoss(t *testing.T) {
+	_, daemon, other := spoolPair(t)
+	evs := spoolAppend(t, daemon, 4)
+	spoolAppend(t, other, 1)
+	logs := captureSlog(t)
+	if n, err := daemon.Drain(t.Context(), &appendingRecorder{}, 3); err != nil || n != 3 || daemon.consumed != 0 {
+		t.Fatalf("Drain = %d, %v with the cursor at %d; want 3 and a compacted file", n, err, daemon.consumed)
+	}
+	last := spoolAppend(t, other, 1)
+	if strings.Contains(logs.String(), "took the audit spool's place") {
+		t.Errorf("a compaction was logged as a loss: %s", logs.String())
+	}
+	rec := &appendingRecorder{}
+	if _, err := other.Drain(t.Context(), rec, 100); err != nil || len(rec.ids) != 3 || rec.ids[0] != evs[3].ID || rec.ids[2] != last[0].ID {
+		t.Errorf("drained %v (err %v), want the 3 lines that waited", rec.ids, err)
+	}
+}

@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +31,7 @@ type sourcesEndpointFake struct {
 	// lateAttach attaches after the handler's listing: a forced DeleteSource detaches these too.
 	lateAttach []string
 	workspaces []types.Workspace // ListWorkspaces answer
+	listErr    error             // ListWorkspaces failure
 	notFound   bool              // DeleteSource answer for a genuinely-absent id
 	deleted    *uuid.UUID
 	detached   bool
@@ -59,7 +61,7 @@ func (s *sourcesEndpointFake) WorkspacesAttaching(context.Context, uuid.UUID) ([
 	return s.attached, nil
 }
 func (s *sourcesEndpointFake) ListWorkspaces(context.Context) ([]types.Workspace, error) {
-	return s.workspaces, nil
+	return s.workspaces, s.listErr
 }
 func (s *sourcesEndpointFake) UpdateSourceConfig(_ context.Context, id uuid.UUID, name string, reqs map[string]types.WorkspaceRequirement) (types.Source, error) {
 	for key, src := range s.lib.sources {
@@ -251,6 +253,11 @@ func TestSources_DeleteInUseHintNamesWorkspacesForceWouldEmpty(t *testing.T) {
 	w := do(t, New(baseTestConfig(h, fake)), http.MethodDelete, "/api/v1/sources/"+id.String(), adminToken, "")
 	if body := w.Body.String(); w.Code != http.StatusConflict || !strings.Contains(body, "only source of: only-ws. Give") {
 		t.Errorf("code = %d body=%s, want 409 naming only-ws as the one force would empty", w.Code, body)
+	}
+	fake.listErr = errors.New("database unavailable")
+	w = do(t, New(baseTestConfig(h, fake)), http.MethodDelete, "/api/v1/sources/"+id.String(), adminToken, "")
+	if body := w.Body.String(); w.Code != http.StatusConflict || !strings.Contains(body, "is refused while a workspace has no other source") {
+		t.Errorf("workspaces unread: code = %d body=%s, want 409 saying when force is refused", w.Code, body)
 	}
 }
 

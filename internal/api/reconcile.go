@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/livebus"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -930,10 +931,12 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 // A runner reports what it holds once per session, so one that reconnected before the run's dispatcher was silent long
 // enough never says more. Its session is then ended, on whichever replica holds it, and the fresh one's inventory, which
 // began late enough to decide, is read once that is READY (finalizeUndispatchedOnReady): one reconnect, not one per pass.
+// Only the session whose inventory was read is ended, so passes that read it side by side, and the runs of one pass,
+// never end the fresh one.
 func (s *Server) runnerReceived(ctx context.Context, runID, runnerID uuid.UUID) bool {
 	ex, ok := s.cfg.Store.(interface {
 		RunnerExecutionOf(context.Context, uuid.UUID) (store.RunnerExecution, error)
-		RunnerExecutionUnsent(context.Context, uuid.UUID, time.Duration) (unsent, ask bool, err error)
+		RunnerExecutionUnsent(context.Context, uuid.UUID, time.Duration) (unsent bool, ask uuid.UUID, err error)
 	})
 	if !ok {
 		return true
@@ -942,12 +945,12 @@ func (s *Server) runnerReceived(ctx context.Context, runID, runnerID uuid.UUID) 
 		return !errors.Is(err, store.ErrNotFound)
 	}
 	unsent, ask, err := ex.RunnerExecutionUnsent(ctx, runID, watcherLeaseStaleAfter)
-	if st, ok := s.cfg.Store.(store.RunnerStore); ok && ask {
-		if err := s.runnerHub(st).Goaway(ctx, runnerID); err != nil {
+	if st, ok := s.cfg.Store.(store.RunnerStore); ok && ask != uuid.Nil {
+		if err := s.runnerHub(st).GoawaySession(ctx, runnerID, ask.String()); err != nil {
 			slog.WarnContext(ctx, "wardynd: a run whose start was interrupted waits for its runner's next session",
 				slog.String("run_id", runID.String()), slog.Any("err", err))
 		}
-		s.announceRunnerGoaway(runnerID)
+		s.publishNotice(livebus.KindRunnerGoaway, runnerID, runnerGoawayNotice{At: s.cfg.Now(), Session: ask.String()})
 	}
 	return err != nil || !unsent
 }

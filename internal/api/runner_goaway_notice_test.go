@@ -42,9 +42,10 @@ func TestRunnerGoawayNoticeIsANoOpWithoutASession(t *testing.T) {
 	srv.onRunnerGoawayNotice(runnerGoawayMessage(id, time.Time{}))
 	srv.onRunnerGoawayNotice(livebus.Message{Kind: livebus.KindRunnerGoaway, Run: id, Data: []byte("{")})
 	srv.onRunnerGoawayNotice(runnerGoawayMessage(id, srv.cfg.Now().Add(-time.Hour))) // began after it was sent
+	srv.onRunnerGoawayNotice(livebus.Message{Kind: livebus.KindRunnerGoaway, Run: id, Data: mustJSON(runnerGoawayNotice{At: srv.cfg.Now(), Session: "s0"})})
 	srv.WaitBackground()
 	if srv.runnerStreams.hub != nil {
-		t.Fatal("a notice that is malformed, untimed or older than the session reached the hub")
+		t.Fatal("a notice that is malformed, untimed, older than the session or for another session reached the hub")
 	}
 
 	srv.announceRunnerGoaway(id) // no bus: nothing to send, nothing to panic on

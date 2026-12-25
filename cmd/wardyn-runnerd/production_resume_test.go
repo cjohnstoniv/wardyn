@@ -523,6 +523,46 @@ func TestMacOSCapsFallbackSendsLastCapsWithTheNewMacOSVM(t *testing.T) {
 	}
 }
 
+// A Docker outage, which takes the relay's check and the host's caps with it, reaches the organisation while it
+// lasts, on the last acked caps; so does its end.
+func TestRelayOutageIsSentWhileDockerIsDown(t *testing.T) {
+	var down atomic.Bool
+	relay := newRelayWatch(func(context.Context) error {
+		if down.Load() {
+			return errors.New("docker engine not reachable")
+		}
+		return nil
+	}, nil)
+	tick := make(chan time.Time)
+	relay.ticker = func(time.Duration) (<-chan time.Time, func()) { return tick, func() {} }
+	f := newResumeRuntimeFixtureWith(t, runtimeExtras{report: connectReport{relay: relay}}, true)
+	close(f.release)
+	capsSeen := f.capsStream(t)
+	runCtx, stop := context.WithCancel(f.ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- f.runtime.run(runCtx) }()
+	defer func() { stop(); resumeAwait(t, f.ctx, stopped) }()
+
+	f.session(t)
+	resumeAwait(t, f.ctx, capsSeen)
+	for _, want := range []string{types.RelayUnreachable, types.RelayReachable} {
+		down.Store(want == types.RelayUnreachable)
+		f.sub.classesDown.Store(want == types.RelayUnreachable)
+		for deadline := time.After(3 * time.Second); ; {
+			var got runnerwire.Caps
+			select {
+			case tick <- time.Now(): // a tick that beats the session's start sends nothing
+			case got = <-capsSeen:
+			case <-deadline:
+				t.Fatalf("no caps said the relay is %s", want)
+			}
+			if got.Relay != nil && got.Relay.State == want {
+				break
+			}
+		}
+	}
+}
+
 // A fresh session while Docker is down fails, as before: Replay needs the host's caps.
 func TestMacOSCapsFallbackLeavesReplayFailing(t *testing.T) {
 	r := newMacLedgerRig(t)
@@ -537,7 +577,7 @@ func TestMacOSCapsFallbackLeavesReplayFailing(t *testing.T) {
 	}
 }
 
-// resendMacOSCaps sends nothing when no caps were ever acked, and with no session only marks the caps unsent.
+// resendCaps sends nothing when no caps were ever acked, and with no session only marks the caps unsent.
 func TestMacOSCapsFallbackNeedsLastCaps(t *testing.T) {
 	var dirty atomic.Bool
 	var last atomic.Pointer[runnerwire.Caps]
@@ -546,23 +586,23 @@ func TestMacOSCapsFallbackNeedsLastCaps(t *testing.T) {
 	send := func(context.Context, *runnerwire.Peer, bool, bool) error { return fmt.Errorf("%w: down", errHostCaps) }
 	ack := func(context.Context, *runnerwire.Peer, runnerwire.Caps) error { acked++; return nil }
 	cur := func() *runnerwire.MacVMCaps { return &runnerwire.MacVMCaps{Max: 1} }
-	resendMacOSCaps(t.Context(), nil, &dirty, &last, &mu, send, ack, cur)
+	resendCaps(t.Context(), nil, &dirty, &last, &mu, send, ack, func(c *runnerwire.Caps) { c.MacOSVM = cur() })
 	if !dirty.Load() || acked != 0 {
 		t.Fatalf("no session: dirty %v, acked %d", dirty.Load(), acked)
 	}
 	peer := new(runnerwire.Peer)
-	resendMacOSCaps(t.Context(), peer, &dirty, &last, &mu, send, ack, cur)
+	resendCaps(t.Context(), peer, &dirty, &last, &mu, send, ack, func(c *runnerwire.Caps) { c.MacOSVM = cur() })
 	if acked != 0 {
 		t.Fatalf("sent %d caps with none acked before", acked)
 	}
 	last.Store(&runnerwire.Caps{Arch: "arm64"})
-	resendMacOSCaps(t.Context(), peer, &dirty, &last, &mu, send, ack, cur)
+	resendCaps(t.Context(), peer, &dirty, &last, &mu, send, ack, func(c *runnerwire.Caps) { c.MacOSVM = cur() })
 	if acked != 1 {
 		t.Fatalf("acked %d, want 1", acked)
 	}
 	// Another send error is no reason to fall back.
 	send = func(context.Context, *runnerwire.Peer, bool, bool) error { return errors.New("link down") }
-	resendMacOSCaps(t.Context(), peer, &dirty, &last, &mu, send, ack, cur)
+	resendCaps(t.Context(), peer, &dirty, &last, &mu, send, ack, func(c *runnerwire.Caps) { c.MacOSVM = cur() })
 	if acked != 1 {
 		t.Fatalf("fell back on a link error: acked %d", acked)
 	}

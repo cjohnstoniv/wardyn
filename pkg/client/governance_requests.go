@@ -49,6 +49,9 @@ type GovernanceRequestList struct {
 	// ImageOffered is whether the caller may ask for an image (RequestImage): their default unit has an
 	// image rule on it or above it. An older server leaves it false.
 	ImageOffered bool `json:"image_offered"`
+	// RecentTruncated is that the last day holds as many decided and lapsed requests as one read serves, so older
+	// ones may be missing from Requests. An older server leaves it false.
+	RecentTruncated bool `json:"recent_truncated,omitempty"`
 }
 
 // ListGovernanceRequests lists the requests the caller may see and the elevations offered to them, reading
@@ -66,6 +69,7 @@ func (c *Client) ListGovernanceRequests(ctx context.Context) (GovernanceRequestL
 		if o.Offset == 0 {
 			out.Offered, out.ImageOffered = page.Offered, page.ImageOffered
 		}
+		out.RecentTruncated = out.RecentTruncated || page.RecentTruncated
 		// The pages are not a snapshot: a request a new one shifted onto the next page is kept once, at its first place.
 		for _, r := range page.Requests {
 			if !seen[r.ID] {

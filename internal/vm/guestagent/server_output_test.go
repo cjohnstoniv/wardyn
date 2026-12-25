@@ -49,31 +49,72 @@ func TestOutputCopySendsAllBeforeItIsCut(t *testing.T) {
 	}
 }
 
-// A process left behind that writes without a pause does not keep the exec open: the copy is cut at the drain limit.
-func TestOutputCopyCutsAWriterThatNeverPauses(t *testing.T) {
+// A session that takes nothing for longer than the drain limit still gets all an exited exec wrote once it goes on.
+// Mutation: cut the copy when the limit is over.
+func TestOutputCopySendsAllToASessionThatPausedPastTheLimit(t *testing.T) {
 	orig := outputDrainLimit
-	outputDrainLimit = 200 * time.Millisecond
+	outputDrainLimit = 50 * time.Millisecond
 	t.Cleanup(func() { outputDrainLimit = orig })
 	r, held, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopped := make(chan struct{})
-	go func() { // the process left behind
-		defer close(stopped)
-		for buf := make([]byte, 4096); ; {
-			if _, err := held.Write(buf); err != nil {
+	defer r.Close()
+	defer held.Close() // the process left behind
+	if _, err := held.Write(make([]byte, 5)); err != nil {
+		t.Fatal(err)
+	}
+	got := 0
+	c := startCopy(r, func(r io.Reader) {
+		buf := make([]byte, 1)
+		for {
+			n, err := r.Read(buf)
+			if err != nil {
 				return
 			}
+			if got += n; got == 1 {
+				time.Sleep(4 * outputDrainLimit)
+			}
 		}
-	}()
-	defer func() { _ = r.Close(); <-stopped; _ = held.Close() }()
-	c := startCopy(r, func(r io.Reader) { _, _ = io.Copy(io.Discard, r) })
-	done := make(chan struct{})
-	go func() { defer close(done); c.wait(context.Background(), time.Now()) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("wait did not return")
+	})
+	c.wait(context.Background(), time.Now())
+	_, _ = held.Write([]byte("late"))
+	<-c.done
+	if got != 5 {
+		t.Fatalf("%d bytes sent, want all 5 and nothing after the cut", got)
+	}
+}
+
+// A process left behind that writes with no pause, or with pauses too short to cut at, does not keep the exec open:
+// the copy is cut at the drain limit.
+func TestOutputCopyCutsAWriterThatNeverPauses(t *testing.T) {
+	orig := outputDrainLimit
+	outputDrainLimit = 200 * time.Millisecond
+	t.Cleanup(func() { outputDrainLimit = orig })
+	for _, pause := range []time.Duration{0, 40 * time.Millisecond} {
+		r, held, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopped := make(chan struct{})
+		go func() { // the process left behind
+			defer close(stopped)
+			for buf := make([]byte, 4096); ; time.Sleep(pause) {
+				if _, err := held.Write(buf); err != nil {
+					return
+				}
+			}
+		}()
+		c := startCopy(r, func(r io.Reader) { _, _ = io.Copy(io.Discard, r) })
+		done := make(chan struct{})
+		go func() { defer close(done); c.wait(context.Background(), time.Now()) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("pause %v: wait did not return", pause)
+		}
+		_ = r.Close()
+		<-stopped
+		_ = held.Close()
 	}
 }

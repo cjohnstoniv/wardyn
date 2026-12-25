@@ -50,7 +50,7 @@ func TestVisibleRequestPageCutsAfterTheVisibilityTest(t *testing.T) {
 
 	var got []string
 	for offset := 0; ; offset += 3 {
-		page, more, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 3, Offset: offset}, mine)
+		page, more, _, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 3, Offset: offset}, mine)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +79,7 @@ func TestVisibleRequestPageStopsReadingOnceThePageIsFound(t *testing.T) {
 	for range 5000 {
 		feed.rows = append(feed.rows, types.GovernanceChange{ID: uuid.New()})
 	}
-	page, more, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 10}, func(types.GovernanceChange) bool { return true })
+	page, more, _, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 10}, func(types.GovernanceChange) bool { return true })
 	if err != nil || len(page) != 10 || !more {
 		t.Fatalf("page = %d requests, more %v, err %v; want 10 and more", len(page), more, err)
 	}
@@ -88,36 +88,33 @@ func TestVisibleRequestPageStopsReadingOnceThePageIsFound(t *testing.T) {
 	}
 }
 
-// TestVisibleRequestPageMarksACutCandidateSet: a person's decided request behind more decisions than one read
-// used to keep is still served, and a candidate set the store cut is marked, on no empty later page.
+// TestVisibleRequestPageMarksACutCandidateSet: a last day that fills what one read goes through is always told as cut,
+// and marked in the header only on a page with requests: a client that pages on the header refuses an empty page with it.
 func TestVisibleRequestPageMarksACutCandidateSet(t *testing.T) {
-	feed := &requestFeed{}
-	decided := func(by string) {
-		feed.rows = append(feed.rows, types.GovernanceChange{ID: uuid.New(), ProposedBy: by, State: types.GovernanceChangeApplied})
-	}
-	for range 600 {
-		decided("someone-else")
-	}
-	decided("me")
-	mine := func(ch types.GovernanceChange) bool { return ch.ProposedBy == "me" }
-	read := func(offset int) (int, bool) {
-		t.Helper()
-		page, more, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 3, Offset: offset}, mine)
-		if err != nil {
-			t.Fatal(err)
+	for _, tc := range []struct {
+		name                   string
+		recent, visible        int
+		offset, rows           int
+		wantTruncated, wantCut bool
+	}{
+		{"under the bound", store.GovernanceRecentRequestsMax - 1, 1, 0, 1, false, false},
+		{"one request", store.GovernanceRecentRequestsMax, 1, 0, 1, true, true},
+		{"an empty later page", store.GovernanceRecentRequestsMax, 1, 1, 0, false, true},
+		{"no request", store.GovernanceRecentRequestsMax, 0, 0, 0, false, true},
+	} {
+		feed := &requestFeed{}
+		for i := range tc.recent {
+			ch := types.GovernanceChange{ID: uuid.New(), ProposedBy: "someone-else", State: types.GovernanceChangeApplied}
+			if i >= tc.recent-tc.visible {
+				ch.ProposedBy = "me"
+			}
+			feed.rows = append(feed.rows, ch)
 		}
-		return len(page), more
-	}
-	if n, more := read(0); n != 1 || more {
-		t.Errorf("under the bound = %d rows, truncated %v; want 1, false", n, more)
-	}
-	for len(feed.rows) <= store.GovernanceRecentRequestsMax {
-		decided("someone-else")
-	}
-	if n, more := read(0); n != 1 || !more {
-		t.Errorf("past the bound = %d rows, truncated %v; want 1, true", n, more)
-	}
-	if n, more := read(1); n != 0 || more {
-		t.Errorf("an empty later page = %d rows, truncated %v; want 0, false", n, more)
+		page, truncated, cut, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 3, Offset: tc.offset},
+			func(ch types.GovernanceChange) bool { return ch.ProposedBy == "me" })
+		if err != nil || len(page) != tc.rows || truncated != tc.wantTruncated || cut != tc.wantCut {
+			t.Errorf("%s: %d requests, truncated %v, cut %v, err %v; want %d, %v, %v",
+				tc.name, len(page), truncated, cut, err, tc.rows, tc.wantTruncated, tc.wantCut)
+		}
 	}
 }

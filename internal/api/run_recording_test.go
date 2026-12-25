@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -130,19 +131,34 @@ func (f flakyRecorder) Capabilities(context.Context) (runner.Capabilities, error
 	return runner.Capabilities{SessionRecording: true}, nil
 }
 
-// TestAwaitTargetRecords: facts that come back are used; facts that never do stay unknown.
+// hangingRecorder is a runner that answers no capabilities read: it returns when the read's context ends.
+type hangingRecorder struct{ runner.Runner }
+
+func (hangingRecorder) Capabilities(ctx context.Context) (runner.Capabilities, error) {
+	<-ctx.Done()
+	return runner.Capabilities{}, ctx.Err()
+}
+
+// TestAwaitTargetRecords: facts that come back are used; facts that never do stay unknown once the limit is over,
+// whether each read fails at once or hangs.
 func TestAwaitTargetRecords(t *testing.T) {
-	wait := recordingFactsWait
+	wait, limit := recordingFactsWait, recordingFactsLimit
+	t.Cleanup(func() { recordingFactsWait, recordingFactsLimit = wait, limit })
 	recordingFactsWait = time.Millisecond
-	t.Cleanup(func() { recordingFactsWait = wait })
 	for _, tc := range []struct {
-		fails int
+		name  string
+		rn    runner.Runner
+		limit time.Duration
 		known bool
-	}{{2, true}, {recordingFactsAsks, false}} {
-		var reads int
-		s := &Server{cfg: Config{Runner: flakyRecorder{reads: &reads, fails: tc.fails}}}
+	}{
+		{"back after two reads", flakyRecorder{reads: new(int), fails: 2}, time.Minute, true},
+		{"never back", flakyRecorder{reads: new(int), fails: math.MaxInt}, 50 * time.Millisecond, false},
+		{"a read that hangs", hangingRecorder{}, 50 * time.Millisecond, false},
+	} {
+		recordingFactsLimit = tc.limit
+		s := &Server{cfg: Config{Runner: tc.rn}}
 		if records, known := s.awaitTargetRecords(context.Background(), types.AgentRun{}); records != tc.known || known != tc.known {
-			t.Errorf("%d failed reads = records %v, known %v; want both %v", tc.fails, records, known, tc.known)
+			t.Errorf("%s = records %v, known %v; want both %v", tc.name, records, known, tc.known)
 		}
 	}
 }

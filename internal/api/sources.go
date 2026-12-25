@@ -364,7 +364,9 @@ func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			hint := "detach them first, or pass ?force=1 to detach everywhere and delete"
-			if empty := s.workspacesLeftEmpty(r.Context(), id); len(empty) > 0 {
+			if empty, err := s.workspacesLeftEmpty(r.Context(), id); err != nil {
+				hint = "detach them first. ?force=1 detaches everywhere and deletes, but is refused while a workspace has no other source"
+			} else if len(empty) > 0 {
 				hint = fmt.Sprintf("?force=1 is refused while this is the only source of: %s. Give each another source first", strings.Join(empty, ", "))
 			}
 			writeErrorReason(w, http.StatusConflict, reasonSourceInUse, fmt.Sprintf(
@@ -386,11 +388,11 @@ func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 }
 
 // workspacesLeftEmpty names the workspaces whose only attachment is source id: the ones the store's forced delete
-// refuses over. It words a hint only, so a failed read names none.
-func (s *Server) workspacesLeftEmpty(ctx context.Context, id uuid.UUID) []string {
+// refuses over.
+func (s *Server) workspacesLeftEmpty(ctx context.Context, id uuid.UUID) ([]string, error) {
 	wss, err := s.cfg.Store.ListWorkspaces(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, ws := range wss {
@@ -400,7 +402,7 @@ func (s *Server) workspacesLeftEmpty(ctx context.Context, id uuid.UUID) []string
 		}
 	}
 	slices.Sort(out)
-	return out
+	return out, nil
 }
 
 // lastPathSegment names a source from its locator when the caller didn't:

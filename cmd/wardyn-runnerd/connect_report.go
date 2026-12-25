@@ -222,6 +222,9 @@ type relayWatch struct {
 
 	mu     sync.Mutex
 	status types.RunnerRelayStatus
+	// full is the reason before status cut it to its bound: what is compared and logged, as the runs an old relay
+	// address strands can be past the cut.
+	full string
 	// unsent is set by every state or reason change and cleared only once caps carrying that state went out, so
 	// a change made while the runner was offline still goes with a resumed session's caps.
 	unsent bool
@@ -242,13 +245,13 @@ func (w *relayWatch) check(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, relayProbeBound)
 	defer cancel()
 	err := w.probe(ctx)
-	state, reason := types.RelayReachable, ""
+	state, reason, full := types.RelayReachable, "", ""
 	if err != nil {
-		state, reason = types.RelayUnreachable, reasonText(err, w.secrets)
+		state, reason, full = types.RelayUnreachable, reasonText(err, w.secrets), doctor.Scrub(err.Error(), w.secrets...)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.status.State == state && w.status.Reason == reason {
+	if w.status.State == state && w.full == full {
 		return false
 	}
 	since := w.status.Since
@@ -258,10 +261,10 @@ func (w *relayWatch) check(ctx context.Context) bool {
 			w.onChange(state)
 		}
 	}
-	w.status = types.RunnerRelayStatus{State: state, Since: since, Reason: reason}
+	w.status, w.full = types.RunnerRelayStatus{State: state, Since: since, Reason: reason}, full
 	w.unsent = true
 	if err != nil {
-		slog.WarnContext(ctx, relayUnreachableWarning, "warning", "relay_unreachable", "error", reason)
+		slog.WarnContext(ctx, relayUnreachableWarning, "warning", "relay_unreachable", "error", full)
 	} else {
 		slog.InfoContext(ctx, "run relay reachable again", "warning_cleared", "relay_unreachable")
 	}

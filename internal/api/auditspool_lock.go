@@ -124,13 +124,11 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 }
 
 // logReplaced says what a file another one took the place of held and had not replayed: a.f, size bytes of it,
-// about to be let go. restoreDeleted has said so already for a file it made again or could not.
+// about to be let go. restoreDeleted has said so already for a file it made again or could not, and a file another
+// process compacted lost nothing.
 func (a *AuditSpool) logReplaced(size int64) {
-	waiting := size - a.consumed
-	if a.moved { // the cursor still describes the file before a.f
-		waiting = size
-	}
-	if !a.replacementLogged && waiting > 0 {
+	waiting := size - a.trustedCursor(size)
+	if !a.replacementLogged && waiting > 0 && !a.compactedAway(size) {
 		slog.Error("wardynd: another file took the audit spool's place while wardynd had it open; events that waited in the old one and are not in the new one are lost",
 			slog.String("path", a.path), slog.Int64("waiting_bytes", waiting))
 	}
@@ -144,10 +142,7 @@ func (a *AuditSpool) logReplaced(size int64) {
 //
 // Caller must hold a.mu and the lock of a.f.
 func (a *AuditSpool) restoreDeleted(size int64) error {
-	from := min(a.consumed, size)
-	if a.moved { // the cursor still describes the file before a.f
-		from = 0
-	}
+	from := a.trustedCursor(size)
 	// A new name each time: a process that dies after the link leaves a second name for the live spool, and opening
 	// that one to write would empty it.
 	tf, err := os.CreateTemp(filepath.Dir(a.path), filepath.Base(a.path)+".restore-*")
@@ -247,7 +242,7 @@ func (a *AuditSpool) keepNamed() error {
 //
 // Caller must hold a.mu and the file lock.
 func (a *AuditSpool) catchUp(size int64) (replaced bool) {
-	if a.moved || size < a.counted || !a.tailUnchanged() {
+	if !a.sameContent(size) {
 		a.seed(size)
 		a.moved = false
 		return true
@@ -277,14 +272,38 @@ func (a *AuditSpool) markTail() {
 	a.mark, a.markAt = sum, a.counted
 }
 
-// tailUnchanged is whether the bytes markTail recorded are still there. Ones that cannot be read count as
-// changed: reading the spool again replays, and never skips.
-func (a *AuditSpool) tailUnchanged() bool {
+// sameContent is whether a.f, size bytes long, still holds the bytes the cursor and the counts describe. Counted
+// bytes with no mark, or whose mark cannot be read, are taken for other ones: reading a spool again only repeats
+// lines, which the store looks up before it appends, and a cursor over other content skips lines.
+func (a *AuditSpool) sameContent(size int64) bool {
+	if a.moved || size < a.counted {
+		return false
+	}
 	if a.markAt == 0 {
-		return true
+		return a.counted == 0
 	}
 	sum, ok := spoolTail(a.f, a.markAt)
 	return ok && sum == a.mark
+}
+
+// trustedCursor is where the waiting lines of a.f, size bytes long, start for a caller that comes before catchUp:
+// the cursor, or 0 when it may describe other content.
+func (a *AuditSpool) trustedCursor(size int64) int64 {
+	if !a.sameContent(size) {
+		return 0
+	}
+	return min(a.consumed, size)
+}
+
+// spoolMovedMark ends a file whose waiting lines compact moved to the one that replaced it. It is blank lines, which
+// a drain drops and no append ends with, so it does no harm if a host crash brings that file back.
+const spoolMovedMark = "\n \n"
+
+// compactedAway is whether compact replaced a.f, size bytes long.
+func (a *AuditSpool) compactedAway(size int64) bool {
+	end := make([]byte, len(spoolMovedMark))
+	_, err := a.f.ReadAt(end, size-int64(len(end)))
+	return err == nil && string(end) == spoolMovedMark
 }
 
 // spoolTail digests at most spoolCursorAnchor bytes of f ending at end.

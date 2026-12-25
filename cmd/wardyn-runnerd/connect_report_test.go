@@ -163,6 +163,28 @@ func TestRelayWatchStoresAChangedReason(t *testing.T) {
 	}
 }
 
+// A reason too long for the status is cut there and says so. A change past the cut is still a change, and the log
+// has the whole of it.
+func TestRelayWatchSeesAChangePastTheCut(t *testing.T) {
+	logs := captureRunnerLog(t)
+	last := "aaaaaaaa"
+	w := newRelayWatch(func(context.Context) error {
+		return errors.New("relay: 41 run(s) use an old relay address: " + strings.Repeat("00000000, ", 40) + last)
+	}, nil)
+	w.check(t.Context())
+	s := w.current()
+	if len(s.Reason) > types.MaxRunnerReason || !strings.HasSuffix(s.Reason, "…") {
+		t.Fatalf("reason %q (%d bytes), want it cut and marked as cut", s.Reason, len(s.Reason))
+	}
+	if w.check(t.Context()) {
+		t.Fatal("the same runs are reported as a change")
+	}
+	last = "bbbbbbbb"
+	if !w.check(t.Context()) || !strings.Contains(logs.String(), last) {
+		t.Fatalf("another last run is no change, or is not in the log: %s", logs.String())
+	}
+}
+
 // TestOfflineSummaryNeverHoldsAProxyPassword: a connect failure and a startup refusal whose text quotes
 // the upstream proxy URL with its password keep neither the password nor the user, in memory or on
 // disk; the startup refusal survives a restart and is cleared once the organisation acknowledged it.

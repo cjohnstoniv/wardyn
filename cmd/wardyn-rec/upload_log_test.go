@@ -276,13 +276,15 @@ func TestStartLogUploader_FinishCancelsTheUploadInFlight(t *testing.T) {
 	orig, origPoll := firstPartInterval, tailPoll
 	firstPartInterval, tailPoll = 10*time.Millisecond, 10*time.Millisecond
 	t.Cleanup(func() { firstPartInterval, tailPoll = orig, origPoll })
-	started, release := make(chan struct{}, 1), make(chan struct{})
+	started, release, final := make(chan struct{}, 1), make(chan struct{}), make(chan string, 1)
 	ps := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		body, _ := io.ReadAll(r.Body)
 		if r.Header.Get(recording.FinalHeader) == "" {
 			started <- struct{}{}
 			<-release
+			return
 		}
+		final <- string(body)
 	}))
 	defer ps.Close()
 	defer close(release)
@@ -291,7 +293,14 @@ func TestStartLogUploader_FinishCancelsTheUploadInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	finish := startLogUploader(log, ps.URL)
-	<-started
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no upload while the agent ran")
+	}
+	if err := os.WriteFile(log, []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- finish() }()
 	select {
@@ -301,6 +310,14 @@ func TestStartLogUploader_FinishCancelsTheUploadInFlight(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("finish waited for the upload in flight")
+	}
+	select {
+	case body := <-final:
+		if body != "one\ntwo\n" {
+			t.Errorf("final upload = %q, want the whole log", body)
+		}
+	default:
+		t.Error("finish sent no final upload")
 	}
 }
 

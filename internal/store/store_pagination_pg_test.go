@@ -510,6 +510,10 @@ func TestPG_OffsetPages_BreakTimeTiesByID(t *testing.T) {
 		}
 		approvals = append(approvals, ap.ID.String())
 	}
+	// Each insert moves the run's time by its own reading of the clocks, so the tie is made afterwards.
+	if tag, err := pool.Exec(ctx, `UPDATE agent_runs SET created_at=$1 WHERE created_by=$2`, at, creator); err != nil || tag.RowsAffected() != n {
+		t.Fatalf("give the runs one time: %d rows, %v; want %d", tag.RowsAffected(), err, n)
+	}
 	descending := func(ids []string) []string {
 		slices.Sort(ids)
 		slices.Reverse(ids)

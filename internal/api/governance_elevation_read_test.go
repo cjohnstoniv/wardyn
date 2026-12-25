@@ -26,11 +26,11 @@ func (u *unreadableChange) GetGovernanceChange(_ context.Context, id uuid.UUID) 
 	if u.reads++; u.reads <= u.fail {
 		return types.GovernanceChange{}, errors.New("database unavailable")
 	}
-	return types.GovernanceChange{ID: id}, nil
+	return types.GovernanceChange{ID: id, Note: &types.ChangeNote{Ticket: "OPS-7"}}, nil
 }
 
 // An expiry event names the approval its membership carries even when the change cannot be read, and the read is
-// tried again first.
+// tried again first: once a read works the event has the approval's ticket too.
 func TestElevationApproval_UnreadableChangeKeepsItsID(t *testing.T) {
 	id := uuid.New()
 	m := store.ExpiredMembership{ChangeID: &id}
@@ -43,6 +43,8 @@ func TestElevationApproval_UnreadableChangeKeepsItsID(t *testing.T) {
 		}
 		if ev := s.elevationEndEvent(m.GovernanceMembership, by); !strings.Contains(string(ev.Data), id.String()) {
 			t.Fatalf("%d failed reads: event %s does not name the change", fail, ev.Data)
+		} else if got := strings.Contains(string(ev.Data), `"ticket":"OPS-7"`); got != (fail < elevationApprovalReads) {
+			t.Fatalf("%d failed reads: event %s, ticket named %v", fail, ev.Data, got)
 		}
 	}
 }

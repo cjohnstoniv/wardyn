@@ -123,6 +123,13 @@ func TestJudgeFit_Sentences(t *testing.T) {
 			wantWarnings: []string{
 				"no node this run may be placed on is large enough for 2 CPU, 4Gi memory. It may wait unscheduled until one is."},
 		},
+		{
+			name: "no node with that much disk",
+			fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadOK,
+				NodeShortfall: &runner.NodeShortfall{CPUMillis: 2000, MemoryBytes: 4 * gi, StorageBytes: 20 * gi}},
+			wantWarnings: []string{
+				"no node this run may be placed on is large enough for 2 CPU, 4Gi memory, 20Gi ephemeral storage. It may wait unscheduled until one is."},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := judgeFit(tc.fit, false)

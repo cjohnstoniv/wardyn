@@ -391,7 +391,7 @@ func TestMacOSCapsFallbackCapturesUnderTheSendLock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		resendMacOSCaps(t.Context(), new(runnerwire.Peer), &dirty, &last, &mu, send, ack, cur)
+		resendCaps(t.Context(), new(runnerwire.Peer), &dirty, &last, &mu, send, ack, func(c *runnerwire.Caps) { c.MacOSVM = cur() })
 	}()
 	<-paused
 	// A send as capsReporter.send makes one: capture and ack under the lock.
@@ -436,7 +436,7 @@ func TestMacOSCapsFallbackReadsLastCapsInsideTheLock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		resendMacOSCaps(t.Context(), new(runnerwire.Peer), &dirty, &last, &mu, send, ack, cur)
+		resendCaps(t.Context(), new(runnerwire.Peer), &dirty, &last, &mu, send, ack, func(c *runnerwire.Caps) { c.MacOSVM = cur() })
 	}()
 	time.Sleep(200 * time.Millisecond) // the fallback is at the lock
 	last.Store(&runnerwire.Caps{Arch: "new"})

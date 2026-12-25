@@ -218,8 +218,9 @@ func NewAuditSpool(path string) (*AuditSpool, error) {
 		f.Close()
 		return nil, err
 	}
+	// Read without the file lock, so another process can empty and fill the file meanwhile. No mark is taken: the
+	// first lock reads a file with lines in it again.
 	a.seed(fi.Size())
-	a.markTail()
 	a.quarantined.Store(bootQuarantineDepth(a.quarantinePath()))
 	// Said once, at boot, where an operator reads it — not left to be inferred
 	// from a quarantine counter that came back 0 after a deploy. WARN rather
@@ -722,6 +723,7 @@ func (a *AuditSpool) compact(head [][]byte, tailStart, size int64) error {
 		tf.Close()
 		return err
 	}
+	_, _ = a.f.WriteString(spoolMovedMark)
 	_ = a.f.Close()
 	a.f = tf
 	a.consumed, a.counted = 0, fi.Size()

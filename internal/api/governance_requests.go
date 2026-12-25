@@ -110,6 +110,9 @@ type governanceRequestList struct {
 	// rule on it or above it (imageRequestOffered). Rule-based only: with no ref to ask about, it does not
 	// read the image kind's switch, which create checks.
 	ImageOffered bool `json:"image_offered"`
+	// RecentTruncated is that the last day holds as many decided and lapsed requests as one read goes through, so
+	// older ones may be missing. Only the page that ends the requests knows it.
+	RecentTruncated bool `json:"recent_truncated,omitempty"`
 }
 
 func (s *Server) mountGovernanceRequestRoutes(member chi.Router) {
@@ -158,8 +161,9 @@ func (s *Server) handleCreateGovernanceRequest(w http.ResponseWriter, r *http.Re
 // decided or lapsed in the last day) and the units they may ask an elevation in. The requests are paginated by
 // ?limit=&offset= (see parseListPage), newest first, over the requests the caller may see: the page is cut
 // after the visibility test, so a request the caller may not see never takes a slot, and only the page's
-// requests are read in full. X-Wardyn-Truncated says another page follows, or that the last day held more
-// decided and lapsed requests than one read goes through.
+// requests are read in full. X-Wardyn-Truncated says another page follows, or, on a page with requests, that
+// older decided and lapsed ones may be missing (recent_truncated). An empty page never has it: a client that pages
+// on it reads that as an error.
 func (s *Server) handleListGovernanceRequests(w http.ResponseWriter, r *http.Request) {
 	r = withDeciderMemo(r)
 	ctx := r.Context()
@@ -173,12 +177,13 @@ func (s *Server) handleListGovernanceRequests(w http.ResponseWriter, r *http.Req
 		for _, k := range governanceRequestKinds {
 			targets = append(targets, k.target)
 		}
-		rows, truncated, err := visibleRequestPage(ctx, rr, targets, s.cfg.Now().UTC().Add(-requestKeep), page,
+		rows, truncated, cut, err := visibleRequestPage(ctx, rr, targets, s.cfg.Now().UTC().Add(-requestKeep), page,
 			func(ch types.GovernanceChange) bool { return s.canSeeGovernanceChange(r, ch) })
 		if err != nil {
 			writeServerError(w, r, "list governance requests", err)
 			return
 		}
+		out.RecentTruncated = cut
 		if truncated {
 			w.Header().Set("X-Wardyn-Truncated", "true")
 		}
@@ -218,18 +223,19 @@ func (s *Server) handleListGovernanceRequests(w http.ResponseWriter, r *http.Req
 const requestScanChunk = 500
 
 // visibleRequestPage is the page of the candidate requests that visible keeps, newest first: the requests
-// at positions page.Offset to page.Offset+page.Limit-1 among the visible ones, and whether a further visible
-// one follows or the store cut the decided and lapsed candidates. Whether the caller may see a request is decided by the deciders rules in memory, not by a
-// column, so the store cannot cut the page by it; the candidates are read a chunk at a time and the loop
-// ends as soon as the page and its lookahead are found, holding only the page.
+// at positions page.Offset to page.Offset+page.Limit-1 among the visible ones. cut is that no further visible one
+// follows and the store may have cut the decided and lapsed candidates; truncated is the page's header.
+// Whether the caller may see a request is decided by the deciders rules in memory, not by a column, so the store
+// cannot cut the page by it; the candidates are read a chunk at a time and the loop ends as soon as the page and
+// its lookahead are found, holding only the page.
 func visibleRequestPage(ctx context.Context, rr store.GovernanceRequestReader, kinds []string, since time.Time, page store.Page,
-	visible func(types.GovernanceChange) bool) ([]types.GovernanceChange, bool, error) {
-	out := []types.GovernanceChange{}
+	visible func(types.GovernanceChange) bool) (out []types.GovernanceChange, truncated, cut bool, err error) {
+	out = []types.GovernanceChange{}
 	seen, recent := 0, 0
 	for scanned := 0; ; {
 		rows, err := rr.ListGovernanceRequests(ctx, kinds, since, store.Page{Limit: requestScanChunk, Offset: scanned})
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		for _, ch := range rows {
 			if ch.State != types.GovernanceChangePending {
@@ -240,16 +246,15 @@ func visibleRequestPage(ctx context.Context, rr store.GovernanceRequestReader, k
 			}
 			if seen >= page.Offset {
 				if len(out) == page.Limit {
-					return out, true, nil
+					return out, true, false, nil
 				}
 				out = append(out, ch)
 			}
 			seen++
 		}
 		if len(rows) < requestScanChunk {
-			// An empty later page is not marked, so a caller paging on the mark still ends.
-			cut := recent > store.GovernanceRecentRequestsMax && (page.Offset == 0 || len(out) > 0)
-			return out, cut, nil
+			cut = recent >= store.GovernanceRecentRequestsMax
+			return out, cut && len(out) > 0, cut, nil
 		}
 		scanned += len(rows)
 	}

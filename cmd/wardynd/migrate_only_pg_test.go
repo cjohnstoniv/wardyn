@@ -249,15 +249,15 @@ func TestMigrateOnly_HoldsTheLockWhileItRuns(t *testing.T) {
 	}
 	defer s.close()
 
-	// A wardynd booting now fails claimSingleInstance. Its pool is a second connection, which is what
-	// a real boot is; the lock is what refuses it.
+	// The single-instance claim a non-HA boot makes after its own migration is refused while the lock is held.
+	// The boot's migration, and its wait for the migration lock, are not run here.
 	boot, err := db.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect boot pool: %v", err)
 	}
 	defer boot.Close()
 	if _, err := claimSingleInstance(ctx, boot, false); err == nil {
-		t.Fatal("a wardynd booted while -migrate-only holds the single-instance lock")
+		t.Fatal("the single-instance lock was claimed while -migrate-only holds it")
 	}
 
 	// A second -migrate-only is refused with the refusal code, naming the holder.

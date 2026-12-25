@@ -4,8 +4,11 @@
 package offline
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -252,11 +255,38 @@ func TestARepeatedStopOfAContainedRunSucceeds(t *testing.T) {
 		}
 	}
 
-	// A stop failure an earlier runner saved for a contained run is dropped when the state loads; any other is kept.
-	for op, kept := range map[string]bool{runnerwire.MethodStopProxy: false, runnerwire.MethodReplaceProxy: true} {
+	// A stop failure an earlier runner saved for a contained run is dropped, and logged, when the state loads. Any other
+	// is kept, as is one of another generation or of a run whose own execution is not known.
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	gen := uuid.New()
+	for name, tc := range map[string]struct {
+		op    string
+		saved func(*localRun, *types.RunnerMutationFailure)
+		kept  bool
+	}{
+		"stop":  {runnerwire.MethodStopProxy, nil, false},
+		"other": {runnerwire.MethodReplaceProxy, nil, true},
+		"started": {runnerwire.MethodStopProxy, func(r *localRun, f *types.RunnerMutationFailure) {
+			r.Generation, f.Generation, r.ExecID = gen, gen, "exec"
+			r.Executions = map[uuid.UUID]string{gen: runnerwire.MethodStart}
+		}, false},
+		"other generation": {runnerwire.MethodStopProxy, func(_ *localRun, f *types.RunnerMutationFailure) { f.Generation = gen }, true},
+		"unknown execution": {runnerwire.MethodStopProxy, func(r *localRun, f *types.RunnerMutationFailure) {
+			r.Generation, f.Generation = gen, gen
+			r.Executions = map[uuid.UUID]string{gen: runnerwire.MethodStart}
+		}, true},
+	} {
+		logged.Reset()
 		m, id, _ := contained(t, types.RunnerActionStopProxy)
 		r := m.state.Runs[id]
-		r.MutationFailure = &types.RunnerMutationFailure{ID: uuid.New(), Generation: r.Generation, Operation: op, Contained: true}
+		failure := types.RunnerMutationFailure{ID: uuid.New(), Generation: r.Generation, Operation: tc.op, Contained: true}
+		if tc.saved != nil {
+			tc.saved(&r, &failure)
+		}
+		r.MutationFailure = &failure
 		m.state.Runs[id] = r
 		if err := m.save(); err != nil {
 			t.Fatal(err)
@@ -264,8 +294,12 @@ func TestARepeatedStopOfAContainedRunSucceeds(t *testing.T) {
 		if err := m.load(); err != nil {
 			t.Fatal(err)
 		}
-		if got := m.state.Runs[id]; (got.MutationFailure != nil) != kept || got.Containment == nil {
-			t.Errorf("a saved %s failure loads as %v, containment %v; want kept=%v and the containment", op, got.MutationFailure, got.Containment, kept)
+		got := m.state.Runs[id]
+		if (got.MutationFailure != nil) != tc.kept || (tc.kept && *got.MutationFailure != failure) || got.Containment == nil {
+			t.Errorf("%s: a saved %s failure loads as %v, containment %v; want kept=%v and the containment", name, tc.op, got.MutationFailure, got.Containment, tc.kept)
+		}
+		if strings.Contains(logged.String(), "failure_id="+failure.ID.String()+" operation="+tc.op) == tc.kept {
+			t.Errorf("%s: log = %q, want the failure named only when it is dropped", name, logged.String())
 		}
 	}
 
