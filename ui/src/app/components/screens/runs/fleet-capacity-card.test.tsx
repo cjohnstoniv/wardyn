@@ -14,7 +14,7 @@ import { OperatorProvider } from "../../wardyn/operator-context";
 import { FleetCapacityCard } from "./fleet-capacity-card";
 import type { RunCapacityResponse, RunCapacitySums } from "../../../lib/types";
 import { aheadByHours } from "../../../lib/test-clock";
-import { STATES } from "../../wardyn/states";
+import { STALE_NOTE, STATES } from "../../wardyn/states";
 import { HttpError } from "../../../lib/api/core";
 
 const getMock = vi.fn();
@@ -106,6 +106,17 @@ describe("FleetCapacityCard", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(container).toBeEmptyDOMElement();
     expect(getMock).not.toHaveBeenCalled();
+  });
+
+  it("reads again while it is open, keeping the last figures when a read fails", async () => {
+    getMock.mockResolvedValueOnce(response()).mockRejectedValue(new HttpError(500, "boom", "load_failed"));
+    renderCard();
+    await expand();
+    await screen.findByTestId("fleet-capacity-states");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await screen.findByText(STALE_NOTE)).toBeInTheDocument();
+    expect(screen.getByTestId("fleet-capacity-states")).toBeInTheDocument();
+    expect(getMock).toHaveBeenCalledTimes(2);
   });
 
   it("collapsed summary says configured reservations and the unknown count", async () => {
