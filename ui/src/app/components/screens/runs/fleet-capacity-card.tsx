@@ -13,6 +13,7 @@ import * as React from "react";
 import { Link } from "react-router-dom";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { relativeTime } from "../../../lib/format";
+import { usePoll } from "../../../lib/use-poll";
 import type { RunCapacityResponse, RunCapacitySums, RunCapacityUnschedulable } from "../../../lib/types";
 import { Button } from "../../ui/button";
 import { CollapsibleCard } from "../../wardyn/collapsible-card";
@@ -21,10 +22,11 @@ import { runPath, useConsoleMode } from "../../wardyn/console-view";
 import { FLEET_CAPACITY as FC, FLEET_CAPACITY_AGE_LABELS } from "../../wardyn/copy/fleet-capacity";
 import { useSecurityOperator } from "../../wardyn/operator-context";
 import { Chip, SectionLabel, runStateLabel } from "../../wardyn/primitives";
-import { ErrorState, failureSentence } from "../../wardyn/states";
+import { ErrorState, failureSentence, StaleNote } from "../../wardyn/states";
 import { STARTING_UNSCHEDULABLE } from "../run-status-detail";
 
 const OWNERS_COLLAPSED = 5;
+const POLL_MS = 15_000;
 
 // One decimal, no trailing ".0": 36000m -> "36", 2500m -> "2.5".
 function oneDecimal(n: number): string {
@@ -120,20 +122,25 @@ export function FleetCapacityCard() {
   const [failMessage, setFailMessage] = React.useState<string | undefined>();
   const [showAll, setShowAll] = React.useState(false);
 
-  const load = React.useCallback(() => {
-    setFailed(false);
-    runsApi
-      .getAdminRunCapacity()
-      .then(setData)
-      .catch((e) => {
-        setFailMessage(failureSentence(e));
-        setFailed(true);
-      });
-  }, []);
+  const load = React.useCallback(
+    () =>
+      runsApi.getAdminRunCapacity().then(
+        (d) => {
+          setData(d);
+          setFailed(false);
+        },
+        (e) => {
+          setFailMessage(failureSentence(e));
+          setFailed(true);
+        },
+      ),
+    [],
+  );
 
   React.useEffect(() => {
-    if (securityOperator) load();
+    if (securityOperator) void load();
   }, [securityOperator, load]);
+  usePoll(load, POLL_MS, !securityOperator);
 
   if (!securityOperator) return null;
 
@@ -171,10 +178,11 @@ export function FleetCapacityCard() {
 
   return (
     <CollapsibleCard title={FC.TITLE} summary={summary} testId="fleet-capacity-card" className="mb-4">
-      {failed ? (
-        <ErrorState message={failMessage} onRetry={load} as="h4" />
-      ) : !data ? null : (
+      {!data ? (
+        failed && <ErrorState message={failMessage} onRetry={load} as="h4" />
+      ) : (
         <div className="space-y-3 text-body">
+          {failed && <StaleNote onRetry={load} />}
           <p className="text-muted-foreground">{FC.LEDE}</p>
           <div>
             <p data-testid="fleet-capacity-states">{stateLine}</p>
@@ -202,7 +210,7 @@ export function FleetCapacityCard() {
                       <span>{u.owner}</span>
                       <span className="text-muted-foreground">{STARTING_UNSCHEDULABLE}</span>
                       <span className="text-muted-foreground">
-                        {FC.WAITING_SINCE(relativeTime(new Date(Date.now() - u.waited_seconds * 1000).toISOString()))}
+                        {FC.WAITING_SINCE(relativeTime(new Date(Date.parse(data.generated_at) - u.waited_seconds * 1000).toISOString()))}
                       </span>
                       {res && <span>{res}</span>}
                     </li>

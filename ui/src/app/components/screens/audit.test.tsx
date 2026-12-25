@@ -320,10 +320,18 @@ describe("AuditScreen", { timeout: 15_000 }, () => {
 
   it("shows a truncation indicator when the global window is capped at 1000", async () => {
     const many = Array.from({ length: 1000 }, (_, i) => ev({ id: `e${i}`, action: `act.${i}` }));
-    listAuditMock.mockResolvedValue(many);
+    listAuditMock.mockResolvedValue(Object.assign(many, { truncated: true }));
     renderScreen();
 
     await waitFor(() => expect(screen.getByText(/Showing the newest 1000 events\. Older events aren't shown here/)).toBeInTheDocument());
+  }, 30_000);
+
+  it("does not call a trail of exactly 1000 events truncated when the server does not", async () => {
+    listAuditMock.mockResolvedValue(Array.from({ length: 1000 }, (_, i) => ev({ id: `e${i}`, action: `act.${i}` })));
+    renderScreen();
+
+    await screen.findByText(/1000 events/);
+    expect(screen.queryByText(/Showing the newest/)).not.toBeInTheDocument();
   }, 30_000);
 
   it("does not cry truncation at the old 500 cap the console no longer asks for", async () => {
@@ -358,7 +366,7 @@ describe("AuditScreen", { timeout: 15_000 }, () => {
     // Persistent (not Once): the run-filtered view re-fetches on every poll tick,
     // and each must return the same capped page or a poll would empty the list
     // and drop the truncation indicator mid-test.
-    listAuditMock.mockResolvedValue(many);
+    listAuditMock.mockResolvedValue(Object.assign(many, { truncated: true }));
     renderScreen();
     await waitFor(() => expect(listAuditMock).toHaveBeenCalledWith(undefined));
 

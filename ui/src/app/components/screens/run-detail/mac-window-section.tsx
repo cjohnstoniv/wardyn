@@ -112,9 +112,11 @@ export function MacWindowRefusal({ run }: { run: RunDetail }) {
   const w = run.mac_window;
   if (!macWindowShown(w) || macWindowHasButton(w) || w.state === "window_open") return null;
   const runner = run.runner_name || MAC_WINDOW.thisMac;
+  // An unconfirmed state may carry no sentence, and would otherwise draw an empty panel.
+  const said = w.message || (w.state === "unconfirmed" ? MAC_WINDOW.unconfirmed : "");
   return (
     <div data-testid="mac-window-refusal">
-      {w.message && <p className={line}>{w.message}</p>}
+      {said && <p className={line}>{said}</p>}
       {w.last_close && <p className={line}>{lastCloseText(w.last_close, runner, false)}</p>}
     </div>
   );

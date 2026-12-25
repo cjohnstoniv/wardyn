@@ -37,6 +37,10 @@ export interface NewRunSchedule {
 
 const path = (id: string, verb = "") => `/run-schedules/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`;
 
+/** The list's order: soonest next start first, then by id. */
+export const soonestFirst = (a: RunSchedule, b: RunSchedule): number =>
+  Date.parse(a.next_at) - Date.parse(b.next_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 export const runSchedules = {
   /**
    * The caller's own schedules, or everyone's in an operator's admin view: every page, soonest first. The server's
@@ -51,7 +55,7 @@ export const runSchedules = {
       const page = (await asJson<RunSchedule[] | null>(res)) ?? [];
       all.push(...page);
       if (page.length === 0 || res.headers.get("X-Wardyn-Truncated") !== "true") {
-        return all.sort((a, b) => Date.parse(a.next_at) - Date.parse(b.next_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        return all.sort(soonestFirst);
       }
     }
   },

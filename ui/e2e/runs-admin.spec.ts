@@ -257,7 +257,7 @@ test.describe("Runs Admin view — sections, Everyone/Mine, saved views, Group b
     await expect(page).toHaveURL(/group=title/);
 
     // The two "Weekly docs link check" runs share one section titled after
-    // the run — the time sections (Ended today / Earlier this week) are gone.
+    // the run — the time sections (Ended today / Last 7 days) are gone.
     const group = page.getByRole("heading", { name: "Weekly docs link check" });
     await expect(group).toBeVisible();
     await expect(page.getByTestId("run-row").filter({ hasText: "Weekly docs link check" })).toHaveCount(2);

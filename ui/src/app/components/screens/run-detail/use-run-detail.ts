@@ -511,6 +511,10 @@ export function useRunDetail(id: string) {
   const folderSettling = folderWait.current !== null && Date.now() - (folderWait.current.since ?? Date.now()) < FOLDER_SETTLE_MS;
   // …and a macOS VM run whose disk is still being removed, and a run whose computer folder is still settling
   usePoll(() => load(false), DETAIL_POLL_MS, terminal && !killSettling && !macOSDiskPending(run) && !folderSettling);
+  // A session recording row can be written after the run's last read, so a run that just ended is read a while longer.
+  // One interval past the settle period, so a row written late in it is still picked up.
+  const endedLately = () => Math.abs(Date.now() - Date.parse(run?.ended_at ?? "")) < RECORDING_SETTLE_MS + RECORDING_REREAD_MS;
+  usePoll(() => (endedLately() ? load(false) : undefined), RECORDING_REREAD_MS, !terminal);
 
   return {
     run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, trailGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,

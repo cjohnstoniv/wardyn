@@ -237,6 +237,21 @@ function SaveViewForm({ onSave, onClose }: { onSave: (name: string) => void; onC
   );
 }
 
+// The server refuses a longer search (maxRunsListQueryLen), so the box stops there.
+const MAX_SEARCH_BYTES = 400;
+const UTF8 = new TextEncoder();
+
+function clampSearch(typed: string): string {
+  let kept = "";
+  let bytes = 0;
+  for (const ch of typed) {
+    bytes += UTF8.encode(ch).length;
+    if (bytes > MAX_SEARCH_BYTES) break;
+    kept += ch;
+  }
+  return kept;
+}
+
 // #3041: the active filters as removable chips under the search box.
 function ActiveFilterChips({ filters, adminView, onChange }: Pick<ControlProps, "filters" | "adminView" | "onChange">) {
   const active = activeRunsFilters(filters, adminView);
@@ -389,13 +404,14 @@ export function RunsFilterBar({ runCount, runsTruncated, onSaveView, ...p }: Bar
           placeholder={RUNS_FILTERS.SEARCH_PLACEHOLDER}
           value={draft}
           onChange={(e) => {
+            const q = clampSearch(e.target.value);
             // Typing back to the URL's own value is a no-op send: a router
             // that coalesces it with the keystrokes before it echoes only the
             // last one, so everything queued behind it can never be matched
             // and would swallow a later saved view that happens to equal one.
-            pending.current = e.target.value === filters.q ? [] : [...pending.current, e.target.value];
-            setDraft(e.target.value);
-            onChange({ ...filters, q: e.target.value });
+            pending.current = q === filters.q ? [] : [...pending.current, q];
+            setDraft(q);
+            onChange({ ...filters, q });
           }}
           className="pl-9"
         />

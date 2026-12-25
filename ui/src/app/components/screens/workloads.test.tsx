@@ -10,6 +10,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { Workload } from "../../lib/types/workloads";
+import { LIST_LIMIT } from "../../lib/api/core";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { STALE_NOTE, STATES } from "../wardyn/states";
 import { WorkloadsScreen } from "./workloads";
@@ -18,12 +19,14 @@ const listMock = vi.fn();
 const restartMock = vi.fn();
 const removeMock = vi.fn();
 const historyMock = vi.fn();
+const getMock = vi.fn();
 vi.mock("../../lib/api/workloads", () => ({
   workloads: {
     list: (...a: unknown[]) => listMock(...a),
     restart: (...a: unknown[]) => restartMock(...a),
     remove: (...a: unknown[]) => removeMock(...a),
     history: (...a: unknown[]) => historyMock(...a),
+    get: (...a: unknown[]) => getMock(...a),
   },
 }));
 const getRunMock = vi.fn();
@@ -232,6 +235,42 @@ describe("Workload drawer", () => {
     await userEvent.click(await screen.findByRole("button", { name: "search-indexer" }));
     const refusal = within(await screen.findByRole("dialog")).getByTestId("workload-last-refusal");
     expect(refusal).toHaveTextContent("Generation 2 · The pool's queue is full. · the previous run kept running.");
+  });
+
+  it("a refused spec whose linked run has ended does not say it kept running", async () => {
+    listMock.mockResolvedValue([wl({ name: "done", generation: 2, current_generation: 1, state: "COMPLETED", run_id: "7c41e0a9-0000-4000-8000-000000000000", last_refusal: { generation: 2, reason: "runner_queue_full", at: ago(MIN) } })]);
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "done" }));
+    const refusal = within(await screen.findByRole("dialog")).getByTestId("workload-last-refusal");
+    expect(refusal).not.toHaveTextContent("the previous run kept running.");
+  });
+
+  it("an open delete confirmation never moves to another owner's workload of the same name", async () => {
+    const a = wl({ name: "twin", owner: "service:a" });
+    const b = wl({ name: "twin", owner: "service:b" });
+    listMock.mockResolvedValue([a, b]);
+    renderScreen("/workloads?workload=twin");
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    listMock.mockResolvedValue([b]);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Selecting the other one afterwards opens its drawer, not a confirmation.
+    await userEvent.click(screen.getByRole("button", { name: "twin" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("reads a linked workload that is past the list's one page", async () => {
+    listMock.mockResolvedValue(Array.from({ length: LIST_LIMIT }, (_, i) => wl({ name: `w${i}` })));
+    getMock.mockResolvedValue(wl({ name: "far-away", owner: "service:far" }));
+    renderScreen("/workloads?workload=far-away&owner=service%3Afar");
+    expect(await screen.findByRole("dialog")).toHaveTextContent("far-away");
+    expect(getMock).toHaveBeenCalledWith("far-away", "service:far");
   });
 
   it("a reason the console does not tell reads as the server's own sentence", async () => {

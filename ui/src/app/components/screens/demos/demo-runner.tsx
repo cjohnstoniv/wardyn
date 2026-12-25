@@ -33,7 +33,8 @@ import { Link } from "react-router-dom";
 import { Loader2, Play, ScrollText, Sparkles, Square } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import { runs as api } from "../../../lib/api/runs";
-import { HttpError } from "../../../lib/api/core";
+import { HttpError, waitEnded } from "../../../lib/api/core";
+import { END_RESULT_UNKNOWN } from "../../wardyn/copy/run-lifetime";
 import { audit, demoAuditRows, egressFromAudit, type DemoAuditRow } from "../../../lib/api/audit";
 import { getErrorMessage, relativeTime } from "../../../lib/format";
 import { lsGet, lsSet } from "../../../lib/storage";
@@ -225,7 +226,11 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
       // surface the failure instead.
       const alreadyTerminal = e instanceof HttpError && e.status === 409 && /already terminal/i.test(e.message);
       if (!alreadyTerminal) {
-        toast.error("Couldn't end the demo", { description: getErrorMessage(e) });
+        // No answer is not a failure: the run may be ending. Say so and read it again.
+        if (waitEnded(e)) {
+          toast.info(END_RESULT_UNKNOWN);
+          void refresh();
+        } else toast.error("Couldn't end the demo", { description: getErrorMessage(e) });
         return;
       }
     }
@@ -234,7 +239,7 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
     // this into a policy" has a runId to work from. Only starting again
     // forgets it (start() overwrites this entry).
     forgetStored(demo.id);
-  }, []);
+  }, [refresh]);
 
   return { runs, starting, start, end, createErrors };
 }

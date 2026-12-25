@@ -280,6 +280,19 @@ describe("AwsSignInServer choose and done (states 2 and 3)", () => {
     expect(screen.getByText(AWS_SIGNIN.NO_MATCH)).toBeVisible();
   });
 
+  it("never sends a choice the search has hidden", async () => {
+    poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
+    setup();
+    await advance(5_100);
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("radio", { name: "ml-platform-prod, ReadOnly" }));
+    const use = screen.getByRole("button", { name: AWS_SIGNIN.CHOOSE_BUTTON });
+    setField(screen.getByRole("textbox", { name: AWS_SIGNIN.SEARCH_LABEL }), "zzz");
+    expect(use).toBeDisabled();
+    await user.click(use);
+    expect(choose).not.toHaveBeenCalled();
+  });
+
   it("says AWS did not list the pair when the server refuses the choice", async () => {
     poll.mockResolvedValueOnce(reply({ state: "choose", accounts: ACCOUNTS }));
     choose.mockRejectedValue(new HttpError(422, "x", "signin_choice_not_listed"));
