@@ -214,6 +214,10 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
   React.useEffect(() => {
     admitted.current = owned && !target ? at : undefined;
   });
+  // A screen whose URL names no template or run holds a draft of its own, so the seed before it is over.
+  React.useEffect(() => {
+    if (owned && !key && at !== "launched" && seeded.key) setSeeded({ key: "" });
+  }, [owned, key, at, seeded.key]);
   const targetHref = target ? newRunHref(target) : "";
   React.useEffect(() => {
     if (targetHref) void navigate(targetHref, { replace: true });

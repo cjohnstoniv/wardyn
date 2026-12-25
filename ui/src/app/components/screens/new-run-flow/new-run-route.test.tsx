@@ -194,6 +194,29 @@ describe("New Run route (U9)", () => {
     expect(unsavedStaysAt("/runs/new?launched=0b5f9c3e-8a1d-4c2b-9e7f-3a6d5c4b2e1f")).toBe(false);
   });
 
+  it("a draft started from scratch after a template no longer names that template", async () => {
+    const template: SeedLoaders["template"] = () => Promise.resolve({
+      origin: { kind: "template", id: T, revision: 4, name: "Nightly", templateKind: "template" },
+      intent: { shape: "agent_task", experience: "background", image: "registry.example/app:1" },
+    });
+    const Screen = ({ go, location, draftFrom }: NewRunScreenProps) => (
+      <>
+        <p data-testid="from">{draftFrom?.template?.id ?? "none"}</p>
+        <p data-testid="at">{location.screen}</p>
+        <button type="button" onClick={() => go({ screen: "launched", runId: R })}>launched</button>
+        <button type="button" onClick={() => go({ screen: "start" })}>start another</button>
+      </>
+    );
+    show(`/runs/new?template=${T}&rev=4`, { ...unavailable, template }, { ...probes, start: Screen, review: Screen, launched: Screen });
+    fireEvent.click(await screen.findByRole("button", { name: "launched" }));
+    expect(text("at")).toBe("launched");
+    expect(text("from")).toBe(T);
+    fireEvent.click(screen.getByRole("button", { name: "start another" }));
+    expect(text("at")).toBe("start");
+    fireEvent.click(screen.getByRole("button", { name: "launched" }));
+    expect(text("from")).toBe("none");
+  });
+
   it("leaves on Escape when nothing is unsaved", async () => {
     show("/runs/new");
     await screen.findByText("start");
