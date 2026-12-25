@@ -7,6 +7,7 @@ package foldersync
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -577,8 +578,8 @@ func TestSendGitScript_ASendThatLosesARaceMovesNothingBack(t *testing.T) {
 }
 
 // A send that moves the branch forward after another send finished, and then
-// fails at the index, puts the marker back and says so: the next send gives
-// the branch its index, where an unmarked .git would keep the older one.
+// fails at the index, puts the marker back and says so: the next send sees the
+// setup unfinished, where an unmarked .git would keep the older index.
 func TestSendGitScript_ABranchMovedWithNoIndexKeepsTheMarker(t *testing.T) {
 	g := newGitRig(t)
 	dir := g.box(t.TempDir())
@@ -605,8 +606,43 @@ func TestSendGitScript_ABranchMovedWithNoIndexKeepsTheMarker(t *testing.T) {
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)
 	}
+	// The index there is now is the older commit's: it is not reset over, and git reset lets the next send finish.
+	if out, errs, rc = g.send(dir); rc == 0 || out != "" || !strings.Contains(errs, gitStaged) {
+		t.Fatalf("send over an index that differs from HEAD: out %q rc %d stderr %q; want a failed send saying %q", out, rc, errs, gitStaged)
+	}
+	g.run(dir, "reset", "-q")
 	out, errs, rc = g.send(dir)
 	g.wantSetUp(dir, out, errs, rc)
+}
+
+// A send that resumes a cut-off setup never resets an index that differs from HEAD: what is staged there
+// would be lost. git reset in the sandbox is the way on.
+func TestSendGitScript_AResumedSendKeepsStagedWork(t *testing.T) {
+	for _, newer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a newer laptop commit %v", newer), func(t *testing.T) {
+			g := newGitRig(t)
+			dir := g.box(t.TempDir())
+			g.cut(dir, "reset")
+			g.write(dir, "main.go", "package staged\n")
+			g.run(dir, "add", "main.go")
+			g.write(dir, "main.go", "package main\n")
+			if newer {
+				g.run(g.lap, "commit", "-q", "--allow-empty", "-m", "second")
+				g.run(g.lap, "bundle", "create", "-q", g.bundle, "refs/heads/feature/x")
+				g.sent, _ = os.ReadFile(g.bundle)
+			}
+			out, errs, rc := g.send(dir)
+			if rc == 0 || out != "" || !strings.Contains(errs, gitStaged) {
+				t.Fatalf("send: out %q rc %d stderr %q; want a failed send saying %q", out, rc, errs, gitStaged)
+			}
+			if v := g.run(dir, "show", ":main.go"); v != "package staged" {
+				t.Errorf("the staged main.go is now %q", v)
+			}
+			if h := g.run(dir, "rev-parse", "HEAD"); h != g.head || !exists(filepath.Join(dir, sendGitIncomplete)) {
+				t.Errorf("HEAD %s, marker %v; want %s and the marker kept", h, exists(filepath.Join(dir, sendGitIncomplete)), g.head)
+			}
+		})
+	}
 }
 
 // A send cut before its index step, then a rewritten laptop branch: the next
@@ -771,6 +807,13 @@ func TestSendGitScript_ABranchANewerSendMovedIsNotTheSandboxsWork(t *testing.T) 
 			}
 			if exec.Command(g.git, "-C", dir, "rev-parse", "-q", "--verify", "refs/remotes/laptop/feature/x").Run() == nil {
 				t.Fatal("the older send wrote refs/remotes/laptop/feature/x before it failed")
+			}
+			// An index built before the newer send moved the branch is not reset over; git reset is the way on.
+			if on == "another branch at the laptop's commit" {
+				if out, errs, rc = g.send(dir); rc == 0 || !strings.Contains(errs, gitStaged) {
+					t.Fatalf("send: out %q rc %d stderr %q; want a failed send saying %q", out, rc, errs, gitStaged)
+				}
+				g.run(dir, "reset", "-q")
 			}
 			out, errs, rc = g.send(dir)
 			g.wantSetUp(dir, out, errs, rc)
