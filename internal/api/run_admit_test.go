@@ -592,7 +592,7 @@ func TestStartFresh_AFailedLastReadIsNotARefusal(t *testing.T) {
 var runEndWrites = []string{"UpdateRunStateIf", "UpdateRunStateIfIdle", "UpdateRunStateIfCreatedBefore",
 	"KillRunAtLifetimeIf", "MarkRunEnded", "KillRunMarkingKeptMachine", "AcceptRunnerExit", "MarkRunLost",
 	"MarkRunLostAtGeneration", "RestoreRunLostFateAtGeneration", "MarkRunnerRunGone", "MarkRunnerRunGoneProbed",
-	"RevokeRunner", "UpdateRunStateIfExit", "updateRunStateIfExit"}
+	"RevokeRunner", "UpdateRunStateIfExit", "updateRunStateIfExit", "UpdateRunStateIfNotKept"}
 
 // runEndWriteHelpers are the functions that are themselves one runEndWrites write and are named in runEndWrites, so
 // each of their callers is held to the fence instead of their own body (file and function). Only the store calls a
