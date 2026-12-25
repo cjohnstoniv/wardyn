@@ -5364,9 +5364,10 @@ helm -n wardyn upgrade wardyn ./deploy/helm/wardyn -f your-values.yaml --set ima
   - any other client is connected to the database, whether or not a lock is held. The lock is not enough on its
     own, because a replica started with `WARDYN_HA` never takes it. A migrator role sees other
     roles' sessions by user and application name, so the check holds under a split `WARDYN_PG_MIGRATE_DSN`.
-- A wardynd that boots while `-migrate-only` runs does not run a second migration beside it: it waits on the
-  migration lock, then claims the single-instance lock. It serves if the job has released that lock by then, and
-  exits if not. A pod that must not serve yet has to stay scaled to zero.
+- A wardynd that boots while `-migrate-only` runs does not run a second migration beside it. One that connects
+  before the job has checked for other clients makes the job refuse. One that finds the migration lock held waits
+  for it, then, unless started with `WARDYN_HA`, claims the single-instance lock: it serves if the job has released
+  that lock by then, and exits if not. A pod that must not serve yet has to stay scaled to zero.
 - The migration's time bound is `WARDYN_MIGRATE_TIMEOUT` (default 5 minutes),
   and the chart's startup probe window follows it: 90 seconds to connect, the timeout, and 120 seconds of slack.
 - Raise it in `env` or `extraEnv` as `h`, `m` and `s` units only.
