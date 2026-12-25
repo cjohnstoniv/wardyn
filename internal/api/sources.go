@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -362,9 +363,12 @@ func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 				writeErrorReason(w, http.StatusConflict, reasonSourceDeleteConflict, err.Error())
 				return
 			}
+			hint := "detach them first, or pass ?force=1 to detach everywhere and delete"
+			if empty := s.workspacesLeftEmpty(r.Context(), id); len(empty) > 0 {
+				hint = fmt.Sprintf("?force=1 is refused while this is the only source of: %s. Give each another source first", strings.Join(empty, ", "))
+			}
 			writeErrorReason(w, http.StatusConflict, reasonSourceInUse, fmt.Sprintf(
-				"source is attached by %d workspace(s): %s — detach them first, or pass ?force=1 to detach everywhere and delete",
-				len(names), strings.Join(names, ", ")))
+				"source is attached by %d workspace(s): %s — %s", len(names), strings.Join(names, ", "), hint))
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
@@ -379,6 +383,24 @@ func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 			"detached_from": detached, "forced": force,
 		})))
 	writeJSON(w, http.StatusOK, deleteSourceResponse{DetachedFrom: detached})
+}
+
+// workspacesLeftEmpty names the workspaces whose only attachment is source id: the ones the store's forced delete
+// refuses over. It words a hint only, so a failed read names none.
+func (s *Server) workspacesLeftEmpty(ctx context.Context, id uuid.UUID) []string {
+	wss, err := s.cfg.Store.ListWorkspaces(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, ws := range wss {
+		other := slices.ContainsFunc(ws.Attachments, func(a types.WorkspaceAttachment) bool { return a.SourceID == nil || *a.SourceID != id })
+		if len(ws.Attachments) > 0 && !other {
+			out = append(out, ws.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // lastPathSegment names a source from its locator when the caller didn't:

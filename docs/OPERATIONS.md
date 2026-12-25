@@ -2808,9 +2808,9 @@ A workspace is not one unit of configuration. Wardyn splits it into three:
    - Attachment order is load-bearing: `attachments[0]` is the primary, the same rule a single `sources[0]` carried before the split.
    - The floor is one attachment — an ephemeral scratch dir, seeded structurally so the invalid empty state cannot be built.
 
-- `wardyn source list|create|scan|rm` manages tier 1 from the CLI; `wardyn workspace create --attach SOURCE-ID[@target][:ro|:rw]` composes a workspace from already-configured sources.
+- `wardyn source list|create|scan|rm` manages tier 1 from the CLI; `wardyn workspace create --attach SOURCE-ID[@target][:ro|:rw]` composes a workspace from already-configured sources. `--add` and `--attach` keep the order given; the first source is the primary one.
 - Deleting a source or image that workspaces still use answers `409` naming every workspace attaching it (`handleDeleteSource` / `handleDeleteBaseImage`).
-- `?force=1` detaches them instead — for an image that means "fall back to the derived recommended build", for a source it un-mounts code, which is why the refusal is the default.
+- `?force=1` detaches them instead — for an image that means "fall back to the derived recommended build", for a source it un-mounts code, which is why the refusal is the default. A forced source delete is refused when a workspace would be left with no source; give it another first.
 
 ### The effective contract is one pure fold
 

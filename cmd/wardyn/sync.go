@@ -344,6 +344,11 @@ func keepWatchingAfterRefusal(w io.Writer, watch bool, err error) error {
 	return nil
 }
 
+// reportedSyncError is a failed pass the gateway took the account of: a run holding its agent for that pass fails.
+type reportedSyncError struct{ error }
+
+func (e reportedSyncError) Unwrap() error { return e.error }
+
 func runSyncLoop(ctx context.Context, cmd *cobra.Command, sy *foldersync.Syncer, sess *syncSession, f syncFlags, gitStep func() error) error {
 	warned := false // a durability warning is printed once, however many passes hit it
 	for first := true; ; first = false {
@@ -356,7 +361,9 @@ func runSyncLoop(ctx context.Context, cmd *cobra.Command, sy *foldersync.Syncer,
 			if ctx.Err() != nil {
 				return errors.New("sync: interrupted")
 			}
-			sess.report(syncPassReport{Error: foldersync.Shown(err.Error())})
+			if sess.report(syncPassReport{Error: foldersync.Shown(err.Error())}) {
+				return reportedSyncError{fmt.Errorf("sync: %w", err)}
+			}
 			return fmt.Errorf("sync: %w", err)
 		}
 		sess.report(syncPassReport{Complete: true, DeletedOnLaptop: len(rep.DeletedLocal)})
@@ -791,16 +798,29 @@ func setLocalFolder(body *sdk.CreateRunRequest, dir, remoteDir string, createJSO
 // never seeded (replayedFolder); one that has ended reports its own outcome
 // without --wait too, so a script does not take a failed run for a started one.
 func seedThenWait(cmd *cobra.Command, c *sdk.Client, run sdk.CreateRunResult, dir, remoteDir string, wait bool, timeout time.Duration) error {
+	if wait && dir != "" {
+		// --timeout is one deadline for the setup reads, the folder's first sync and the wait.
+		parent := cmd.Context()
+		ctx, cancel := context.WithDeadlineCause(parent, time.Now().Add(timeout), errWaitTimeout)
+		defer cancel()
+		cmd.SetContext(ctx)
+		defer cmd.SetContext(parent)
+	}
+	var ended bool
+	var err error
 	if run.Replayed && dir != "" {
-		ended, err := replayedFolder(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, dir, remoteDir)
-		if err != nil {
-			return err
+		ended, err = replayedFolder(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, dir, remoteDir)
+	} else {
+		err = seedLocalFolder(cmd, c, run.ID, dir, remoteDir, timeout)
+	}
+	if err != nil {
+		var coded *exitError
+		if context.Cause(cmd.Context()) == errWaitTimeout && !errors.As(err, &coded) {
+			return &exitError{code: 124, err: fmt.Errorf("timed out after %s before run %s's folder was seeded: %w", timeout, run.ID, err)}
 		}
-		wait = wait || ended
-	} else if err := seedLocalFolder(cmd, c, run.ID, dir, remoteDir, timeout); err != nil {
 		return err
 	}
-	if wait {
+	if wait || ended {
 		return waitForRun(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, timeout)
 	}
 	return nil
@@ -816,27 +836,36 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remot
 	}
 	errW := cmd.ErrOrStderr()
 	fmt.Fprintf(errW, "waiting for run %s's sandbox to seed %s into it\n", id, dir)
-	deadline := time.Now().Add(timeout)
+	upCtx, cancel := context.WithDeadlineCause(cmd.Context(), time.Now().Add(timeout), errWaitTimeout)
+	defer cancel()
+	notUp := &exitError{code: 124, err: fmt.Errorf("run %s's sandbox was not up within --timeout %s, so %s was not seeded", id, timeout, dir)}
 	for {
-		run, err := c.GetRun(cmd.Context(), id)
+		run, err := c.GetRun(upCtx, id)
 		switch {
+		case context.Cause(upCtx) == errWaitTimeout:
+			return notUp
 		case err != nil:
 			return err
 		case run.State == types.RunRunning:
 			err := runSync(cmd, c, id.String(), dir, syncFlags{remoteDir: remoteDir, maxPullBytes: foldersync.DefaultMaxPullBytes, maxPullDeletes: 20})
-			if err != nil {
+			var reported reportedSyncError
+			switch {
+			case errors.As(err, &reported):
+				return fmt.Errorf("%w\nthe failure was reported, so run %s will end without starting its agent", err, id)
+			case err != nil:
 				return fmt.Errorf("%w\nthe agent of run %s is held for this folder: before the run's seed wait ends, seed it with: %s", err, id, syncCommand(id, dir, remoteDir))
 			}
 			fmt.Fprintf(errW, "seeded %s; the agent of run %s starts now. Keep it in step with: %s --watch\n", dir, id, syncCommand(id, dir, remoteDir))
 			return nil
 		case run.State.IsTerminal():
 			return &exitError{code: 1, err: fmt.Errorf("run %s ended %s before its folder was seeded", id, run.State)}
-		case time.Now().After(deadline):
-			return &exitError{code: 124, err: fmt.Errorf("run %s's sandbox was not up within --timeout %s, so %s was not seeded", id, timeout, dir)}
 		}
 		select {
-		case <-cmd.Context().Done():
-			return cmd.Context().Err()
+		case <-upCtx.Done():
+			if context.Cause(upCtx) == errWaitTimeout {
+				return notUp
+			}
+			return upCtx.Err()
 		case <-time.After(waitPollInterval):
 		}
 	}

@@ -168,7 +168,27 @@ func (sy *Syncer) pull(ctx context.Context, rel string, r os.FileInfo, walked *s
 	if walked != nil {
 		mode = walked.mode.Perm() &^ 0o111
 	}
-	tmpName, tmp, err := sy.fetch(ctx, rel, rel, r, mode, rep, pulled)
+	var (
+		tmpName string
+		tmp     *os.File
+		now     os.FileInfo
+		err     error
+	)
+	for try := 1; ; try++ {
+		if tmpName, tmp, now, err = sy.fetchListed(ctx, rel, rel, r, mode, rep, pulled); now == nil {
+			break
+		}
+		if try == pullTries || !now.Mode().IsRegular() {
+			sy.refuseChanged(rep, rel)
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pullRetryWait):
+		}
+		r = now
+	}
 	if tmp == nil {
 		return err
 	}
@@ -213,50 +233,83 @@ func (sy *Syncer) unchangedLocally(rel string, walked *syncFile) bool {
 	return err == nil && fi.Mode().IsRegular() && localSide(fi) == walked.side
 }
 
-// fetch copies the sandbox's rel into a new temp file beside dst, with mode and the sandbox's
-// mtime, within the pull budget. A nil file is a refusal (in rep) or the returned error.
+// pullTries is how often a pull reads a file the sandbox keeps changing, pullRetryWait apart.
+const (
+	pullTries     = 3
+	pullRetryWait = 200 * time.Millisecond
+)
+
+func (sy *Syncer) refuseChanged(rep *Report, rel string) {
+	rep.refuse(rel, "changed while syncing")
+	if sy.Opts.RunnerPass {
+		rep.unsynced(rel)
+		rep.notPreserved("bring back " + rel + ": it changed while it was read")
+	}
+}
+
+// fetch is fetchListed for a caller that records r: a file that did not stay as listed is refused.
 func (sy *Syncer) fetch(ctx context.Context, rel, dst string, r os.FileInfo, mode fs.FileMode, rep *Report, pulled *int64) (string, *os.File, error) {
+	tmpName, tmp, now, err := sy.fetchListed(ctx, rel, dst, r, mode, rep, pulled)
+	if now != nil {
+		sy.refuseChanged(rep, rel)
+	}
+	return tmpName, tmp, err
+}
+
+// fetchListed copies the sandbox's rel into a new temp file beside dst, with mode and the sandbox's
+// mtime, within the pull budget. A nil file is a refusal (in rep), the returned error, or a file that
+// no longer read as r listed it, returned as now.
+func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInfo, mode fs.FileMode, rep *Report, pulled *int64) (_ string, _ *os.File, now os.FileInfo, _ error) {
 	allowed := sy.pullAllowed(*pulled)
 	switch {
 	case r.Size() > MaxPullFile:
 		rep.refuse(rel, fmt.Sprintf("too large (over %d bytes)", MaxPullFile))
-		return "", nil, nil
+		return "", nil, nil, nil
 	case r.Size() > allowed:
 		rep.refuse(rel, "over --max-pull-bytes for this pass")
-		return "", nil, nil
+		return "", nil, nil, nil
 	}
 	if err := mkdirAllIn(sy.Root, path.Dir(dst), 0o755); err != nil { // the install syncs every directory above dst
-		return "", nil, sy.keptFailed(ctx, rep, rel, "create the local directory", err)
+		return "", nil, nil, sy.keptFailed(ctx, rep, rel, "create the local directory", err)
 	}
 	src, err := sy.Client.Open(path.Join(sy.Opts.Remote, rel))
 	if err != nil {
-		return "", nil, sy.keptFailed(ctx, rep, rel, "read in the sandbox", err)
+		return "", nil, nil, sy.keptFailed(ctx, rep, rel, "read in the sandbox", err)
 	}
 	defer src.Close()
 	tmpName, tmp, err := sy.localTemp(dst)
 	if err != nil {
-		return "", nil, sy.keptFailed(ctx, rep, rel, "create a local temp file", err)
+		return "", nil, nil, sy.keptFailed(ctx, rep, rel, "create a local temp file", err)
 	}
 	n, err := copyToLaptop(tmp, io.LimitReader(src, allowed+1))
 	*pulled += n
 	rep.BytesIn += n
+	var serr error
+	if err == nil && n <= allowed {
+		now, serr = sy.Client.Lstat(path.Join(sy.Opts.Remote, rel))
+	}
 	mt := r.ModTime()
 	switch {
 	case err != nil:
 		err = sy.keptFailed(ctx, rep, rel, "copy into the laptop", err) // the read or the write
 	case n > allowed:
 		rep.refuse(rel, "larger than listed and over the pull limit")
+	case serr != nil:
+		err = sy.keptFailed(ctx, rep, rel, "stat in the sandbox", serr)
+	case n != r.Size() || !now.Mode().IsRegular() || remoteSide(now) != remoteSide(r):
+		// Short, grown or rewritten since it was listed: the bytes may be part of a file.
 	default:
+		now = nil
 		if err = tmp.Chmod(mode); err != nil {
 			err = sy.keptFailed(ctx, rep, rel, "set the local mode", err)
 			break
 		}
 		_ = chtimesIn(sy.Root, tmpName, mt, mt)
-		return tmpName, tmp, nil
+		return tmpName, tmp, nil, nil
 	}
 	_ = tmp.Close()
 	_ = removeIn(sy.Root, tmpName)
-	return "", nil, err
+	return "", nil, now, err
 }
 
 // pullAllowed is the most bytes one more file may bring back in a pass that already pulled so many.

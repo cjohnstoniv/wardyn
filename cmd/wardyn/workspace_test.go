@@ -4,9 +4,15 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -109,5 +115,28 @@ func TestWorkspaceComposition(t *testing.T) {
 				t.Errorf("workspaceComposition() = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// The first source is the primary one, so --add and --attach keep the order given.
+func TestWorkspaceCreate_KeepsSourceOrderAcrossAddAndAttach(t *testing.T) {
+	var sent sdk.WorkspaceRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(types.Workspace{ID: uuid.New()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"kind": string(sdk.SourceRepo), "locator": "org/app"})
+	}))
+	t.Cleanup(srv.Close)
+
+	if out, err := execCmdCapture(t, "workspace", "create", "--attach", uuid.NewString(), "--add", "ephemeral:", "--url", srv.URL, "--token", "tok"); err != nil {
+		t.Fatalf("create: %v\n%s", err, out)
+	}
+	if len(sent.Sources) != 2 || sent.Sources[0].Source != "org/app" || sent.Sources[1].Type != sdk.WorkspaceSourceTypeEphemeral {
+		t.Errorf("sources = %+v, want the attached repository first", sent.Sources)
 	}
 }

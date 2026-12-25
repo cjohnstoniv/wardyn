@@ -192,8 +192,18 @@ func SendGit(ctx context.Context, w io.Writer, sy *Syncer, c *ssh.Client, runID,
 		return err
 	}
 	if sent {
-		fmt.Fprintf(w, "git: %s at %s is already in the sandbox\n", branch, head[:12])
-		return nil
+		// The state is this computer's memory: the sandbox's directory or repository may be gone since.
+		held, err := sandboxGit(c, heldGitScript(sy.Opts.Remote, branch, head))
+		if err != nil {
+			return err
+		}
+		if held == "held" {
+			fmt.Fprintf(w, "git: %s at %s is already in the sandbox\n", branch, head[:12])
+			return nil
+		}
+		if branch, head, _, err = bundleCurrentBranch(ctx, root, tmp.Name(), nil, sy.Opts.OrgDeny); err != nil {
+			return err
+		}
 	}
 	remote := syncGitBundlePath(runID, "laptop")
 	if err := sy.UploadFile(tmp.Name(), remote); err != nil {
@@ -521,6 +531,13 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"else " + check + "git fetch -q --no-tags " + b + " " + cliutil.ShellQuote("+refs/heads/"+branch+":refs/remotes/laptop/"+branch) + "; echo existing; fi; rm -f " + b
 }
 
+// heldGitScript prints "held" when the repository in dir still has commit on branch, or on its ref for the laptop's
+// branch, and nothing otherwise.
+func heldGitScript(dir, branch, commit string) string {
+	return "cd " + cliutil.ShellQuote(dir) + " 2>/dev/null && for r in " + cliutil.ShellQuote("refs/heads/"+branch) + " " + cliutil.ShellQuote("refs/remotes/laptop/"+branch) +
+		"; do git --git-dir=.git merge-base --is-ancestor " + cliutil.ShellQuote(commit) + " \"$r\" 2>/dev/null && { echo held; break; }; done; :"
+}
+
 // pullGitScript is the sandbox side of PullCommits: it bundles the commits on
 // dir's HEAD past base into bundle and prints how many. An empty .git is no
 // repository. One a send has not finished is pulled from once its HEAD has a
@@ -570,11 +587,41 @@ func PullCommits(ctx context.Context, w io.Writer, sy *Syncer, c *ssh.Client, ru
 		return err
 	}
 	branch := reviewBranch(runID)
-	if _, err := laptopGit(ctx, root, pullCommitsFetch(tmp.Name(), branch)...); err != nil {
+	kept, err := keepDivergedTip(ctx, root, tmp.Name(), branch)
+	if err != nil {
 		return err
+	}
+	if _, err := laptopGit(ctx, root, pullCommitsFetch(tmp.Name(), "+HEAD:refs/heads/"+branch)...); err != nil {
+		return err
+	}
+	if kept != "" {
+		fmt.Fprintf(w, "git: the old tip of %s is not in the sandbox's history; it is kept on the branch %s\n", branch, kept)
 	}
 	fmt.Fprintf(w, "git: fetched %s commit(s) from the sandbox into the branch %s; review it with 'git log %s'. Your working tree is unchanged\n", Shown(out), branch, branch)
 	return nil
+}
+
+// keepDivergedTip keeps branch's tip under a new name when the bundle's head does not contain it, so the forced fetch
+// that follows never drops a commit made on the review branch here. It returns that name, or "" when there is none.
+func keepDivergedTip(ctx context.Context, root, bundle, branch string) (string, error) {
+	old, err := laptopGit(ctx, root, "rev-parse", "-q", "--verify", "refs/heads/"+branch)
+	if err != nil {
+		return "", nil // no review branch yet
+	}
+	if _, err := laptopGit(ctx, root, pullCommitsFetch(bundle, "HEAD")...); err != nil { // the objects, no ref
+		return "", err
+	}
+	heads, err := laptopGit(ctx, root, "bundle", "list-heads", bundle, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	tip, _, _ := strings.Cut(heads, " ")
+	if _, err := laptopGit(ctx, root, "merge-base", "--is-ancestor", old, tip); err == nil {
+		return "", nil
+	}
+	kept := branch + "-kept-" + old[:12]
+	_, err = laptopGit(ctx, root, "update-ref", "refs/heads/"+kept, old)
+	return kept, err
 }
 
 // bundleHash is the object format a bundle's header names: sha256 when it has the object-format capability, SHA-1
@@ -671,10 +718,10 @@ func (sy *Syncer) DownloadFile(src, dst string) error {
 // id, so two runs synced into one repository whose ids start alike never write to the same branch.
 func reviewBranch(runID string) string { return "wardyn/sync-" + runID }
 
-// pullCommitsFetch is the laptop fetch of a sandbox bundle into branch: every
+// pullCommitsFetch is a laptop fetch of a sandbox bundle's refspec: every
 // object checked, no tags, and no submodule the bundle names fetched.
-func pullCommitsFetch(bundle, branch string) []string {
-	return []string{"-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-recurse-submodules", bundle, "+HEAD:refs/heads/" + branch}
+func pullCommitsFetch(bundle, refspec string) []string {
+	return []string{"-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-recurse-submodules", bundle, refspec}
 }
 
 // stderrCap bounds the gateway's stderr kept for an error message; the rest is read and dropped.
