@@ -374,16 +374,23 @@ wardyn_setup_lock() {
     return 0
   fi
   _wsl_file="${HOME}/.wardyn/setup.lock"
-  # Opened for reading, which is enough for flock: a lock file a `sudo` run left owned by root still locks.
+  # A lock file a `sudo` run left owned by root can only be read, which flock(2) accepts on a local disk.
   [ -e "${_wsl_file}" ] || { mkdir -p "${HOME}/.wardyn" && : >> "${_wsl_file}"; } 2>/dev/null || true
   [ -r "${_wsl_file}" ] \
     || die "cannot open ${_wsl_file}: your account may not create or read it. A run under sudo can leave it, or its folder, owned by root. Give it back to your account, then run this again."
-  exec 9<"${_wsl_file}"
+  # Opened for writing too where allowed: on NFS and CIFS an exclusive lock needs it.
+  if [ -w "${_wsl_file}" ]; then exec 9<>"${_wsl_file}"; else exec 9<"${_wsl_file}"; fi
+  _wsl_rc=0
   if command -v flock >/dev/null 2>&1; then
-    flock -n 9
+    flock -n 9 || _wsl_rc=$?
   else
-    perl -e 'use Fcntl ":flock"; open(L, "<&=", 9) && flock(L, LOCK_EX | LOCK_NB) or exit 1'
-  fi || die "could not take ${_wsl_file}: another Wardyn setup or reset is running. Wait for it to finish, then run this again."
+    perl -e 'use Fcntl ":flock"; open(L, "<&=", 9) or exit 2; flock(L, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 1 : 2)' || _wsl_rc=$?
+  fi
+  case "${_wsl_rc}" in
+    0) ;;
+    1) die "could not take ${_wsl_file}: another Wardyn setup or reset is running. Wait for it to finish, then run this again." ;;
+    *) die "could not lock ${_wsl_file}: the lock command failed (exit ${_wsl_rc}). Check that your account can write the file and that its disk supports file locks, then run this again." ;;
+  esac
   export WARDYN_SETUP_LOCK_PID="$$"
 }
 

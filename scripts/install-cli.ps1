@@ -185,6 +185,8 @@ try {
 
   if ($Org) { Say "Next: wardyn login $Org" }
   else { Say "Next: wardyn login <your organisation's URL>" }
+  # A piped run keeps the session's last exit code, so a success clears an earlier failure's.
+  $global:LASTEXITCODE = 0
 } catch {
   Write-Host ($_.Exception.Message) -ForegroundColor Red
   $global:LASTEXITCODE = 1

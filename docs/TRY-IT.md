@@ -265,6 +265,7 @@ make reset               # start over from an empty Runs list: wipes Postgres + 
 - A host-mode daemon keeps its data in this same compose Postgres unless `WARDYN_PG_DSN` names another, so `make reset` wipes its runs, secrets and audit log even while it runs.
 - `make reset-all` exits non-zero and names what is left when a step fails.
 - One setup or reset runs at a time; a second one stops without changing anything.
+- Without `flock` or `perl` there is no lock: each run warns, so start no other until it ends.
 - To reset host mode instead, `make stop-host && make setup`.
 - `make doctor` is read-only — it creates and changes nothing on this host — so re-run it any time to re-check this host's capabilities.
 - (Its one container is a throwaway `alpine:3.20 test -S`, run `--pull=never` to check whether your docker socket is bind-mountable, and skipped outright when that image isn't already local.)

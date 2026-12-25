@@ -545,4 +545,17 @@ func TestCopyToTrash_AFolderNamedLikeAKeptFile(t *testing.T) {
 	if got := getSyncFile(t, filepath.Join(trash, "a")); got != "the file" {
 		t.Errorf("the first kept file = %q", got)
 	}
+	// Deleted again with a.2/b occupied: what is said names where this copy went.
+	fi, err := os.Lstat(filepath.Join(dir, "a", "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said strings.Builder
+	sy := &Syncer{Root: root, Opts: Options{Trash: trash, Notify: &said}}
+	if err := sy.moveToTrash("a/b", &syncFile{side: localSide(fi)}); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(trash, "a.2", "b.2"); !strings.Contains(said.String(), want) {
+		t.Errorf("said %q, want it to name %s", said.String(), want)
+	}
 }

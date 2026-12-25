@@ -501,26 +501,36 @@ func (c *editOnOpen) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-// A sandbox file that reads shorter than listed is read again, and never installed while it keeps changing.
-func TestSync_AFileRewrittenDuringAPullIsNotInstalledShort(t *testing.T) {
+// A sandbox file that reads shorter than listed is read again, one that was only appended to is installed,
+// and one rewritten under every read never is. A read that is thrown away leaves the pass budget whole.
+func TestSync_AFileChangingDuringAPull(t *testing.T) {
 	const full = "the whole rewritten file"
+	line := "log line\n"
 	for _, tc := range []struct {
-		name string
-		edit func(n int32) string // the sandbox's content as open n finds it
-		want string               // the laptop's content after the pass
+		name   string
+		budget int64                // 0: the default
+		listed string               // the sandbox's content as the walk lists it
+		edit   func(n int32) string // the sandbox's content as open n finds it; "": left as it is
+		want   string               // the laptop's content after the pass
 	}{
-		{"settles", func(n int32) string {
-			if n == 1 {
-				return "the"
-			}
-			return full
+		{"settles", 0, full + " (walked)", func(n int32) string {
+			return map[int32]string{1: "the", 2: full}[n]
 		}, full},
-		{"keeps changing", func(n int32) string { return full[:n] }, "first"},
+		{"settles with budget for one read", int64(len(full)) + 10, full + " (walked)", func(n int32) string {
+			return map[int32]string{1: full[:len(full)-1], 2: full}[n]
+		}, full},
+		{"only appended to", 0, line, func(n int32) string { return strings.Repeat(line, int(n)+1) }, line + line},
+		{"keeps changing", 0, full + " (walked)", func(n int32) string {
+			return strings.Repeat(string(rune('a'+n)), 10+int(n))
+		}, "first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sy, box, root := pipeSyncer(t, true)
 			putSyncFile(t, filepath.Join(root, "a.txt"), "first", 0o644)
 			pass(t, sy)
+			if tc.budget != 0 {
+				sy.Opts.MaxPullBytes = tc.budget
+			}
 			near, far := net.Pipe()
 			srv, err := sftp.NewServer(far)
 			if err != nil {
@@ -528,8 +538,12 @@ func TestSync_AFileRewrittenDuringAPullIsNotInstalledShort(t *testing.T) {
 			}
 			go func() { _ = srv.Serve() }()
 			b := filepath.Join(box, "a.txt")
-			putSyncFile(t, b, full+" (walked)", 0o644)
-			c := &editOnOpen{Conn: near, edit: func(n int32) { putSyncFile(t, b, tc.edit(n), 0o644) }}
+			putSyncFile(t, b, tc.listed, 0o644)
+			c := &editOnOpen{Conn: near, edit: func(n int32) {
+				if body := tc.edit(n); body != "" {
+					putSyncFile(t, b, body, 0o644)
+				}
+			}}
 			if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
 				t.Fatal(err)
 			}
@@ -538,7 +552,7 @@ func TestSync_AFileRewrittenDuringAPullIsNotInstalledShort(t *testing.T) {
 			if got := getSyncFile(t, filepath.Join(root, "a.txt")); got != tc.want {
 				t.Errorf("laptop = %q, want %q (report %+v)", got, tc.want, rep)
 			}
-			if settled := tc.want == full; settled != slices.Equal(rep.Pulled, []string{"a.txt"}) || settled != (len(rep.Refused) == 0) {
+			if pulled := tc.want != "first"; pulled != slices.Equal(rep.Pulled, []string{"a.txt"}) || pulled != (len(rep.Refused) == 0) {
 				t.Errorf("report = %+v", rep)
 			}
 		})
