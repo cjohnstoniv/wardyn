@@ -208,9 +208,6 @@ export function RunsScreen() {
   const truncated = shown ? (shown.svc ?? shown.res).truncated : false;
   // Whether the plain page (the one the segment counts read) was cut short, apart from the service page's own flag.
   const plainTruncated = shown?.res.truncated ?? false;
-  // The plain page's own hidden counts: the header's total is built from the plain rows, so it reads the plain
-  // page's counts and limit, never the service page's.
-  const plainHidden = shown?.plainHidden ?? 0;
   // whether ANY fetch has ever landed. Only the very first load
   // shows the full-page skeleton (the design's "Loading" state); every
   // later one (a filter/search change, a view switch) is a REFETCH, and must
@@ -343,7 +340,8 @@ export function RunsScreen() {
   // example (13 shown + 4 older + 1 killed = "Your runs · 18").
   const description = adminView
     ? "Every run, live — each confined behind its own barrier."
-    : `Your runs · ${ownedShown?.n ?? runsList.length + plainHidden}${(ownedShown?.more ?? plainTruncated) ? "+" : ""}`;
+    : // No number until an unfiltered read has given one: a filtered count is not the total.
+      `Your runs${ownedShown ? ` · ${ownedShown.n}${ownedShown.more ? "+" : ""}` : ""}`;
 
   const clearFilters = () => setFilters(DEFAULT_RUNS_FILTERS);
 
@@ -360,6 +358,14 @@ export function RunsScreen() {
       {status === "error" ? (
         <div className="mt-4 overflow-hidden rounded-xl border border-border bg-card">
           <ErrorState message={loadMessage} onRetry={retry} />
+          {/* Retry resends the same filters, and one of them may be what was refused. */}
+          {activeFilter && (
+            <div className="flex justify-center pb-6">
+              <Button variant="outline" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            </div>
+          )}
         </div>
       ) : firstLoad ? (
         <RunsLoadingSkeleton />
@@ -426,6 +432,15 @@ export function RunsScreen() {
                   </Button>
                 }
               />
+              <div className="px-4 pb-4 text-center">
+                <RunsAgedNote
+                  older={hiddenOlder}
+                  killed={hiddenKilled}
+                  endedWithin={filters.endedWithin}
+                  onShow30={() => setFilters({ ...filters, endedWithin: "30d" })}
+                  onIncludeKilled={() => setFilters({ ...filters, includeKilled: true })}
+                />
+              </div>
             </div>
           ) : (
             <div className="mt-4 space-y-5">
