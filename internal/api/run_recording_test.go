@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -111,5 +112,37 @@ func TestRecordingHold_NamesAnUnreadableSetting(t *testing.T) {
 	reason, msg = recordingHold(false, "ci", nil)
 	if reason != placement.ReasonRunnerRecordingOff || msg != runnerpool.RunnerRecordingOffMsg("ci") {
 		t.Errorf("known setting: = (%s, %q), want the pool's sentence", reason, msg)
+	}
+}
+
+// flakyRecorder is a runner whose capabilities cannot be read for the first fails reads, as a reconnecting
+// runner's cannot.
+type flakyRecorder struct {
+	runner.Runner
+	reads *int
+	fails int
+}
+
+func (f flakyRecorder) Capabilities(context.Context) (runner.Capabilities, error) {
+	if *f.reads++; *f.reads <= f.fails {
+		return runner.Capabilities{}, errors.New("reconnecting")
+	}
+	return runner.Capabilities{SessionRecording: true}, nil
+}
+
+// TestAwaitTargetRecords: facts that come back are used; facts that never do stay unknown.
+func TestAwaitTargetRecords(t *testing.T) {
+	wait := recordingFactsWait
+	recordingFactsWait = time.Millisecond
+	t.Cleanup(func() { recordingFactsWait = wait })
+	for _, tc := range []struct {
+		fails int
+		known bool
+	}{{2, true}, {recordingFactsAsks, false}} {
+		var reads int
+		s := &Server{cfg: Config{Runner: flakyRecorder{reads: &reads, fails: tc.fails}}}
+		if records, known := s.awaitTargetRecords(context.Background(), types.AgentRun{}); records != tc.known || known != tc.known {
+			t.Errorf("%d failed reads = records %v, known %v; want both %v", tc.fails, records, known, tc.known)
+		}
 	}
 }

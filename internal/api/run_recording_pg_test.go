@@ -239,6 +239,9 @@ func TestPG_RecordingRequired_HoldsARunWithNoPool(t *testing.T) {
 	})
 
 	t.Run("dispatch", func(t *testing.T) {
+		wait := recordingFactsWait
+		recordingFactsWait = time.Millisecond
+		t.Cleanup(func() { recordingFactsWait = wait })
 		starting := func() types.AgentRun {
 			t.Helper()
 			rid, at := uuid.New(), time.Now().UTC()
