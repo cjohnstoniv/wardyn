@@ -356,6 +356,8 @@ env_set() {
       || { rm -f "${_es_tmp}"; die "could not rewrite ${_es_file}"; }
     mv "${_es_tmp}" "${_es_file}"
   else
+    # A last line with no newline would take the new setting onto its end.
+    if [ -s "${_es_file}" ] && [ -n "$(tail -c 1 "${_es_file}")" ]; then echo >> "${_es_file}"; fi
     printf '%s=%s\n' "${_es_key}" "${_es_val}" >> "${_es_file}"
   fi
 }

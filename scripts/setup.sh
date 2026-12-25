@@ -345,7 +345,7 @@ _age="$(env_age_key "$AGE_ENV")" || die "${AGE_ENV} sets a WARDYN_AGE_KEY this s
 if [ -z "$_age" ]; then
   _age="$(./bin/wardynd -gen-age-key 2>/dev/null | grep -E '^AGE-SECRET-KEY-' | head -1 || true)"
   if [ -n "$_age" ]; then
-    printf 'WARDYN_AGE_KEY=%s\n' "$_age" >> "$AGE_ENV"
+    env_set "$AGE_ENV" WARDYN_AGE_KEY "$_age"
     ok "Minted a persistent secret-store age key → ${AGE_ENV} (secrets survive restarts)."
   else
     warn "Could not mint an age key; secrets may not persist across restarts."
