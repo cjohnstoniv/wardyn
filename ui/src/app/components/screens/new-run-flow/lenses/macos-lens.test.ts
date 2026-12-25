@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { RunIntent } from "../draft/run-intent";
-import { atMinimum, belowMinimum, dropMinimum, minimumFill, startAtMinimum } from "./limits-lens";
+import { atMinimum, belowMinimum, disownFill, dropMinimum, minimumFill, refillMinimum, startAtMinimum } from "./limits-lens";
 import { chooseMachineKind } from "./run-lens";
 
 const MIN = { cpuMillis: 4000, memoryMib: 8192 };
@@ -32,6 +32,18 @@ describe("the macOS minimum", () => {
     const raisedStart: RunIntent = { ...BASE, resources: { cpu_millis: 6000, memory_mib: 8192 } };
     const raised = startAtMinimum(raisedStart, MIN);
     expect(dropMinimum(raised, minimumFill(raisedStart, MIN))).toBe(raised);
+  });
+
+  it("restores what the pre-fill replaced, also after another pool raised it again", () => {
+    const start: RunIntent = { ...BASE, resources: { cpu_millis: 2000, memory_mib: 4096 } };
+    const filled = startAtMinimum(start, MIN);
+    const fill = minimumFill(start, MIN);
+    expect(dropMinimum(filled, fill).resources).toEqual(start.resources);
+    const bigger = { cpuMillis: 8000, memoryMib: 16384 };
+    expect(dropMinimum(startAtMinimum(filled, bigger), refillMinimum(filled, fill, bigger)).resources).toEqual(start.resources);
+    const unset = startAtMinimum(BASE, MIN);
+    expect(dropMinimum(startAtMinimum(unset, bigger), refillMinimum(unset, minimumFill(BASE, MIN), bigger)).resources).toBeUndefined();
+    expect(disownFill(fill, "cpu_millis")).toEqual({ memory_mib: 8192, was: { memory_mib: 4096 } });
   });
 
   it("keeps values the person set equal to the minimum before choosing macOS, and takes back only the figure it added", () => {
