@@ -251,7 +251,8 @@ func (s *Server) userDriveWriteRefusal(ctx context.Context, sizeMiB int) (status
 type userDriveRequest = client.DriveRequest
 
 // decodeUserDriveRequest decodes, normalizes and validates a drive write body, returning the HTTP status and
-// message the caller answers with (0, "" on success) and the validated row. Four gates in order:
+// message the caller answers with (0, "" on success), the validated row and the version the body says was reviewed
+// (nil when it names none). Four gates in order:
 //  1. Strict decoding (decodeStrictMsg, which also carries the 1 MiB body cap): an unknown field is a typo that must
 //     not silently widen behaviour. readCappedBody is NOT used: raw bytes would lose DisallowUnknownFields.
 //  2. types.ValidateUserDrive, the row's SHAPE including the backend-vs-RunnerTarget match: a 400, because it is a
@@ -260,10 +261,10 @@ type userDriveRequest = client.DriveRequest
 //     it (denyUserRunQuota's distinction: a 400 says "you wrote this wrong", a 422 "nothing here to write it into").
 //  4. NESTING against the other stored host_path roots (driveHostRootNesting): a 422 as in 3, and LAST because it
 //     is the only gate that reads the database, so a malformed row is refused without a store round-trip.
-func (s *Server) decodeUserDriveRequest(w http.ResponseWriter, r *http.Request, id uuid.UUID) (d types.UserDrive, code int, reason, msg string) {
+func (s *Server) decodeUserDriveRequest(w http.ResponseWriter, r *http.Request, id uuid.UUID) (d types.UserDrive, expected *time.Time, code int, reason, msg string) {
 	var req userDriveRequest
 	if msg := decodeStrictMsg(w, r, &req); msg != "" {
-		return types.UserDrive{}, http.StatusBadRequest, "", msg
+		return types.UserDrive{}, nil, http.StatusBadRequest, "", msg
 	}
 	d = types.UserDrive{
 		ID:           id,
@@ -282,13 +283,13 @@ func (s *Server) decodeUserDriveRequest(w http.ResponseWriter, r *http.Request, 
 		AltRunnerID:  req.AltRunnerID,
 	}
 	if err := types.ValidateUserDrive(&d, s.driveWriteTarget(r.Context(), d.Backend)); err != nil {
-		return types.UserDrive{}, http.StatusBadRequest, "", "invalid drive: " + err.Error()
+		return types.UserDrive{}, nil, http.StatusBadRequest, "", "invalid drive: " + err.Error()
 	}
 	if code, msg := s.driveSecondPlaceRefusal(r.Context(), &d); msg != "" {
-		return types.UserDrive{}, code, "", msg
+		return types.UserDrive{}, nil, code, "", msg
 	}
 	if code, reason, msg := s.drivePlaceEditRefusal(r.Context(), d); msg != "" {
-		return types.UserDrive{}, code, reason, msg
+		return types.UserDrive{}, nil, code, reason, msg
 	}
 	// The org switch and the deployment ceiling, in the same arm as the env
 	// host_root ceiling below and for the same reason — both are facts about the
@@ -297,10 +298,10 @@ func (s *Server) decodeUserDriveRequest(w http.ResponseWriter, r *http.Request, 
 	// settled.
 	// Its own reason survives to the wire: the three causes have three remedies.
 	if code, reason, msg := s.userDriveWriteRefusal(r.Context(), d.SizeMiB); msg != "" {
-		return types.UserDrive{}, code, reason, msg
+		return types.UserDrive{}, nil, code, reason, msg
 	}
 	if code, reason, msg := s.driveTeamWriteRefusal(r.Context(), d); msg != "" {
-		return types.UserDrive{}, code, reason, msg
+		return types.UserDrive{}, nil, code, reason, msg
 	}
 	if d.Backend == types.DriveBackendHostPath {
 		// Bounded: the same ceiling rules, asked inside driveShareProbe,
@@ -308,13 +309,13 @@ func (s *Server) decodeUserDriveRequest(w http.ResponseWriter, r *http.Request, 
 		// the request — and a kernel thread — for as long as the mount takes.
 		if err := s.userDriveHostRootCheckBounded(r.Context())(d.HostRoot); err != nil {
 			code, msg := driveRootCeilingRefusal(d.HostRoot, err)
-			return types.UserDrive{}, code, serverFaultReason(code, reasonUserDriveCeilingUnavailable), msg
+			return types.UserDrive{}, nil, code, serverFaultReason(code, reasonUserDriveCeilingUnavailable), msg
 		}
 		if code, msg := s.driveHostRootNesting(r, d); msg != "" {
-			return types.UserDrive{}, code, serverFaultReason(code, reasonUserDriveRehomeListUnavailable), msg
+			return types.UserDrive{}, nil, code, serverFaultReason(code, reasonUserDriveRehomeListUnavailable), msg
 		}
 	}
-	return d, 0, "", ""
+	return d, req.ExpectedUpdatedAt, 0, "", ""
 }
 
 // writeUserDrive is the shared body of POST and PUT: decode, validate against
@@ -326,15 +327,20 @@ func (s *Server) decodeUserDriveRequest(w http.ResponseWriter, r *http.Request, 
 // handleCreateUserDrive mints a fresh uuid, so a create finds nothing and the
 // guard is a single list read that returns immediately.
 func (s *Server) writeUserDrive(w http.ResponseWriter, r *http.Request, id uuid.UUID, status int) {
-	d, code, reason, msg := s.decodeUserDriveRequest(w, r, id)
+	d, expected, code, reason, msg := s.decodeUserDriveRequest(w, r, id)
 	if msg != "" {
 		writeErrorReason(w, code, cmp.Or(reason, reasonUserDriveRequestInvalid), msg)
 		return
 	}
 	code, reason, msg, rehome, refuseIfAllocated := s.driveRehomeGuard(r, d)
 	if msg != "" {
-		writeErrorReason(w, code, reason, msg)
+		writeJSON(w, code, errorBody{Error: msg, Reason: reason, DriveUpdatedAt: rehome.seenAt})
 		return
+	}
+	// The version the caller reviewed replaces the guard's own read, so the store holds the write to it under the
+	// drive's row lock: a drive saved or deleted since that review is ErrDriveStale.
+	if expected != nil {
+		rehome.seenAt = *expected
 	}
 	ctx := store.WithUserDriveSeenAt(r.Context(), rehome.seenAt)
 	if rehome.confirmed {
@@ -540,7 +546,7 @@ func (s *Server) driveRehomeGuard(r *http.Request, d types.UserDrive) (code int,
 		"this drive is allocated to %s and this change re-homes %s: %s. Every allocated person's storage object is derived from "+
 			"these fields, so their next run mounts a different object and the one holding their work is left behind with nothing "+
 			"in Wardyn naming it. To move them anyway, confirm in the console's drive editor or re-send as PUT /drives/{id}?confirm=%s.",
-		pluralDriveSubjects(moved), them, strings.Join(changes, ", "), driveRehomeConfirm), driveRehome{}, false
+		pluralDriveSubjects(moved), them, strings.Join(changes, ", "), driveRehomeConfirm), seen, false
 }
 
 // driveRehome is what the re-home guard decided, carried to the audit row: a
