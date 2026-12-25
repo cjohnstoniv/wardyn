@@ -135,7 +135,7 @@ in this process. Plain sync's ticket opens only the sync; with --git or
 	cmd.Flags().IntVar(&f.maxPullDeletes, "max-pull-deletes", 20, "most files --pull-deletes may remove here in one pass; over it, none is removed")
 	cmd.Flags().BoolVar(&f.git, "git", false, "after the first pass, send this computer's current branch and its history to the sandbox as a git bundle")
 	cmd.Flags().BoolVar(&f.pullCommits, "pull-commits", false, "after the first pass, fetch the sandbox's new commits into the branch wardyn/sync-<run> here (never into your working tree)")
-	cmd.Flags().Int64Var(&f.maxPullBytes, "max-pull-bytes", foldersync.DefaultMaxPullBytes, "most bytes one pass may pull from the sandbox (a single file over 256 MiB is always refused)")
+	cmd.Flags().Int64Var(&f.maxPullBytes, "max-pull-bytes", foldersync.DefaultMaxPullBytes, "most bytes of files one pass may keep from the sandbox; reads dropped because a file changed get about as much again and count in the pulled bytes (a single file over 256 MiB is always refused)")
 	cmd.Flags().BoolVar(&f.advertisedProxy, "advertised-proxy", false, "connect through the ProxyCommand this deployment advertises (it runs on this computer)")
 	cmd.Flags().BoolVar(&f.key, "key", false, "connect with the SSH key even when the deployment offers SSH tickets")
 	return cmd

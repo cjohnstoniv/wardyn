@@ -449,6 +449,7 @@ const sendGitIncomplete = ".git/wardyn-setup-incomplete"
 const (
 	gitDanglingLink = ".git in the synced directory is a link to something that does not exist; it is left as it is: remove it or point it at a repository"
 	gitUnfinished   = "this send did not finish setting up the repository in the synced directory; it is kept, and the next --git carries on with it if no other send has finished it"
+	gitStaged       = "the repository in the synced directory is not finished setting up and its index differs from HEAD, so it may hold staged changes and is left as it is: in the sandbox, check git status, keep what you want, run git reset, then send with --git again"
 	gitTooOld       = "the sandbox's git is older than 2.29 and cannot hold SHA-256 history; update git in the sandbox image, or send from a SHA-1 repository"
 	gitPullNothing  = "the repository in the synced directory is not finished and has no commits to bring back; send with --git to finish it"
 )
@@ -477,6 +478,10 @@ const (
 // built only if there is none (and HEAD has a commit to build it from).
 // A send that took <branch> for the sandbox's reads HEAD again first and
 // fails if it moved: a newer send writes HEAD, then <branch>.
+// Otherwise, before HEAD or a branch is written, an index that differs from
+// HEAD ends the send: it may hold staged work, which idx would drop. A send
+// cut after it moved the branch leaves such an index too; git reset in the
+// sandbox clears both.
 // HEAD is otherwise written only when it is on another branch; if that branch
 // got a commit meanwhile, HEAD goes back to it with its index, and the send
 // fails: the next one finds the commit as the sandbox's work. A send that
@@ -521,7 +526,8 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"s= && if { h=$(git rev-parse -q --verify 'HEAD^{commit}') && { ! git merge-base --is-ancestor \"$h\" \"$t\" || ! git symbolic-ref -q HEAD >/dev/null; }; } || " +
 		"{ p=$(git symbolic-ref -q HEAD) && [ \"$p\" != " + ref + " ] && o=$(git rev-parse -q --verify " + ref + ") && ! git merge-base --is-ancestor \"$o\" \"$t\" && s=$p; }; then " +
 		"{ [ -z \"$s\" ] || [ \"$(git symbolic-ref -q HEAD)\" = \"$s\" ]; } && git update-ref " + laptop + " \"$t\" && { [ -e .git/index ] || [ -z \"$h\" ] || idx; } && out=existing; " +
-		"else p=$(git symbolic-ref -q HEAD) && { [ \"$p\" = " + ref + " ] || { git symbolic-ref HEAD " + ref + " && " +
+		"else if [ -e .git/index ] && ! git diff --cached --quiet --ignore-submodules=none; then echo " + cliutil.ShellQuote(gitStaged) + " >&2; exit 1; fi; " +
+		"p=$(git symbolic-ref -q HEAD) && { [ \"$p\" = " + ref + " ] || { git symbolic-ref HEAD " + ref + " && " +
 		"{ [ \"$(git rev-parse -q --verify \"$p\" || :)\" = \"$h\" ] || { git symbolic-ref HEAD \"$p\" && idx; false; }; }; }; } && " +
 		"o=$(git rev-parse -q --verify " + ref + " || :) && " +
 		"{ [ -z \"$o\" ] || git merge-base --is-ancestor \"$o\" \"$t\"; } && git update-ref " + ref + " \"$t\" \"$o\" && " +
