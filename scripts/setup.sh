@@ -111,6 +111,7 @@ ask_yn() {
 # re-wrapped a tcp://ssh:// DOCKER_HOST as unix://tcp://… and hardcoded
 # /var/run/docker.sock, bypassing docker-context resolution.)
 wardyn_pick_docker_host
+wardyn_setup_lock  # for the whole run, also across the exec into up.sh
 DSOCK="${DOCKER_HOST:-unix:///var/run/docker.sock}"; DSOCK="${DSOCK#unix://}"
 
 runtimes_json() { docker info -f '{{json .Runtimes}}' 2>/dev/null || echo '{}'; }
@@ -425,9 +426,9 @@ launch_wardynd() {
   # run-host.sh defaults WARDYN_LISTEN to :8080 and never reads WARDYN_UP_PORT; hand it the port the
   # health probe below (URL) polls, so a non-default WARDYN_UP_PORT gets a listener there. Unset = :8080.
   if command -v setsid >/dev/null 2>&1; then
-    WARDYN_LISTEN="${WARDYN_LISTEN:-:${WARDYN_UP_PORT:-8080}}" setsid nohup ./scripts/run-host.sh >"$LOGFILE" 2>&1 < /dev/null &
+    WARDYN_LISTEN="${WARDYN_LISTEN:-:${WARDYN_UP_PORT:-8080}}" setsid nohup ./scripts/run-host.sh >"$LOGFILE" 2>&1 < /dev/null 9>&- &
   else
-    WARDYN_LISTEN="${WARDYN_LISTEN:-:${WARDYN_UP_PORT:-8080}}" nohup ./scripts/run-host.sh >"$LOGFILE" 2>&1 < /dev/null &
+    WARDYN_LISTEN="${WARDYN_LISTEN:-:${WARDYN_UP_PORT:-8080}}" nohup ./scripts/run-host.sh >"$LOGFILE" 2>&1 < /dev/null 9>&- &
   fi
   WPID=$!
   echo "$WPID" > "$PIDFILE"
@@ -701,7 +702,7 @@ if $healthy; then
   if [ "${WARDYN_UP_NO_BROWSER:-0}" != "1" ]; then
     { { command -v wslview  >/dev/null 2>&1 && wslview  "$URL"; } \
       || { command -v explorer.exe >/dev/null 2>&1 && explorer.exe "$URL"; } \
-      || { command -v xdg-open >/dev/null 2>&1 && xdg-open "$URL"; } || true; } >/dev/null 2>&1 &
+      || { command -v xdg-open >/dev/null 2>&1 && xdg-open "$URL"; } || true; } >/dev/null 2>&1 9>&- &
   fi
 else
   finish_unhealthy_launch "$PIDFILE" "$WPID" "$LOGFILE"

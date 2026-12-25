@@ -219,4 +219,71 @@ run_failed "a-sandbox-left-behind-is-reported"   '^rm -f c-own'  0 "sandbox cont
 run_failed "a-test-postgres-left-is-reported"    '^rm -f -v pg'  0 "wardyn-test-pg"
 run_failed "an-image-left-behind-is-reported"    '^rmi '         0 "wardyn/wardynd:local"
 
+# One setup or reset at a time: while another process holds the lock, reset and reset-all remove nothing, and a holder
+# that was killed leaves nothing to clear. With flock(1) and, as on macOS where there is none, with perl.
+HOLDER=""
+trap '[ -z "${HOLDER}" ] || kill -9 "${HOLDER}" 2>/dev/null || true; rm -rf "${WORK}"' EXIT
+run_locked() {
+  local tool="$1" cmd="$2" name="lock-$1-$2"
+  local calllog="${WORK}/calls-${name}" out="${WORK}/out-${name}" home="${WORK}/home-${name}"
+  mkdir -p "${home}"
+  : > "${calllog}"
+  # shellcheck disable=SC2016 # expanded by the holder, not here
+  HOME="${home}" bash -c '
+    [ "$2" = flock ] || command() { [ "$*" != "-v flock" ] && builtin command "$@"; }
+    . "$1/scripts/lib/common.sh"; wardyn_setup_lock; : > "${HOME}/held"; exec sleep 30' _ "${REPO_ROOT}" "${tool}" &
+  HOLDER=$!
+  for _ in $(seq 100); do [ ! -e "${home}/held" ] || break; sleep 0.1; done
+  [ -e "${home}/held" ] || fail "${name}: the holder never took the lock"
+  attempt() {
+    (
+      set -euo pipefail
+      HOME="${home}"
+      [ "${tool}" = flock ] || command() { [ "$*" != "-v flock" ] && builtin command "$@"; }
+      docker() { echo "docker $*" >> "${calllog}"; case "$*" in *" config") echo "name: compose" ;; esac; }
+      # shellcheck source=/dev/null
+      . "${FUNCS}"
+      cmd_up() { echo "cmd_up" >> "${calllog}"; }
+      REPO_ROOT="${WORK}/fake-repo"
+      export WARDYN_FORCE_RESET=1
+      "${cmd}" < /dev/null
+    ) > "${out}" 2>&1
+  }
+  if attempt; then fail "${name}: it went on while another run held the lock: $(cat "${out}")"; fi
+  grep -q 'another Wardyn setup or reset is running' "${out}" || fail "${name}: it did not say why: $(cat "${out}")"
+  if grep -qE ' down |^docker (rm|rmi|network rm)|cmd_up' "${calllog}"; then fail "${name}: something was removed: $(cat "${calllog}")"; fi
+  kill -9 "${HOLDER}"; wait "${HOLDER}" 2>/dev/null || true; HOLDER=""
+  attempt || fail "${name}: a killed run left the lock taken: $(cat "${out}")"
+  grep -q ' down -v' "${calllog}" || fail "${name}: nothing was reset once the lock was free"
+  echo "ok  ${name}"
+}
+for tool in flock perl; do
+  run_locked "${tool}" cmd_reset
+  run_locked "${tool}" cmd_reset_all
+done
+
+# The host daemon outlives setup, so it must not inherit the lock: setup.sh's own launch_wardynd, then the lock again.
+(
+  set -euo pipefail
+  export HOME="${WORK}/home-daemon"
+  mkdir -p "${HOME}" "${WORK}/daemon-repo/scripts"
+  cd "${WORK}/daemon-repo"
+  printf '#!/bin/sh\nexec sleep 30\n' > scripts/run-host.sh
+  chmod +x scripts/run-host.sh
+  # shellcheck source=/dev/null
+  . "${REPO_ROOT}/scripts/lib/common.sh"
+  wardyn_setup_lock
+  curl() { echo 200; }
+  LOGFILE="${HOME}/log" PIDFILE="${HOME}/pid" URL=http://localhost:1
+  eval "$(awk '/^launch_wardynd\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${REPO_ROOT}/scripts/setup.sh")"
+  launch_wardynd
+)
+HOLDER="$(cat "${WORK}/home-daemon/pid")"
+kill -0 "${HOLDER}" 2>/dev/null || fail "the stand-in daemon did not start"
+# shellcheck disable=SC2016 # expanded by the child
+HOME="${WORK}/home-daemon" bash -c '. "$1/scripts/lib/common.sh"; wardyn_setup_lock' _ "${REPO_ROOT}" \
+  || fail "the host daemon kept the setup lock after setup ended"
+kill "${HOLDER}"; HOLDER=""
+echo "ok  the host daemon does not hold the setup lock"
+
 echo "PASS scripts/test-reset-host-gate.sh"

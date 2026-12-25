@@ -92,6 +92,7 @@ _host_state() {
 # daemon it didn't ask to touch.
 # For the FULL undo (host daemon + rundir + compose, no re-up) use reset-all.
 cmd_reset() {
+  wardyn_setup_lock
   warn "reset REMOVES the compose volumes: Postgres (ALL runs + the append-only audit log) and recordings."
   warn "This is irreversible. Plain \`make compose-down\` keeps them; use that if you only want to stop the stack."
   _capture_hint
@@ -254,6 +255,7 @@ _ra_inventory() {
     for _ra_e in "${_ra_rundir}"/* "${_ra_rundir}"/.[!.]*; do
       [ -e "${_ra_e}" ] || continue
       case "$(basename "${_ra_e}")" in
+        setup.lock) ;;  # held by this run; removing a lock file would let two runs each lock their own
         host-wardynd.pid|host-wardynd.log|claude-creds|claude-subscription.json)
           _ra_install="${_ra_install}$(basename "${_ra_e}") " ;;
         *)
@@ -285,6 +287,7 @@ cmd_reset_all() {
       *) die "reset-all: unknown flag '${_ra_a}' (known: --dry-run --purge-images --purge-env)" ;;
     esac
   done
+  [ "${_ra_dry}" = 1 ] || wardyn_setup_lock
   _ra_rundir="${HOME}/.wardyn"
   # :local is the current locally-built tag; the :demo variants are the
   # pre-rename generation still present on boxes that set up before it.

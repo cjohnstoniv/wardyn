@@ -360,6 +360,22 @@ env_set() {
   fi
 }
 
+# wardyn_setup_lock — one setup or reset at a time for this user: every checkout shares the same Docker objects and
+# ~/.wardyn. It is flock(2) on fd 9, which the kernel drops when the last process holding the descriptor ends, so a
+# crash leaves nothing to clear. macOS has no flock(1), so its perl takes the same lock. Held across `exec` (same PID).
+# Start anything that outlives the caller with `9>&-`, or it keeps the lock.
+wardyn_setup_lock() {
+  [ "${WARDYN_SETUP_LOCK_PID:-}" != "$$" ] || return 0
+  mkdir -p "${HOME}/.wardyn"
+  exec 9>>"${HOME}/.wardyn/setup.lock"
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 9
+  else
+    perl -e 'use Fcntl ":flock"; open(L, ">>&=", 9) && flock(L, LOCK_EX | LOCK_NB) or exit 1'
+  fi || die "could not take ${HOME}/.wardyn/setup.lock: another Wardyn setup or reset is running. Wait for it to finish, then run this again."
+  export WARDYN_SETUP_LOCK_PID="$$"
+}
+
 # wardyn_ffmpeg — the ONE ffmpeg the demo pipeline uses, printed on stdout.
 # Returns 1 (printing nothing) when none is installed; each caller decides
 # whether that is fatal, exactly as its own copy did.
