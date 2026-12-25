@@ -79,6 +79,7 @@ const ISSUE_TEXT: Record<Exclude<StepIssueCode, AppProblemCode>, string> = {
   files_choice_required: NR_FILES.CHOOSE_FILES,
   starts_here_required: NR_FILES.STARTS_HERE_REQUIRED,
   doc_invalid: NR_DOCUMENT.DOC_INVALID,
+  doc_unapplied: NR_DOCUMENT.DOC_UNAPPLIED,
 };
 
 const isAppProblem = (code: StepIssueCode): code is AppProblemCode => (APP_PROBLEM_CODES as readonly StepIssueCode[]).includes(code);

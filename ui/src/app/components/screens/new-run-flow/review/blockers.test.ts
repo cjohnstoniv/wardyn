@@ -98,6 +98,7 @@ describe("Review blockers", () => {
     ["harnesses", "harness_required", "nr-harness", "A run needs at least one harness."],
     ["files", "starts_here_required", "nr-starts-here", "Choose the folder the run starts in."],
     ["document", "doc_invalid", "nr-doc", "Fix the errors in the document."],
+    ["document", "doc_unapplied", "nr-doc", "The run document has changes that are not applied."],
   ] as const)("says what a missing %s issue needs in a sentence of its own (FR-0099, %s)", (home, code, focus, text) => {
     expect(buildBlockers({ ...NOTHING, issues: [{ home, code, focus }] })[0].text).toBe(text);
   });

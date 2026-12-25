@@ -782,6 +782,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `NOT_WRITTEN(names)` | deviation (0.12.0 final, launch choices a document cannot hold) | Not written in this document: {names}. A run document can't hold them; the draft keeps them. |
 | `FILE_UNREADABLE` | deviation (owner approved 2026-10-17, FR-0098) | The browser could not read this file. |
 | `DOC_INVALID` | deviation (lead wording 2026-10-17, FR-0099) | Fix the errors in the document. |
+| `DOC_UNAPPLIED` | deviation (0.12.2, #4901, awaiting owner approval) | The run document has changes that are not applied. |
 | `NO_HARNESS` | deviation (lead wording 2026-10-17, FR-0098) | Choose a harness to load its example. |
 | `ERR_TITLE_EXCLUDED` | server | reason template_field_excluded, mapped by run-document-canon (it owns the sentence) |
 | `ERR_END_CONFLICT` | server | reason run_end_conflicting_fields, mapped by run-document-canon (it owns the sentence) |

@@ -38,6 +38,8 @@ export const NR_DOCUMENT = {
   YAML_INVALID: "This YAML document isn't valid. Check the highlighted structure.",
   /** Lead wording 2026-10-17 (FR-0099): the Review blocker for a document with errors. */
   DOC_INVALID: "Fix the errors in the document.",
+  /** pending owner approval: the Review blocker for a validated document that was not applied. */
+  DOC_UNAPPLIED: "The run document has changes that are not applied.",
   /** Lead wording 2026-10-17 (FR-0098): why Load example is off when no harness is enabled. */
   NO_HARNESS: "Choose a harness to load its example.",
   /** Owner-approved 2026-10-17 (FR-0098): a file or document over MAX_DOCUMENT_BYTES (1 MiB) is refused unread. */
