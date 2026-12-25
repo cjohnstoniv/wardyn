@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -413,7 +414,7 @@ func TestAuditSpoolRetireWaitEndsWithThePass(t *testing.T) {
 	}
 }
 
-// spoolDrained drains sp and fails the test unless exactly want landed, in that order.
+// spoolDrained drains sp and fails the test unless exactly want landed, in that order, and nothing is left.
 func spoolDrained(t *testing.T, sp *AuditSpool, want ...types.AuditEvent) {
 	t.Helper()
 	var ids []uuid.UUID
@@ -423,6 +424,9 @@ func spoolDrained(t *testing.T, sp *AuditSpool, want ...types.AuditEvent) {
 	rec := &appendingRecorder{}
 	if _, err := sp.Drain(t.Context(), rec, 100); err != nil || !slices.Equal(rec.ids, ids) {
 		t.Errorf("drained %v (err %v), want %v", rec.ids, err, ids)
+	}
+	if size := spoolFileSize(sp.path); sp.Lines() != 0 || size != 0 {
+		t.Errorf("%d lines waiting and %d bytes in the file after the drain, want none", sp.Lines(), size)
 	}
 }
 
@@ -754,20 +758,129 @@ func (r *spoolRecorderOnce) Record(ctx context.Context, ev types.AuditEvent) err
 	return r.appendingRecorder.Record(ctx, ev)
 }
 
-// While the start of the spool cannot be read a pass retires nothing, and the tick ends instead of replaying the same
-// lines at once. They are retired once it can be read.
+// While the start of the spool cannot be read, at every read or only as a pass lets go of the lock, the pass retires
+// nothing and the tick ends instead of replaying the same lines at once. They are retired once it can be read.
 func TestAuditSpoolUnreadableStartEndsTheTick(t *testing.T) {
-	_, daemon, _ := spoolPair(t)
-	evs := spoolAppend(t, daemon, 3)
 	was := spoolStart
 	t.Cleanup(func() { spoolStart = was })
-	spoolStart = func(io.ReaderAt, int64) (sum [sha256.Size]byte, ok bool) { return sum, false }
-	rec := &spoolRecorderOnce{max: len(evs)}
-	if n, err := daemon.drainUntilIdle(t.Context(), rec, 100); !errors.Is(err, errSpoolStartUnread) || n != len(evs) {
-		t.Fatalf("drainUntilIdle = %d, %v; want %d replayed and the unread start reported", n, err, len(evs))
+	for name, tc := range map[string]struct {
+		fails func(read int) bool
+		want  error
+	}{
+		"always":       {func(int) bool { return true }, errSpoolStartUnread},
+		"now and then": {func(read int) bool { return read%4 == 2 }, nil}, // the second read of a pass is the first unlock's
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, daemon, _ := spoolPair(t)
+			evs := spoolAppend(t, daemon, 3)
+			read := 0
+			spoolStart = func(f io.ReaderAt, size, cursor int64) (sum [sha256.Size]byte, ok bool) {
+				if read++; tc.fails(read) {
+					return sum, false
+				}
+				return was(f, size, cursor)
+			}
+			rec := &spoolRecorderOnce{max: len(evs)}
+			if n, err := daemon.drainUntilIdle(t.Context(), rec, 100); !errors.Is(err, tc.want) || n != len(evs) || daemon.Lines() != len(evs) {
+				t.Fatalf("drainUntilIdle = %d, %v with %d lines waiting; want %d replayed once, %v and all of them waiting", n, err, daemon.Lines(), len(evs), tc.want)
+			}
+			spoolStart = was
+			spoolDrained(t, daemon, evs...)
+		})
 	}
-	spoolStart = was
-	spoolDrained(t, daemon, evs...)
+}
+
+// A refill as long as the old content that repeats its long first line, as a retried append does, is read whole: when
+// it lands during a pass, and when it lands after one that moved the cursor.
+func TestAuditSpoolRefilledWithTheSameLongFirstLine(t *testing.T) {
+	long := func(times int) types.AuditEvent {
+		ev := newTestEvent("credential.mint")
+		ev.Target = strings.Repeat("x", times*spoolCursorAnchor)
+		return ev
+	}
+	first := long(2)
+	fill := func(sp *AuditSpool) []types.AuditEvent {
+		evs := []types.AuditEvent{first, newTestEvent("credential.mint"), long(8)}
+		for _, ev := range evs {
+			if err := sp.Append(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return evs
+	}
+	for _, during := range []bool{true, false} {
+		path, daemon, other := spoolPair(t)
+		fill(daemon)
+		size := spoolFileSize(path)
+		var fresh []types.AuditEvent
+		refill := func() {
+			spoolRefilled(t, other, 0)
+			if fresh = fill(other); spoolFileSize(path) != size {
+				t.Errorf("the refill has %d bytes, want the %d of the old content", spoolFileSize(path), size)
+			}
+		}
+		rec := &appendingRecorder{}
+		if during {
+			rec.during = refill
+		}
+		if n, err := daemon.Drain(t.Context(), rec, 2); err != nil || n != 2 || (daemon.consumed == 0) != during {
+			t.Fatalf("during %v: Drain = %d, %v with the cursor at %d", during, n, err, daemon.consumed)
+		}
+		if !during {
+			refill()
+		}
+		spoolDrained(t, daemon, fresh...)
+	}
+}
+
+// The spool is emptied or rewritten only once its saved cursor is taken back. While that fails the file stays as it is
+// and the pass ends; a cursor that cannot be written but can be deleted does not keep a full volume from draining.
+func TestAuditSpoolKeepsTheFileWhenTheCursorCannotBeReset(t *testing.T) {
+	for _, tc := range []struct {
+		name, blocked string
+		batch         int
+		kept          bool
+	}{
+		{"emptied", ".consumed", 3, true},
+		{"rewritten", ".consumed", 2, true},
+		{"emptied, cursor deleted", ".consumed.tmp", 3, false},
+		{"rewritten, cursor deleted", ".consumed.tmp", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, daemon, _ := spoolPair(t)
+			evs := spoolAppend(t, daemon, 4)
+			if _, err := daemon.Drain(t.Context(), &appendingRecorder{}, 1); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A directory with something in it is neither written over nor deleted.
+			if err := os.Remove(path + tc.blocked); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(path+tc.blocked, "x"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			n, err := daemon.Drain(t.Context(), &appendingRecorder{}, tc.batch)
+			after, rerr := os.ReadFile(path)
+			if n != tc.batch || rerr != nil || (err != nil) != tc.kept || bytes.Equal(before, after) != tc.kept {
+				t.Fatalf("Drain = %d, %v with the file kept %v (%v); want %d and the file kept %v",
+					n, err, bytes.Equal(before, after), rerr, tc.batch, tc.kept)
+			}
+			next := daemon
+			if !tc.kept { // a restart reads the saved cursor
+				if next, err = NewAuditSpool(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.RemoveAll(path + tc.blocked); err != nil {
+				t.Fatal(err)
+			}
+			spoolDrained(t, next, evs[1+tc.batch:]...)
+		})
+	}
 }
 
 // Another process's compaction is not reported as a lost spool: what waited is in the new file.

@@ -73,8 +73,8 @@ type AuditSpool struct {
 	counted    int64
 	moved      bool
 	miscounted bool
-	// mark digests how the file's first markAt bytes start, counted as it stood when the file lock was last let go
-	// (markStart).
+	// mark digests parts of the file's first markAt bytes (spoolStart), counted as it stood when the file lock was
+	// last let go.
 	// replacementLogged: restoreDeleted has said what became of the file that a.f no longer names. Both are
 	// guarded by mu.
 	mark              [sha256.Size]byte
@@ -94,6 +94,7 @@ type AuditSpool struct {
 	// windowTorn whether its last line had no newline. Guarded by mu.
 	windowBase int64
 	windowTorn bool
+	retired    atomic.Bool // the last pass took lines out (drainUntilIdle)
 	// poisonKey/poisonHits track consecutive rejections of ONE line, keyed by
 	// its exact bytes: a store that is DOWN fails every line and must keep
 	// retrying forever, while a line the store will NEVER accept fails
@@ -664,11 +665,13 @@ func (a *AuditSpool) readWindow(size int64) ([][]byte, []int64, int64, error) {
 //
 // Caller must hold a.mu.
 func (a *AuditSpool) reclaimAll(size int64) error {
-	a.consumed = 0
 	// The cursor describes the file, so it is reset with it — and BEFORE the
 	// truncate, so a crash in between leaves a cursor of 0 over the old file
 	// (replay, at-least-once) rather than a stale offset over an empty one.
-	a.saveSpoolCursor()
+	if err := a.resetSpoolCursor(); err != nil {
+		return err
+	}
+	a.consumed = 0
 	if size > 0 {
 		// By the open file, not its name: another file at the path holds events nobody replayed.
 		if err := a.f.Truncate(0); err != nil {
@@ -715,8 +718,7 @@ func (a *AuditSpool) compact(head [][]byte, tailStart, size int64) error {
 	// already landed (at-least-once); a stale offset over the new file SKIPS
 	// lines that did not. a.consumed is NOT moved here: the rename can still
 	// fail, and the in-memory cursor must describe the file still on disk.
-	a.writeSpoolCursor(0)
-	err = a.stillAtPath()
+	err = errors.Join(a.resetSpoolCursor(), a.stillAtPath())
 	if err == nil {
 		err = os.Rename(tmp, a.path)
 	}
@@ -899,13 +901,12 @@ func (a *AuditSpool) TornDrops() int64 {
 // so a short pass usually means the window ended, and stopping there would
 // drain one window per interval — recovery crawling on exactly the backlogs
 // paging exists to make fast. The no-progress guard makes running to
-// exhaustion safe: a pass that consumes nothing ends the tick, never spins. An
-// event that landed is progress whatever the count says: other writers raise it
-// during the pass.
+// exhaustion safe: a pass that retires nothing ends the tick, never spins,
+// whatever it replayed: the next one would replay the same lines.
 func (a *AuditSpool) drainUntilIdle(ctx context.Context, rec audit.Recorder, batch int) (int, error) {
 	total := 0
 	for {
-		before := a.Lines()
+		a.retired.Store(false)
 		n, err := a.Drain(ctx, rec, batch)
 		total += n
 		if errors.Is(err, errSpoolLineQuarantined) {
@@ -917,7 +918,7 @@ func (a *AuditSpool) drainUntilIdle(ctx context.Context, rec audit.Recorder, bat
 		if err != nil {
 			return total, err
 		}
-		if a.Lines() == 0 || (n == 0 && a.Lines() >= before) {
+		if a.Lines() == 0 || !a.retired.Load() {
 			return total, nil
 		}
 	}
