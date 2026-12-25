@@ -212,8 +212,8 @@ func (s PG) InsertModelUsage(ctx context.Context, runID uuid.UUID, u egress.Mode
 	return n == 1, nil
 }
 
-// modelUsageBetweenReads runs inside RunModelUsage's snapshot, between its reasons and templates reads; a no-op
-// outside a test that inserts a row there.
+// modelUsageBetweenReads runs inside a usage read's snapshot, between two of its reads (RunModelUsage's reasons
+// and templates, UnitModelUsage's groups and reasons); a no-op outside a test that inserts a row there.
 var modelUsageBetweenReads = func() {}
 
 // unknownShapeTemplatesSQL is one statement's per-line url templates: the top $2 non-empty templates (count
