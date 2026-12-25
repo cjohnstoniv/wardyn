@@ -22,6 +22,7 @@ export const MAC_WINDOW = {
   closedFailed: "The window closed unexpectedly. The run is still going. You can open it again.", // W-11
   closedFailedCause: "The window closed unexpectedly. The run is still going.", // W-11 while no window can open
   notOpened: "The window didn't open when the run started.", // W2-12
+  unconfirmed: "Wardyn couldn't check whether the window can be opened.", // state unconfirmed with no server sentence
   background: "This is a background run. What you type in the window goes into it.", // W-12
   watchLine: "In the browser you can watch, not type or click. To work in it, open the window on the Mac.", // the macOS 26 line, under Watch desktop
   /** The Mac's name when the run read carries none. */
