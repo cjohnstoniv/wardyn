@@ -297,8 +297,12 @@ describe("Workload drawer", () => {
     await screen.findByRole("dialog");
     expect(screen.queryByText(STALE_NOTE)).toBeNull();
     await refocus();
-    // The drawer is modal, so the note behind it is read as hidden content.
-    expect(await screen.findByText(STALE_NOTE)).toBeInTheDocument();
+    // The drawer is modal, so the note and its Retry are in it.
+    const drawer = within(screen.getByRole("dialog"));
+    expect(await drawer.findByText(STALE_NOTE)).toBeInTheDocument();
+    getMock.mockResolvedValue(wl({ name: "far-away", owner: "service:far" }));
+    await userEvent.click(drawer.getByRole("button", { name: STATES.RETRY }));
+    await waitFor(() => expect(drawer.queryByText(STALE_NOTE)).toBeNull());
   });
 
   it("a reason the console does not tell reads as the server's own sentence", async () => {

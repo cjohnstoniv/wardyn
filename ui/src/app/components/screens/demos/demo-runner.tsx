@@ -109,19 +109,19 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
     ).then((results) => {
       if (!active) return;
       const next: Record<string, TrackedRun> = {};
-      const keep: Record<string, string> = {};
+      const store = loadStore();
       for (const [demoId, r] of results) {
+        // A demo started again while this read was out has a newer run: the answer is then about no card.
+        if (store[demoId] !== stored[demoId]) continue;
         if (r === "unreadable") {
           // Still tracked under a placeholder state: the poll below re-reads it and settles the real one.
           next[demoId] = { id: stored[demoId], state: "PENDING" };
-          keep[demoId] = stored[demoId];
         } else if (r && !isTerminalRunState(r.state)) {
           next[demoId] = { id: r.id, state: r.state };
-          keep[demoId] = r.id;
-        }
+        } else delete store[demoId];
       }
-      setRuns(next);
-      saveStore(keep);
+      setRuns((m) => ({ ...next, ...m }));
+      saveStore(store);
     });
 
     return () => {

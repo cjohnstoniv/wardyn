@@ -32,6 +32,19 @@ describe("useDemoRuns end", () => {
 });
 
 describe("useDemoRuns and a late read", () => {
+  it("keeps a run started while the saved run was still being read back", async () => {
+    localStorage.setItem("wardyn-demo-runs", JSON.stringify({ d: "run-a" }));
+    let answer!: (r: unknown) => void;
+    getRun.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    createRunWire.mockResolvedValueOnce({ id: "run-b", state: "PENDING" });
+    const { result } = renderHook(() => useDemoRuns());
+    await act(() => result.current.start({ id: "d" } as unknown as Parameters<typeof result.current.start>[0]));
+    await act(async () => answer({ id: "run-a", state: "COMPLETED" }));
+    expect(result.current.runs.d).toEqual({ id: "run-b", state: "PENDING" });
+    expect(JSON.parse(localStorage.getItem("wardyn-demo-runs") ?? "{}")).toEqual({ d: "run-b" });
+    localStorage.clear();
+  });
+
   it("leaves the card and the saved run of a demo started again while an older run's read was out", async () => {
     const answers: ((r: unknown) => void)[] = [];
     getRun.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));

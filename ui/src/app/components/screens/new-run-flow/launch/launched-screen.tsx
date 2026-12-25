@@ -27,6 +27,7 @@ import { ErrorState } from "../../../wardyn/states";
 import { Refusal } from "../../../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../../../wardyn/copy/refusal";
 import { useRequestIdentity } from "../../../wardyn/operator-context";
+import { newRunHref } from "../draft/new-run-url";
 import { isDirty } from "../draft/draft-reducer";
 import { useNewRunDispatch, useNewRunDraft, type LaunchedState, type NewRunScreenProps } from "../new-run-route";
 import { givesUp, placeInLine, waitingBody, waitingSince, type LaunchedRun } from "./launched-model";
@@ -43,11 +44,11 @@ function createdFor(state: unknown, principal: string, runId: string): LaunchedR
   return s?.created?.id === runId && s.owner === principal ? (s.created as LaunchedRun) : undefined;
 }
 
-export function LaunchedScreen({ location, go }: NewRunScreenProps) {
-  return location.screen === "launched" ? <Launched runId={location.runId} startAnother={() => go({ screen: "start" })} /> : null;
+export function LaunchedScreen({ location, go, draftFrom }: NewRunScreenProps) {
+  return location.screen === "launched" ? <Launched runId={location.runId} draftFrom={draftFrom} startAnother={() => go({ screen: "start" })} /> : null;
 }
 
-function Launched({ runId, startAnother }: { runId: string; startAnother: () => void }) {
+function Launched({ runId, draftFrom, startAnother }: { runId: string; draftFrom: NewRunScreenProps["draftFrom"]; startAnother: () => void }) {
   const { principal } = useRequestIdentity();
   const router = useLocation();
   const created = React.useMemo(() => createdFor(router.state, principal, runId), [router.state, principal, runId]);
@@ -65,7 +66,6 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
   // not the one that launched, so it stays.
   const owner = draft.owner;
   const keepDraft = !!(router.state as Partial<LaunchedState> | null)?.keepDraft;
-  const draftHref = (router.state as Partial<LaunchedState> | null)?.draftHref;
   React.useEffect(() => {
     if (!keepDraft) dispatch({ type: "reset", owner });
   }, [dispatch, owner, keepDraft]);
@@ -92,8 +92,8 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
   // A kept draft goes with New Run, so every way out of this screen asks first, and one way leads back to it.
   const navigate = useNavigate();
   const leaveClick = useGuardedNavClick((to) => void navigate(to, { state: { launchWarnings } }));
-  const backToDraft = keepDraft && draftHref && isDirty(draft) && (
-    <Link to={draftHref} className={buttonVariants({ variant: "outline", size: "sm" })}>
+  const backToDraft = keepDraft && isDirty(draft) && (
+    <Link to={newRunHref({ screen: "review", view: "pretty" }, draftFrom)} className={buttonVariants({ variant: "outline", size: "sm" })}>
       {NR_SHARED.REVIEW_RUN}
     </Link>
   );
