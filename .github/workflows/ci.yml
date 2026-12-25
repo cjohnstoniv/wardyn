@@ -1663,7 +1663,7 @@ jobs:
   # pod, the class check (scripts/agent-sandbox-class-check.sh) reads the class of every run the suite made, and the
   # three move cases of internal/runner/k8s run against the real controller, one go test of their own.
   #
-  # Train pull requests, release-candidate pull requests and pushes to main only: two more runners for up to 202
+  # Train pull requests, release-candidate pull requests and pushes to main only: two more runners for up to 203
   # minutes each, on the runs that merge a wave. Not a required check and not in `gates` (the backend is off by default),
   # but a red here is the run's red: the train pull request shows it as its own check, and the run's
   # conclusion is failure, which green-by-tree.sh refuses as release evidence for that tree.
@@ -1687,15 +1687,16 @@ jobs:
     # (715 + 4430) x 1.25 = 6431 s. The Makefile's 30m go test -timeout is lower than 715 s plus those 4430 s, so this
     # job's suite step passes a longer one: CONFORMANCE_K8S_TIMEOUT=108m. The move step is its own go test with its
     # own -timeout: the three cases wait 12 times 180 s and one 120 s held-pod wait, 2280 s, x 1.25 = 2850 s, so 48m.
-    # The warm start timing is a third go test: its case's 480 s limit, a 60 s kill and a 60 s cleanup, x 1.25 = 750 s,
-    # so 13m. The job: (379 + 5145) x 1.25 = 6905 s for setup and the suite, 2880 s for the move step and 780 s for the
-    # warm start timing, 10565 s, so 177 minutes, and 25 more for the adoption step (its own 25 minute bound over a 22
-    # minute go test -timeout; the budget below does not count it): 202.
+    # The warm start timing is a third go test: its case's 480 s limit, a 60 s kill and its 60 s retry, and a 60 s
+    # cleanup, x 1.25 = 825 s, so 14m. The adoption step has its own 25 minute bound over a 22 minute go test -timeout.
+    # The job: (379 + 5145) x 1.25 = 6905 s for setup and the suite, 2880 s for the move step, 840 s for the warm start
+    # timing and 1500 s for the adoption step, 12125 s, so 203 minutes.
     # TestAgentSandboxCaseBudgetsFitTheJobTimeout adds the cases' limits up against them and against this bound.
     # Typical time: about 6 minutes of setup and about 12 minutes for the seven measured
-    # cases; the new cases' and the warm start timing's typical time, and the build of the claude-code image and the CC2 leg's runsc install,
+    # cases; the new cases' and the warm start timing's typical time, and the build of the claude-code image and the
+    # CC2 leg's runsc install,
     # are not measured yet (the first hosted run measures them). The bound only bites on a hang.
-    timeout-minutes: 202
+    timeout-minutes: 203
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       # MUST MATCH nightly.yml gvisor-cc2-live
@@ -2112,6 +2113,8 @@ jobs:
           WARDYN_TEST_K8S_AGENT_IMAGE: wardyn/conformance-agent:kind-test
           WARDYN_TEST_REQUIRE_CLASS: ${{ matrix.class }}
           WARDYN_TEST_K8S_RUNTIMECLASS: ${{ matrix.class == 'CC2' && 'gvisor' || '' }}
+          # Run by its own step below, so this run's "Skipped" list does not name it.
+          WARDYN_TEST_REPORT_SKIP: TestWarmPoolStartTiming
         run: make test-conformance-k8s CONFORMANCE_K8S_TIMEOUT=108m
       # The adoption cases (podadoption_k8s_test.go) in a go test of their own, so the suite's budget above is not spent
       # on them. The suite's run above leaves WARDYN_TEST_ADOPTION_NS unset, so there they skip; here it is set. No pipe:
@@ -2224,8 +2227,8 @@ jobs:
           done
           exit "$fail"
       # What a warm pool saves at run start (TestWarmPoolStartTiming): paired claimed and cold starts, a go test of their
-      # own. It fails on a failed start or a start that was not the claim it should be, never on a time. The one line with
-      # every sample and both medians is printed here and written to the job summary.
+      # own. It fails on a failed start, a warm start that was not a claim or no whole pair, never on a time. The one line
+      # with the pair count, every sample and both medians is printed here and written to the job summary.
       - name: Warm pool start timing (claimed against cold starts)
         env:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig-wardynd.yaml
@@ -2242,7 +2245,7 @@ jobs:
           mkdir -p test/reports/go/conformance-k8s-warm
           out=test/reports/go/conformance-k8s-warm/test-output.json
           rc=0
-          go test -tags k8s -json -timeout 13m -run '^TestWarmPoolStartTiming$' ./test/conformance/ > "$out" || rc=$?
+          go test -tags k8s -json -timeout 14m -run '^TestWarmPoolStartTiming$' ./test/conformance/ > "$out" || rc=$?
           line=$(jq -r 'select(.Action == "output" and (.Output // "" | contains("warm pool start timing: "))) | .Output | sub("^.*warm pool start timing: "; "warm pool start timing: ") | rtrimstr("\n")' "$out")
           if [ -n "$line" ]; then
             echo "$line"

@@ -28,12 +28,13 @@ const (
 
 	ASRuntimeLimit = 4 * time.Minute // TestAgentSandboxRuntimeIsReal, the case's context
 
-	ASWarmReadyWait   = 180 * time.Second // the warm pool cases wait this long for a Ready placeholder
-	ASWarmRefillWait  = 120 * time.Second // TestWarmPoolPlaceholderClaimedAndRefilled, for the refill
-	ASWarmTimingLimit = 8 * time.Minute   // TestWarmPoolStartTiming, the case's context: five claimed and five cold starts
-	// ASWarmTimingStep is that case's go test -timeout in ci.yml, a step of its own: its limit, a last run's kill and the
-	// pool's cleanup, with the 1.25 margin, up to a whole minute.
-	ASWarmTimingStep = ((ASWarmTimingLimit+ASKillBound+ASWarmCleanupBound)*5/4 + time.Minute - 1) / time.Minute * time.Minute
+	ASWarmReadyWait    = 180 * time.Second // the warm pool cases wait this long for a Ready placeholder
+	ASWarmRefillWait   = 120 * time.Second // TestWarmPoolPlaceholderClaimedAndRefilled, for the refill
+	ASWarmTimingWindow = 5 * time.Minute   // TestWarmPoolStartTiming starts no run after it
+	ASWarmTimingLimit  = 8 * time.Minute   // its context: the window and the driver's 3 minutes for a last start
+	// ASWarmTimingStep is that case's go test -timeout in ci.yml, a step of its own: its limit, a last run's kill and its
+	// retry, and the pool's cleanup, with the 1.25 margin, up to a whole minute.
+	ASWarmTimingStep = ((ASWarmTimingLimit+2*ASKillBound+ASWarmCleanupBound)*5/4 + time.Minute - 1) / time.Minute * time.Minute
 
 	// The move step: the three move cases of internal/runner/k8s/move_state_kind_test.go, each with its own go test
 	// -timeout in ci.yml. A wait of moveKindTimeout (3 minutes; it is also the driver's start deadline for the source
