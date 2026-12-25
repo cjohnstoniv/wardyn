@@ -123,14 +123,14 @@ func TestTokenDoorRefusesAnOversizeReply(t *testing.T) {
 			"pad": strings.Repeat("a", 4*maxTokenReply)})
 	}))
 	defer srv.Close()
-	tok, _, err := renewToken(t.Context(), srv.URL, "held", srv.Client())
+	tok, _, _, err := renewToken(t.Context(), srv.URL, "held", srv.Client())
 	if err == nil || tok != "" {
 		t.Fatalf("token %q, error %v, want an error for a reply over %d bytes", tok, err, maxTokenReply)
 	}
 	// The loops install a token only from a successful door answer, so a refused reply leaves the held identity.
 	ts := newTokenSource("held")
 	atMs, atBoot := ts.atMs, ts.atBoot
-	if tok, _, err := renewToken(t.Context(), srv.URL, ts.Get(), srv.Client()); err == nil {
+	if tok, _, _, err := renewToken(t.Context(), srv.URL, ts.Get(), srv.Client()); err == nil {
 		ts.Set(tok)
 	}
 	if ts.Get() != "held" || ts.atMs != atMs || ts.atBoot != atBoot {
@@ -174,7 +174,7 @@ func TestTokenSourceQuietSurvivesTheWallClockSetBack(t *testing.T) {
 func TestTokenDoorRefusesAnExpiredReply(t *testing.T) {
 	p := rcNewPlane(t, http.StatusOK, http.StatusOK)
 	p.renewExp.Store(time.Now().Add(-time.Minute).Unix())
-	if tok, _, err := renewToken(t.Context(), p.srv.URL, "held", p.srv.Client()); err == nil || tok != "" {
+	if tok, _, _, err := renewToken(t.Context(), p.srv.URL, "held", p.srv.Client()); err == nil || tok != "" {
 		t.Fatalf("token %q, error %v, want an error for an expired reply", tok, err)
 	}
 	if tok, _, err := recoverToken(t.Context(), p.srv.URL, "held", "key", p.srv.Client()); err != nil || tok != "recovered" {

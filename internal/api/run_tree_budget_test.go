@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -894,6 +895,28 @@ func TestReviveSeedStartsHeldInASpentTree(t *testing.T) {
 		}
 		if cfg.ModelBudget.SpentTokens != tc.want {
 			t.Errorf("%s: SpentTokens = %d, want %d", name, cfg.ModelBudget.SpentTokens, tc.want)
+		}
+	}
+}
+
+// A child's renewal carries its own stored tokens while its tree has budget left, and the most there can be once the
+// tree has used its first run's budget, whatever the child itself spent.
+func TestRenewalSpentTokensOfAChildRun(t *testing.T) {
+	ctx := context.Background()
+	r := newTreeHoldRig(t, 1000)
+	if err := r.pg.SetRunTreeRootMax(ctx, r.root.ID, 1000); err != nil {
+		t.Fatal(err)
+	}
+	child, sibling := r.run(t, &r.root, true), r.run(t, &r.root, true)
+	r.spend(t, child, 300)
+	r.spend(t, sibling, 699)
+	if got, err := r.srv.renewalSpentTokens(ctx, child); err != nil || got != 300 {
+		t.Errorf("below the tree's budget: %d, %v; want the child's own 300", got, err)
+	}
+	r.spend(t, sibling, 1)
+	for name, run := range map[string]types.AgentRun{"the child": child, "the first run": r.root} {
+		if got, err := r.srv.renewalSpentTokens(ctx, run); err != nil || got != math.MaxInt64 {
+			t.Errorf("%s of a spent tree: %d, %v; want the most there can be", name, got, err)
 		}
 	}
 }

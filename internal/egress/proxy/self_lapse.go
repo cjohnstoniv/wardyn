@@ -359,18 +359,19 @@ func runSelfLapseRenewer(ctx context.Context, ts *tokenSource, base string, clie
 		rctx, cancel := context.WithTimeout(ctx, renewTimeout)
 		var tok string
 		var exp time.Time
+		var spent int64
 		var err error
 		if recover {
 			tok, exp, err = recoverToken(rctx, base, ts.Get(), ts.recoveryKey, client)
 		} else {
-			tok, exp, err = renewToken(rctx, base, ts.Get(), client)
+			tok, exp, spent, err = renewToken(rctx, base, ts.Get(), client)
 		}
 		cancel()
 		next := tune.failure + tune.jitter(tune.failureJitter)
 		var se *renewStatusError
 		switch {
 		case err == nil:
-			if !g.renewed(sent, func() { ts.Set(tok) }) {
+			if !g.renewed(sent, func() { ts.renewed(tok, spent) }) {
 				return
 			}
 			if recover {

@@ -493,6 +493,29 @@ const undispatchedGrace = 2 * imageBuildTimeout
 // restarting would FAIL every in-flight pre-dispatch run fleet-wide. undispatchedGrace is the ceiling on how long a healthy run
 // can sit here, so past it only a dead process can explain it.
 func (s *Server) finalizeUndispatchedRuns(ctx context.Context) error {
+	return s.finalizeUndispatched(ctx, uuid.Nil)
+}
+
+// finalizeUndispatchedOnReady is finalizeUndispatchedRuns for the runs bound to runnerID, in the background once its
+// session is READY: the inventory that shows what the runner holds has just arrived, and the periodic pass is up to
+// undispatchedGrace away.
+func (s *Server) finalizeUndispatchedOnReady(runnerID uuid.UUID) {
+	s.goBackground(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(s.cfg.BaseCtx, "wardynd: PANIC in a connected runner's undispatched run reconcile (contained)",
+					slog.String("runner_id", runnerID.String()), slog.Any("panic", r))
+			}
+		}()
+		if err := s.finalizeUndispatched(s.cfg.BaseCtx, runnerID); err != nil {
+			slog.WarnContext(s.cfg.BaseCtx, "wardynd: undispatched run reconcile for a runner that connected; left for the periodic pass",
+				slog.String("runner_id", runnerID.String()), slog.Any("err", err))
+		}
+	})
+}
+
+// finalizeUndispatched is finalizeUndispatchedRuns, for the runs bound to runnerID only when it is not uuid.Nil.
+func (s *Server) finalizeUndispatched(ctx context.Context, runnerID uuid.UUID) error {
 	runs, err := s.undispatchedRuns(ctx)
 	if err != nil {
 		return err
@@ -504,6 +527,9 @@ func (s *Server) finalizeUndispatchedRuns(ctx context.Context) error {
 	leaser, hasLease := s.cfg.Store.(store.RunWatcherLeaser)
 	var finalized int
 	for _, run := range runs {
+		if runnerID != uuid.Nil && rowRunner(run) != runnerID {
+			continue
+		}
 		// A promoted run's dispatch window starts when it left the queue, not when it was requested.
 		started := run.CreatedAt
 		if run.AdmittedAt != nil {
@@ -902,8 +928,8 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 // worker keeps the run.
 //
 // A runner reports what it holds once per session, so one that reconnected before the run's dispatcher was silent long
-// enough never says more. Its session is then ended, on whichever replica holds it, and a later pass reads the fresh
-// one's inventory, which began late enough to decide: one reconnect, not one per pass.
+// enough never says more. Its session is then ended, on whichever replica holds it, and the fresh one's inventory, which
+// began late enough to decide, is read once that is READY (finalizeUndispatchedOnReady): one reconnect, not one per pass.
 func (s *Server) runnerReceived(ctx context.Context, runID, runnerID uuid.UUID) bool {
 	ex, ok := s.cfg.Store.(interface {
 		RunnerExecutionOf(context.Context, uuid.UUID) (store.RunnerExecution, error)
