@@ -181,7 +181,7 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
   };
   // The draft the request was made from: an answer that comes after an edit must not clear it.
   const sent = React.useRef(draft);
-  const edited = () => !!pending?.draft.current && !unchangedSince(pending.draft.current, sent.current);
+  const edited = () => !!pending && !(pending.draft.current && unchangedSince(pending.draft.current, sent.current));
   const create = useLaunchRun(identity, (created) => onCreated(created, edited()), refused, pending);
 
   const pre = checks.preflightIsCurrent ? (checks.preflightResult as ReviewPreflight | null) : null;

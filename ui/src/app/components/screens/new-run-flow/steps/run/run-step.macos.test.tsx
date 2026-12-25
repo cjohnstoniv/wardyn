@@ -46,7 +46,7 @@ const intentNow = (): RunIntent => JSON.parse(screen.getByTestId("intent").textC
 
 // Review's Limits group on the same draft as the step, for the edit that happens between choosing macOS and leaving it.
 function Limits() {
-  return <LimitsGroup draft={useNewRunDraft()} pre={null} preview={null} docRows={[]} go={vi.fn()} dispatch={useNewRunDispatch()} />;
+  return <LimitsGroup draft={useNewRunDraft()} pre={null} preview={null} docRows={[]} go={vi.fn()} dispatch={useNewRunDispatch()} onInvalid={vi.fn()} />;
 }
 
 function show(intent: RunIntent, status: SetupStatus | null, offer?: MacOSOffer, extra?: React.ReactNode) {

@@ -28,7 +28,7 @@ export interface PendingLaunch {
   inFlight: React.MutableRefObject<boolean>;
   creating: boolean;
   setCreating: (creating: boolean) => void;
-  /** The route's draft as it is now, so an answer can tell whether it was edited after its request left. */
+  /** The route's draft as it is now (null once it has closed), so an answer can tell whether it was edited after its request left. */
   draft: React.MutableRefObject<NewRunDraft | null>;
 }
 

@@ -133,7 +133,12 @@ const seedKey = (from: NewRunFrom) =>
 function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Record<NewRunScreenName, Screen> }) {
   const draft = useNewRunDraft();
   const dispatch = useNewRunDispatch();
-  useNewRunPendingLaunch().draft.current = draft;
+  // A create that is out reads the draft from here; null once New Run has closed, so a later draft is never taken for it.
+  const sentFrom = useNewRunPendingLaunch().draft;
+  React.useEffect(() => {
+    sentFrom.current = draft;
+    return () => void (sentFrom.current = null);
+  }, [sentFrom, draft]);
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
@@ -201,7 +206,7 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
 
   // The guard is for arriving at a screen. An edit made on it that leaves an earlier step incomplete (Review's
   // command, emptied to be retyped) keeps the person there; Review's blockers hold Launch.
-  const admitted = React.useRef<NewRunScreenName>();
+  const admitted = React.useRef<NewRunScreenName | undefined>(undefined);
   const at = screenOf(parsed.location);
   const target = owned && !key && admitted.current !== at ? guardTarget(draft, parsed.location) : undefined;
   React.useEffect(() => {
