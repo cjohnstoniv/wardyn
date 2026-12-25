@@ -165,7 +165,7 @@ func TestRunPods_ProxiedExtrasArePodsOfTheirOwn(t *testing.T) {
 	d, _ := newTestDriver(t, Config{})
 	plain := runner.Resources{CPUMillis: 1000, MemoryMiB: 2048, DiskMiB: 512}
 	res := plain
-	res.ProxiedExtras = []runner.ExtraContainer{
+	res.Extras = []runner.ExtraContainer{
 		{CPUMillis: 200, MemoryMiB: 256, Network: types.ExtraNetworkProxied},
 		{CPUMillis: 100, MemoryMiB: 128, Network: types.ExtraNetworkProxied},
 	}
@@ -194,6 +194,39 @@ func TestRunPods_ProxiedExtrasArePodsOfTheirOwn(t *testing.T) {
 		if p.services != 1 || p.networkPolicies != want.policies || p.secrets != 0 {
 			t.Errorf("extra %d objects: %d Services, %d NetworkPolicies, %d Secrets; want 1, %d, 0", i, p.services, p.networkPolicies, p.secrets, want.policies)
 		}
+	}
+}
+
+// TestRunPods_SharedExtrasAreInTheAgentPod: a shared extra adds no pod. The agent pod keeps the run's cpu and memory,
+// and counts the extra's disk limit and request floor beside the agent's. A proxied extra after it still carries the
+// run's two extra NetworkPolicies.
+func TestRunPods_SharedExtrasAreInTheAgentPod(t *testing.T) {
+	d, _ := newTestDriver(t, Config{})
+	plain := runner.Resources{CPUMillis: 1000, MemoryMiB: 2048, DiskMiB: 4096}
+	res := plain
+	res.Extras = []runner.ExtraContainer{
+		{CPUMillis: 200, MemoryMiB: 256},
+		{CPUMillis: 100, MemoryMiB: 128, Network: types.ExtraNetworkProxied},
+	}
+	base, err := d.runPods(context.Background(), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods, err := d.runPods(context.Background(), res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pods) != 3 || pods[2].networkPolicies != 2 {
+		t.Fatalf("pods = %+v, want the agent, the proxy and the proxied extra with 2 NetworkPolicies", pods)
+	}
+	if got, was := pods[0].limits.Cpu().MilliValue(), base[0].limits.Cpu().MilliValue(); got != was-100 {
+		t.Errorf("agent pod cpu limit %dm, want %dm less the proxied extra's 100m", got, was)
+	}
+	if got, was := pods[0].limits.StorageEphemeral().Value(), base[0].limits.StorageEphemeral().Value(); got != 2*was {
+		t.Errorf("agent pod ephemeral limit %d, want twice %d", got, was)
+	}
+	if got, was := pods[0].requests.StorageEphemeral().Value(), base[0].requests.StorageEphemeral().Value(); got != 2*was {
+		t.Errorf("agent pod ephemeral request %d, want twice %d", got, was)
 	}
 }
 
