@@ -303,7 +303,7 @@ Drive roots:
 4. As that person, run `wardyn-runnerd register --org <url> --token-file <file>`, then `launchctl kickstart gui/$(id -u)/com.wardyn.runnerd.managed` (or log out and in).
 5. The person claims the runner as usual, then runs `wardyn login <url>` once (`setup` does that itself).
 
-- **The package receipt (`pkgutil --pkg-info com.wardyn.runnerd.pkg`) records `X.Y.Z` for candidates and the final release alike.** For fleet inventory, collect `/usr/local/bin/wardyn --version`, which keeps `-rc.N`.
+- **The package receipt (`pkgutil --pkg-info com.wardyn.runnerd.pkg`) records `X.Y.Z` for candidates and the final release alike.** For fleet inventory, collect `/usr/local/wardyn/bin/wardyn-runnerd --version`, which is the package's own file and keeps `-rc.N`. A later CLI install can replace the `/usr/local/bin/wardyn` link.
 - **An upgrade restarts the runner only for the person at the console.** Anyone else logged in (fast user switching) keeps running the old one until they log out and in, or run `launchctl kickstart -k gui/$(id -u)/com.wardyn.runnerd.managed` themselves.
 - **Without MDM** install the package, then run [`wardyn runner setup`](../runner-registration.md#wardyn-runner-setup), or `wardyn-runnerd setup --token-file <file>` (`--org <url>` without a profile).
   - `setup` stops the managed agent, writes the agent `com.wardyn.runnerd` in the person's own `~/Library/LaunchAgents`, and the managed agent stays idle. `serve` also takes a lock in the runner state directory, so a second `serve` for one identity exits with a message.
