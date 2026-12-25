@@ -123,7 +123,7 @@ func TestPG_UpdateUserDriveHoldsAConfirmedMoveToTheReviewedVersion(t *testing.T)
 	if _, err := pg.UpsertUserDriveGrant(ctx, *grantFixture(d.ID, func(g *types.UserDriveGrant) { g.Subject = "alice" }), true); err != nil {
 		t.Fatal(err)
 	}
-	srv := New(Config{Store: overPG(pg), Audit: &recRecorder{}, RunnerTarget: "docker", LocalMode: true})
+	srv := New(Config{Store: pg, Audit: &recRecorder{}, RunnerTarget: "docker", LocalMode: true})
 	put := func(id uuid.UUID, query, expected string) *httptest.ResponseRecorder {
 		return driveCall(t, srv.handleUpdateUserDrive, http.MethodPut, "/api/v1/drives/"+id.String()+query,
 			`{"name":"`+d.Name+`","backend":"docker_volume","home_template":"hash","reclaim":"retain","size_mib":1024`+expected+`}`,

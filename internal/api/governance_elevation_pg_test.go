@@ -257,6 +257,10 @@ func TestElevationEarlierRequestKeepsNoLaterEnd(t *testing.T) {
 		return got.Pending.ID
 	}
 	first := approve()
+	// The first elevation ran out an hour ago, so the person may ask again.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE governance_changes SET decided_at = decided_at - interval '3 hours' WHERE id = $1`, first); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.pool.Exec(context.Background(), `DELETE FROM governance_memberships WHERE unit_id = $1`, e.a1.ID); err != nil {
 		t.Fatal(err)
 	}
