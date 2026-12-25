@@ -172,8 +172,8 @@ type SetupFeatures struct {
 	// MacOSVMs is WARDYN_MACOS_VMS: a run may ask for a macOS virtual machine. Absent when off, so the
 	// status of a deployment that leaves it off reads exactly as before.
 	MacOSVMs bool `json:"macos_vms,omitempty"`
-	// MacWindow is the site config's macos_vm.allow_attended_window: a macOS VM run's owner may open a window
-	// on their Mac. Absent when off or when the site config could not be read, which the console reads as off.
+	// MacWindow: the site config allows a macOS VM run's owner to open a window on their Mac
+	// (macWindowSiteVerdict). Absent when it does not or could not be read, which the console reads as off.
 	MacWindow bool `json:"mac_window,omitempty"`
 	// SupportSessions is WARDYN_SUPPORT_SESSIONS: an admin may ask to help inside someone's run. Absent when off,
 	// so the console shows no Request help button.
@@ -539,7 +539,7 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		// A count derived from the SAME PEM string TrustedCAPEM's doc comment
 		// describes — no second boot-time field to keep in sync. 0 when unset.
 		TrustedCACerts: strings.Count(s.cfg.TrustedCAPEM, "-----BEGIN CERTIFICATE-----"),
-		Features:       siteFeatureFlags(setupFeatures(s.cfg.MultiAgentTasks, siteCfgOK && siteCfg.MacOSVM.AttendedWindowAllowed(), localMCPOnRead(siteCfg, siteCfgOK)), siteCfg, siteCfgOK),
+		Features:       siteFeatureFlags(setupFeatures(s.cfg.MultiAgentTasks, siteCfgOK && macWindowSiteVerdict(siteCfg) == nil, localMCPOnRead(siteCfg, siteCfgOK)), siteCfg, siteCfgOK),
 	}
 	resp.HarnessSets = visibleHarnessSets(s.cfg.AgentImages, resp.Harnesses)
 	// DELIBERATELY isOperator (three-tier doctrine, internal/auth/oidc's

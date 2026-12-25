@@ -308,7 +308,7 @@ func (s *Server) authenticateDelegate(w http.ResponseWriter, r *http.Request) (t
 // RFC 8693 section 2.1: actor_token_type is required with actor_token and must
 // not appear without it; it takes the subject token's types.
 func tokenExchangeForm(w http.ResponseWriter, r *http.Request) (subject, actor string, ok bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxTokenExchangeBody)
+	r.Body = cappedBody(w, r, maxTokenExchangeBody)
 	if err := r.ParseForm(); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "the body must be an application/x-www-form-urlencoded token request")
 		return "", "", false

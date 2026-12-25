@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -21,8 +22,8 @@ func plantEntry(t *testing.T, r *rig, name, body string) {
 	}
 }
 
-// A forged disk reservation must not add disk: a negative one, which is damage (a live VM holding no
-// disk), and the largest one, whose sum with the free-space floor would wrap. Each run is refused for
+// A forged disk reservation must not add disk: a negative one, which is damage (a live VM holding as much
+// as the run asked about), and the largest one, whose sum with the free-space floor would wrap. Each run is refused for
 // disk with the free space the entry leaves, and the offer has no room.
 func TestForgedDiskReserveAddsNoDiskHeadroom(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -30,7 +31,7 @@ func TestForgedDiskReserveAddsNoDiskHeadroom(t *testing.T) {
 		entry      string
 	}{
 		// 50 GiB free, under the 56 GiB a run needs; -100 GiB would read as 150 free.
-		"negative": {free: 50 * gib, left: 50 * gib,
+		"negative": {free: 50 * gib, left: -1 * gib,
 			entry: `{"id":"neg","kind":"leaked","state":"leaked","slot":-1,"disk_reserve_bytes":-107374182400}`},
 		// 1 GiB free; 1 GiB less the largest int64 less the 5 GiB floor wraps to plenty.
 		"largest": {free: 1 * gib, left: 1*gib - math.MaxInt64,
@@ -108,5 +109,54 @@ func TestForgedNearOverflowMemoryAddsNoMemoryHeadroom(t *testing.T) {
 				t.Fatalf("a wrapping forged memory figure raised the offer: %+v", o)
 			}
 		})
+	}
+}
+
+// An entry file that cannot be read is never "no entry": Read names it and whose it is, no call on it answers
+// that it is gone, and it holds a slot and the memory and disk of the VM being asked about. This runner's
+// other entries still release.
+func TestUnreadableEntryIsNeverNoEntry(t *testing.T) {
+	r := newRig(t, &fakeHost{boot: 1, session: "boot-1", mem: 32 * gib, avail: 30 * gib, free: 500 * gib})
+	a := r.open(t, 501, "a")
+	torn, err := a.Admit(runReq(8 * gib))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := a.Admit(runReq(1 * gib))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.dir, entryFile(torn.ID)), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Read()
+	if err != nil || len(got.Counted) != 1 || got.Counted[0].ID != other.ID || !slices.Equal(got.Unreadable, Unreadable{{ID: torn.ID, Own: true}}) {
+		t.Fatalf("read = %+v, %v", got, err)
+	}
+	if got.Unreadable.Err(torn.ID) == nil || got.Unreadable.Err(other.ID) != nil {
+		t.Fatalf("unreadable: torn %v, other %v", got.Unreadable.Err(torn.ID), got.Unreadable.Err(other.ID))
+	}
+	for name, err := range map[string]error{
+		"release": a.Release(torn.ID, Destroyed{Stopped: true}), "reclaim": a.ReclaimOwn(torn.ID, ""), "mark": a.MarkHelperEnded(torn.ID),
+	} {
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s of an unreadable entry = %v, want a refusal that is not ErrNotExist", name, err)
+		}
+	}
+	if err := a.Release(other.ID, Destroyed{Stopped: true}); err != nil {
+		t.Fatalf("release beside an unreadable entry: %v", err)
+	}
+	// 32 GiB less macOS's 4 and Docker's 8 leaves 20: two VMs of 9 and 1 GiB of overhead fit, two of 10 do not.
+	if o := offer(t, a, 10*gib); o.Headroom != 0 {
+		t.Fatalf("offer at 10 GiB: %+v, want no headroom", o)
+	}
+	if _, err := a.Admit(runReq(10 * gib)); !IsRefusal(err) {
+		t.Fatalf("admit at 10 GiB = %v, want a refusal", err)
+	}
+	if _, err := a.Admit(runReq(9 * gib)); err != nil {
+		t.Fatalf("admit at 9 GiB = %v, want the one slot left", err)
+	}
+	if _, err := a.Admit(runReq(1 * gib)); !IsRefusal(err) {
+		t.Fatalf("a third VM = %v, want a refusal", err)
 	}
 }

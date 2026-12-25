@@ -13,6 +13,7 @@
 - It does not check images that ungoverned operators (break-glass) pick. With [`WARDYN_GOVERN_ADMIN_RUNS`](../ENV.md) on, an admin who is not exempt is governed, and the image requirements that apply to them can refuse their run. While the mode is `audit` or `enforce`, an unchecked operator run's `run.create` row carries `image_admission_exempt: true`.
 - It does not check the proxy image. Runners take that from their own pin ([Verify](../VERIFY.md) covers it).
 - It does not check macOS VM runs, which never run the image. Their verdict is `not_applicable`.
+- It does not check an image Wardyn builds for a run from a repository's devcontainer or a workspace's profile, in any mode or scope. Whatever base image that devcontainer names is used without a signer check.
 - With `scope: "all"` it also checks the image a run gets by convention (its agent's, its harness set's or an architecture variant of either). That check is made at launch, not at create. Under `enforce` a refusal fails the run with the reason as its hint. Under `audit` the outcome is recorded on the run only.
 
 ## Modes
@@ -132,6 +133,7 @@
   - It needs `WARDYN_AZURE_TENANT_ID`, `WARDYN_AZURE_CLIENT_ID` and a federated token file; wardynd refuses to start without them or with a host that is not an Azure Container Registry.
   - Grant the identity AcrPull on each listed registry, or Container Registry Repository Reader in ABAC mode. Without it the refusal reads "refused wardynd's workload identity".
   - The identity's token goes only to the listed registry's own token endpoint, never to a realm on another host.
+  - Azure answers a blob download with a redirect. wardynd follows one, without the token, only to `<name>.<region>.data.azurecr.io` or `<account>.blob.core.windows.net`; allow those hosts through your firewall.
 - A credential is sent only to its own registry's token realm, over https. A redirect to another host carries none.
 - A registry, realm or redirect whose literal address, or local resolution, is loopback, link-local or the metadata address is refused.
 - Behind the operator's forward proxy the proxy resolves names it is handed. What they resolve to is the operator's boundary.

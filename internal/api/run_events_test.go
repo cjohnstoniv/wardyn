@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -198,7 +199,7 @@ func TestRunEvents_IdleStopEmitsIdleStoppedThenEnded(t *testing.T) {
 	srv, _, run := statusDetailDispatchFixture(t, &fakeRunner{})
 	dispatchOnce(srv, run)
 	srv.CancelTerminalRunApprovals(context.Background(), run.ID)
-	evs, _, ended := srv.runEvents.since(run.ID, 2)
+	evs, _, _, ended := srv.runEvents.since(run.ID, 2)
 	if !ended || len(evs) != 2 || evs[0].Type != client.RunEventIdleStopped ||
 		evs[1].Type != client.RunEventEnded || evs[1].State != types.RunStopped {
 		t.Fatalf("after ready: %+v (ended=%v), want idle_stopped then ended{STOPPED}", evs, ended)
@@ -206,7 +207,7 @@ func TestRunEvents_IdleStopEmitsIdleStoppedThenEnded(t *testing.T) {
 	// Closed: a later move (a KILLED->KILLED re-kill, say) adds nothing.
 	srv.runEvents.moved(run.ID, types.RunKilled, types.RunKilled)
 	srv.runEvents.settle(run.ID, types.RunKilled)
-	if evs, _, _ := srv.runEvents.since(run.ID, 0); len(evs) != 4 {
+	if evs, _, _, _ := srv.runEvents.since(run.ID, 0); len(evs) != 4 {
 		t.Fatalf("an ended feed grew to %d events", len(evs))
 	}
 }
@@ -311,6 +312,33 @@ func TestRunEvents_ResumeAtTheEndOfAnEndedRingStillEnds(t *testing.T) {
 	})
 }
 
+// TestRunEvents_ResumeBeforeThisDaemonsFirstEventMissesNone: a live run's reader resumes past every
+// event this daemon holds (none yet), so the first ones it records, a pair in one batch here, are all new to it.
+func TestRunEvents_ResumeBeforeThisDaemonsFirstEventMissesNone(t *testing.T) {
+	srv, st, _ := statusDetailDispatchFixture(t, &fakeRunner{})
+	st.dispatchTestStore.mu.Lock()
+	st.state = types.RunRunning
+	st.dispatchTestStore.mu.Unlock()
+	srv.runEvents.beat = 20 * time.Millisecond
+	ts := httptest.NewServer(panicFails(t, srv.Handler()))
+	t.Cleanup(ts.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	run := uuid.New()
+	s := openRunEvents(t, ctx, ts.URL, run, "2")
+	for s.sc.Text() != ": keepalive" { // by then the stream has read the empty ring
+		if !s.sc.Scan() {
+			t.Fatal("the stream closed before its first keepalive")
+		}
+	}
+	srv.runEvents.idleStopped(run)
+	s.expect(
+		client.RunEvent{ID: 1, Type: client.RunEventIdleStopped},
+		client.RunEvent{ID: 2, Type: client.RunEventEnded, State: types.RunStopped},
+	)
+	s.expectClosed()
+}
+
 // TestRunEvents_SettleSynthesizesTheMissingFailed: when the store already says
 // FAILED before the CAS's own emit lands, the ring still gets its failed event,
 // with the phase its last event implies. With no events at all (a previous
@@ -340,7 +368,7 @@ func TestRunEvents_SettleSynthesizesTheMissingFailed(t *testing.T) {
 			}
 			h.settle(id, types.RunFailed)
 			h.moved(id, types.RunRunning, types.RunFailed) // the CAS's own emit, landing late
-			got, _, _ := h.since(id, 0)
+			got, _, _, _ := h.since(id, 0)
 			if len(got) != len(tc.want) {
 				t.Fatalf("feed = %+v, want %+v", got, tc.want)
 			}
@@ -350,6 +378,70 @@ func TestRunEvents_SettleSynthesizesTheMissingFailed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRunEvents_SettleWaitsForAnotherReplicasEvents: with a live bus, a store that already says FAILED does not close
+// a ring whose events from the replica that moved the run may still come. If they never come, the phase is not guessed.
+func TestRunEvents_SettleWaitsForAnotherReplicasEvents(t *testing.T) {
+	begun := func(beat time.Duration) (*runEventHub, uuid.UUID) {
+		h := &runEventHub{beat: beat, publish: func(uuid.UUID, []client.RunEvent) {}}
+		id := uuid.New()
+		h.append(id, client.RunEvent{Type: client.RunEventProvisioning})
+		h.settle(id, types.RunFailed)
+		if got, _, _, ended := h.since(id, 0); len(got) != 1 || ended {
+			t.Fatalf("feed at the first look = %+v ended=%v, want provisioning alone, still open", got, ended)
+		}
+		return h, id
+	}
+	reason := func(h *runEventHub, id uuid.UUID, want ...string) string {
+		t.Helper()
+		got, _, _, ended := h.since(id, 0)
+		var typs []string
+		var failed string
+		for _, ev := range got {
+			typs = append(typs, ev.Type)
+			if ev.Type == client.RunEventFailed {
+				failed = ev.Reason
+			}
+		}
+		if !ended || !slices.Equal(typs, want) {
+			t.Fatalf("feed = %v ended=%v, want %v", typs, ended, want)
+		}
+		return failed
+	}
+
+	h, id := begun(time.Hour)
+	h.append(id, client.RunEvent{Type: client.RunEventReady})
+	h.append(id, client.RunEvent{Type: client.RunEventFailed, Reason: client.RunFailedRunFailed}, client.RunEvent{Type: client.RunEventEnded, State: types.RunFailed})
+	h.settle(id, types.RunFailed)
+	if got := reason(h, id, client.RunEventProvisioning, client.RunEventReady, client.RunEventFailed, client.RunEventEnded); got != client.RunFailedRunFailed {
+		t.Errorf("reason = %q, want the other replica's %q", got, client.RunFailedRunFailed)
+	}
+
+	h, id = begun(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	h.settle(id, types.RunFailed)
+	if got := reason(h, id, client.RunEventProvisioning, client.RunEventFailed, client.RunEventEnded); got != "" {
+		t.Errorf("reason = %q, want none: the phase is not known here", got)
+	}
+}
+
+// A reader that followed a run with no events yet gets the other replica's events too, though the store says the run
+// is over first. A run already over when its stream opens has none coming, and its stream ends at once.
+func TestRunEvents_SettleWaitsForTheFirstEventsOfARunBeingFollowed(t *testing.T) {
+	h := &runEventHub{beat: time.Hour, publish: func(uuid.UUID, []client.RunEvent) {}}
+	id := uuid.New()
+	h.settle(id, types.RunRunning)   // the first reader opens
+	h.settle(id, types.RunCompleted) // a second one, once the store says the run is over
+	h.append(id, client.RunEvent{Type: client.RunEventReady}, client.RunEvent{Type: client.RunEventEnded, State: types.RunCompleted})
+	if got, _, _, ended := h.since(id, 0); len(got) != 2 || !ended {
+		t.Errorf("feed = %+v ended=%v, want ready and ended", got, ended)
+	}
+	over := uuid.New()
+	h.settle(over, types.RunCompleted)
+	if got, _, _, ended := h.since(over, 0); len(got) != 1 || !ended {
+		t.Errorf("feed of a run already over = %+v ended=%v, want ended alone", got, ended)
 	}
 }
 
@@ -705,7 +797,7 @@ func TestRunEvents_MaxAgeStopEmitsOnlyEnded(t *testing.T) {
 	srv, _, run := statusDetailDispatchFixture(t, &fakeRunner{})
 	dispatchOnce(srv, run)
 	srv.CancelMaxAgeStoppedRunApprovals(context.Background(), run.ID)
-	evs, _, ended := srv.runEvents.since(run.ID, 2)
+	evs, _, _, ended := srv.runEvents.since(run.ID, 2)
 	if !ended || len(evs) != 1 || evs[0].Type != client.RunEventEnded || evs[0].State != types.RunStopped {
 		t.Fatalf("after ready: %+v (ended=%v), want ended{STOPPED} alone", evs, ended)
 	}

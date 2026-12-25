@@ -22,6 +22,7 @@
 | `wardyn_audit_spool_torn_total` | Spool lines dropped as unparseable, such as a torn tail from an ENOSPC or a partial write. Distinct from a store refusal: these never parsed far enough to be replayed, so they are not in the quarantine count. |
 | `wardyn_audit_outcome_refused_total` | Audit events refused before the store because their `outcome` was not `success`, `failure` or `denied`, each also logged at error level with its action. Non-zero is a code defect: report the logged action. |
 | `wardyn_lock_holds_over_limit_total` | Counter, per replica. Holds of a run's lock past their 10-minute limit, each counted once and logged at WARN with the functions that took it. The watchdog never frees the lock or cancels the holder's work. |
+| `wardyn_approval_expiry_row_failures_total` | Counter, per replica. Stale approvals a finished expiry sweep could not expire, counted on every sweep that meets them. A steady climb is a wedged row: the ERROR log `wardynd: approval sweep error` names it. |
 | `wardyn_audit_sink_drops_total{sink}` | Events an off-box SIEM sink dropped (buffer overflow or retry exhaustion). Counts sink loss only: a row can reach a sink whether or not Postgres took it. For rows Postgres did not take, see the spool gauges above. |
 | `wardyn_audit_sink_redaction_config{sink,digest}` | Gauge, always `1`, one series per audit sink on this replica. `digest` names the sink's `redact` rules and key id, or `none`. `count by (sink, digest)` across replicas shows whether every replica runs the same rules. See [Export redaction](../ENV.md#export-redaction-redact). |
 | `wardyn_otlp_metrics_push_failures_total` | OTLP metrics pushes that did not reach the collector: an encode error, a transport error or a non-2xx reply. Present only with an `otlp_metrics` block; per replica. See [OpenTelemetry metrics](#opentelemetry-metrics). |
@@ -315,7 +316,7 @@ Each sweep and its interval:
 | --- | --- | --- |
 | `idle_reaper` | `WARDYN_AUTOSTOP_INTERVAL`, default 1m | A runner exists and the interval is above 0 |
 | `terminal_sandbox` | 5m | A runner exists |
-| `approval_expiry` | `WARDYN_APPROVAL_EXPIRY_INTERVAL`, default 10m | The interval is above 0 |
+| `approval_expiry` | `WARDYN_APPROVAL_EXPIRY_INTERVAL`, default 10m | The interval is above 0. Single rows it could not expire are counted (`wardyn_approval_expiry_row_failures_total`), not a failed tick |
 | `run_secret` | 15m | Always, on every replica; only the leader records `success` |
 | `credential_expiry` | 24h | Always |
 | `recording_retention` | 1h | The recording store can sweep and `WARDYN_RECORDING_RETENTION_DAYS` is above 0 (default 0, off) |
@@ -347,7 +348,7 @@ The Docker runner logs one `sandbox start steps` line at Info for each container
 
 - `op` is `create` or `start`, `run_id` the run, `total_ms` the whole bring-up, and `<step>_ms` each step's milliseconds in the order it ran.
 - A create runs `image_check` (with any pull), `arch_check`, `proxy_image`, `network`, `proxy_start`, `seed`, `dns_seed`, `agent_create` and `agent_start`.
-- A start runs `network_check`, `proxy_check`, `volume_check` and `agent_start`.
+- A start runs `network_check`, `proxy_check`, `volume_check`, `bind_check` and `agent_start`.
 - `failed_step` names the step that returned an error, `setup` for an error before the first step, or `after_<step>` for one between steps. A failed step's `<step>_ms` ends at the failure, before any undo.
 
 ## Per-node sensor health

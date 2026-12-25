@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/pathutil"
@@ -332,9 +333,13 @@ func (d *Driver) preflightSpec(spec runner.SandboxSpec) error {
 // first instruction, and two statements side by side in a long assembly
 // sequence are two statements someone reorders. Fail closed on either half —
 // a run promised a root-owned ceiling that didn't get one must not start,
-// since nothing downstream can tell that apart from an untouched file.
-func (d *Driver) deliverManagedFilesAndStart(ctx context.Context, containerID string, files []runner.ManagedFile) error {
+// since nothing downstream can tell that apart from an untouched file. The
+// host folders in mounts are checked against labels last (checkBindSources).
+func (d *Driver) deliverManagedFilesAndStart(ctx context.Context, containerID string, files []runner.ManagedFile, labels map[string]string, mounts []mount.Mount) error {
 	if err := d.deliverManagedFiles(ctx, containerID, files); err != nil {
+		return err
+	}
+	if err := checkBindSources(labels, mounts); err != nil {
 		return err
 	}
 	if _, err := d.cli.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); err != nil {

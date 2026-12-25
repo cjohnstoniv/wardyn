@@ -195,6 +195,50 @@ func TestMemberMount_DotfileDenyUnderWideRoot(t *testing.T) {
 	}
 }
 
+// A bind carries everything below its source, so a folder that holds a login is refused at both gates,
+// while a project's own dot folders are ordinary.
+func TestMemberMount_RefusesAFolderThatHoldsCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, src, held string
+		refused         bool
+	}{
+		{"a home with ssh keys", "home", "home/.ssh/id_ed25519", true},
+		{"a home with AWS keys", "home", "home/.aws/credentials", true},
+		{"a home with a gh login", "home", "home/.config/gh/hosts.yml", true},
+		{"the .config of that home", "home/.config", "home/.config/gh/hosts.yml", true},
+		{"the Library of a Mac home", "home/Library", "home/Library/Keychains/login.keychain-db", true},
+		{"a project inside that home", "home/app", "home/.ssh/id_ed25519", false},
+		{"a project's git config", "app", "app/.git/config", false},
+		{"a project's harness settings", "app", "app/.claude/settings.json", false},
+		{"a project's deploy files", "app", "app/.aws/task-definition.json", false},
+		{"a project's registry settings", "app", "app/.npmrc", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			src, held := filepath.Join(root, tc.src), filepath.Join(root, tc.held)
+			for _, dir := range []string{src, filepath.Dir(held)} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(held, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for gate, err := range map[string]error{
+				"authoring": UserMountPolicy{Roots: []string{root}}.ValidateUserMount("alice", src, false),
+				"bind":      ValidateUserMountSource(src, []string{root}, nil, nil),
+			} {
+				if refused := err != nil && strings.Contains(err.Error(), "holds the credential path"); refused != tc.refused || (err != nil) != tc.refused {
+					t.Errorf("%s = %v, want refused %v", gate, err, tc.refused)
+				}
+			}
+		})
+	}
+}
+
 // The dotfile deny-list compares case-folded: on a case-insensitive filesystem
 // ".SSH" is ~/.ssh, and EvalSymlinks keeps the spelling it was given. A Unicode
 // look-alike that folds to the same name (the Kelvin sign for "k") is the same
@@ -496,14 +540,14 @@ func TestParseMemberMountPolicy_FailsClosed(t *testing.T) {
 		})
 	}
 
-	p, warns, err := ParseUserMountPolicy("/srv/projects, /srv/scratch", `{"Alice@corp.example": ["/srv/alice"]}`, "/srv/projects", "/srv/projects/vendor")
+	p, warns, err := ParseUserMountPolicy("/srv/projects, /srv/scratch", `{"Auth0|Alice": ["/srv/alice"]}`, "/srv/projects", "/srv/projects/vendor")
 	if err != nil {
 		t.Fatalf("valid config: %v", err)
 	}
 	if len(warns) != 0 {
 		t.Errorf("warnings = %v, want none for narrow roots", warns)
 	}
-	if got := p.RootsFor("alice@corp.example"); len(got) != 1 || got[0] != "/srv/alice" {
+	if got := p.RootsFor("auth0|alice"); len(got) != 1 || got[0] != "/srv/alice" {
 		t.Errorf("RootsFor = %v, want the lowercased map entry", got)
 	}
 	if got := p.RootsFor("bob"); len(got) != 2 {
@@ -540,6 +584,20 @@ func TestParseMemberMountPolicy_WarnsOnWideRoots(t *testing.T) {
 	}
 	if len(warns) == 0 {
 		t.Error("a per-member root of / produced no warning")
+	}
+}
+
+// A per-member entry is found by the OIDC sub alone, so one keyed by an email must not be silent.
+func TestParseMemberMountPolicy_WarnsOnAnEmailKey(t *testing.T) {
+	p, warns, err := ParseUserMountPolicy("/srv/projects", `{"Bob@corp.example": [], "auth0|alice": []}`, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], `"bob@corp.example"`) {
+		t.Fatalf("warnings = %q, want one naming the email key", warns)
+	}
+	if got := p.RootsFor("auth0|bob"); len(got) != 1 {
+		t.Fatalf("RootsFor(bob's sub) = %v, want the shared root", got)
 	}
 }
 

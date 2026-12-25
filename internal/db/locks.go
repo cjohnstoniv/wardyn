@@ -58,6 +58,10 @@ import (
 // PushPathListLockClass) and from the one-argument keys, which carry a
 // different objsubid.
 const (
+	// TakeoverLockClass orders one take over request's audit rows: a take over holds it from its write of the
+	// row until its rows are recorded, and a hand back waits for it before recording its own. obj = the
+	// approval id. Taken with nothing held, and nothing is taken under it.
+	TakeoverLockClass int32 = 0x57544B4F // ASCII "WTKO"
 	// RunOpLockClass serializes the operations that act on one run's proxy and
 	// broker credentials from a row they read earlier (a revive, the lease
 	// sweep's stop). obj = the run id.
@@ -112,7 +116,7 @@ const (
 // others only if its class appears LATER in this list than every class already
 // held (the same key again is re-entrant and always allowed).
 //
-//	run operation, then the Azure DevOps run-token mint/revoke, then the AWS
+//	a take over request's rows, then run operation, then the Azure DevOps run-token mint/revoke, then the AWS
 //	SSO person lock, then the AWS SSO credential locks (in ascending Obj), then
 //	the Azure DevOps sign-in refresh (the order the credential erase takes
 //	them), then the gateway audience lock (held around a provider save's
@@ -121,6 +125,7 @@ const (
 //	lock), then the document locks, then the audit sweep, and the audit
 //	checkpoint signer, then a run's start lock last.
 var LockOrder = []int32{
+	TakeoverLockClass,
 	RunOpLockClass,
 	ADORunTokenLockClass,
 	AWSSSOLockClass,

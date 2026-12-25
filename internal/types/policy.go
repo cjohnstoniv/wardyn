@@ -578,8 +578,8 @@ type LLMInspectionSpec struct {
 	// DetectEntropy enables the Shannon-entropy detector (high FP in code; medium
 	// severity so a strict block_min_severity can exclude it). Off by default.
 	DetectEntropy bool `json:"detect_entropy,omitempty"`
-	// DetectPII enables the regex/Luhn PII detector (best-effort, high false-negative recall — a
-	// visibility signal, never a control). Off by default.
+	// DetectPII enables the regex/Luhn PII detector (best-effort, many misses and false hits; low and
+	// medium severity, which the default block_min_severity blocks). Off by default.
 	DetectPII bool `json:"detect_pii,omitempty"`
 	// DetectorSidecarURL, when set, adds an out-of-process detection sidecar the proxy POSTs each
 	// span to. Trusted operator config. A sidecar error/timeout/non-200 respects on_scanner_error

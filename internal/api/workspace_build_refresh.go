@@ -52,7 +52,7 @@ func supersededDetail(refresh bool) string {
 	if refresh {
 		what = "refresh"
 	}
-	return "superseded: another build replaced this workspace's image while the " + what + " ran"
+	return "superseded: another build replaced this workspace's image, or it changed owner, while the " + what + " ran"
 }
 
 // buildFailureDetail reads the REAL reason back from the audit row resolveWorkspaceImage wrote

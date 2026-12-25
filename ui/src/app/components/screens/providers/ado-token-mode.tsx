@@ -46,6 +46,13 @@ const MODES: { mode: Mode; name: string; help: string }[] = [
   { mode: "own_pat", name: ADO_PAT.MODE_OWN, help: ADO_PAT.MODE_OWN_HELP },
 ];
 
+// Not a whole number is NaN, which patLifetimeInvalid reads as invalid: the draft must not silently
+// fall back to the default while the field shows an error (#2511).
+const wholeNumber = (text: string): number => {
+  const n = Number(text);
+  return text.trim() !== "" && Number.isInteger(n) ? n : Number.NaN;
+};
+
 // A whole-number field with its unit and range error. The text is held here so
 // a half-typed or out-of-range entry stays on screen with its error; the row
 // takes the number (NaN when it is not one) either way, and gitRowInvalid
@@ -72,6 +79,8 @@ function LifetimeField({
   onCommit: (n: number) => void;
 }) {
   const [text, setText] = React.useState(String(value));
+  // Our own commits always leave the two equal, so this re-seeds only when the row changed from outside (a reload).
+  if (!Object.is(wholeNumber(text), value)) setText(String(value));
   const bad = !valid(text);
   return (
     <div className="mt-3">
@@ -89,10 +98,7 @@ function LifetimeField({
           value={text}
           onChange={(e) => {
             setText(e.target.value);
-            // Not a whole number commits NaN, which patLifetimeInvalid reads as invalid: the draft
-            // must not silently fall back to the default while the field shows an error (#2511).
-            const n = Number(e.target.value);
-            onCommit(e.target.value.trim() !== "" && Number.isInteger(n) ? n : Number.NaN);
+            onCommit(wholeNumber(e.target.value));
           }}
         />
         <span className="text-body text-muted-foreground">{unit}</span>

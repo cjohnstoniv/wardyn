@@ -11,6 +11,10 @@
 #   T18b-d  a failed image pull puts .env and docker-compose.yaml back, keeps a copy it cannot put back,
 #           and does not claim a restore when there was no compose file
 #   T18e-f  a compose download cut short changes nothing, and a failure after the swap puts both files back
+#   T19*    the database password is set in the database before .env records it, and never half-set
+#   T19e-g  a run stopped at any step of that change is finished by the next one, and two runs never overlap
+#   T20     a wardynd or proxy pin on another registry is kept
+#   T20b-c  after that, the installed version is the kept daemon's until its pin changes
 # Exit 0 = every case held, 1 = at least one failed.
 set -u
 
@@ -104,6 +108,18 @@ if run_install "${d}/bin" "${d}/home" WARDYN_BUILD_CLAUDE_IMAGE=yes; then
   elif ! grep 'export WARDYN_AGENT_IMAGES=' "${env}" | grep -q '"claude-code":"wardyn/agent-claude-code:local"'; then
     fail "${t}" "the Claude image it built was not pinned: $(grep AGENT_IMAGES "${env}")"
   elif ! grep -q '127.0.0.1:8097' "${d}/home/install.out"; then fail "${t}" "the banner does not name the exported, quoted port"
+  else pass "${t}"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
+# `ps` shows every local user the arguments of a command, so a value written to .env never is one.
+t="T10g the new admin token is not in awk's arguments"
+d="${WORK}/t10g"; upgrade_fixture "${d}" 'export WARDYN_ADMIN_TOKEN=change-me'
+printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$@\" >> '${d}/awk-args'" "exec '$(command -v awk)' \"\$@\"" > "${d}/bin/awk"; chmod +x "${d}/bin/awk"
+if run_install "${d}/bin" "${d}/home"; then
+  tok="$(sed -n 's/^export WARDYN_ADMIN_TOKEN=//p' "${d}/home/.wardyn/.env")"
+  if ! printf '%s' "${tok}" | grep -qE '^[0-9a-f]{48}$'; then fail "${t}" "the token in .env is '${tok}'"
+  elif grep -qF "${tok}" "${d}/awk-args"; then fail "${t}" "awk was given the token as an argument"
+  elif ! grep -q 'ENV_VALUE' "${d}/awk-args"; then fail "${t}" "awk did not write .env, so this checks nothing"
   else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
@@ -253,6 +269,105 @@ for row in 'T18e|a compose download cut short changes nothing|could not fetch th
     fail "${t}" "something was left behind: $(ls -A "${d}/home/.wardyn" | tr '\n' ' ')"
   else pass "${t}"; fi
 done
+
+# An existing data volume keeps the password it was created with, so .env may name a new one only after the running
+# database has taken it, and wardynd must not start in between.
+for t in "T19a an upgrade sets the database password" "T19b a fresh install sets the database password"; do
+  d="${WORK}/${t%% *}"; upgrade_fixture "${d}"; : > "${d}/bin/state/pg-compose"
+  [ "${t%% *}" = T19a ] || rm "${d}/home/.wardyn/.env"
+  if ! run_install "${d}/bin" "${d}/home" WARDYN_PG_PASSWORD=from-the-shell; then fail "${t}" "install.sh failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; continue; fi
+  pw="$(env_val "${d}/home/.wardyn/.env" WARDYN_PG_PASSWORD)"
+  steps="$(sed -nE 's/^compose (up|exec|pull).*/\1/p' "${d}/bin/state/compose.log" | tr '\n' ' ')"
+  if ! printf '%s' "${pw}" | grep -qE '^[0-9a-f]{48}$'; then fail "${t}" ".env has the password '${pw}'"
+  elif [ "$(cat "${d}/bin/state/pg.sql")" != "ALTER ROLE wardyn PASSWORD '${pw}';" ]; then fail "${t}" "the database was sent: $(cat "${d}/bin/state/pg.sql")"
+  elif [ "${steps}" != 'pull up exec up ' ]; then fail "${t}" "the steps ran as: ${steps}"
+  elif [ "$(stat -c %a "${d}/home/.wardyn/.env")" != 600 ]; then fail "${t}" ".env is mode $(stat -c %a "${d}/home/.wardyn/.env")"
+  elif ! run_install "${d}/bin" "${d}/home" || [ "$(grep -c . "${d}/bin/state/pg.sql")" != 1 ] || [ "$(env_val "${d}/home/.wardyn/.env" WARDYN_PG_PASSWORD)" != "${pw}" ]; then
+    fail "${t}" "a second run changed the password again"
+  else pass "${t}"; fi
+done
+t="T19c a database that does not take the password leaves .env without one and the stack still starts"
+d="${WORK}/t19c"; upgrade_fixture "${d}"; : > "${d}/bin/state/pg-compose"; : > "${d}/bin/state/pg-fails"
+printf '#!/bin/sh\n' > "${d}/bin/sleep"; chmod +x "${d}/bin/sleep"
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"
+elif grep -q WARDYN_PG_PASSWORD "${d}/home/.wardyn/.env"; then fail "${t}" ".env names a password the database does not have"
+elif ! grep -q 'Could not set it' "${d}/home/install.out"; then fail "${t}" "nothing said so"
+else pass "${t}"; fi
+t="T19d a release whose compose file has no password variable keeps its default"
+d="${WORK}/t19d"; upgrade_fixture "${d}"
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh failed"
+elif [ -e "${d}/bin/state/pg.sql" ] || grep -q WARDYN_PG_PASSWORD "${d}/home/.wardyn/.env"; then fail "${t}" "the password was changed"
+else pass "${t}"; fi
+
+# db_pass STATE: the password the stub database has now. No such line means the one its volume was created with.
+db_pass() { sed -n "s/^ALTER ROLE wardyn PASSWORD '\(.*\)';\$/\1/p" "$1/pg.sql" 2>/dev/null | tail -1; }
+for sig in KILL TERM 0; do
+  for step in pending-before pending-after sql-before sql-after publish-before publish-after; do
+    for kind in upgrade fresh; do
+      [ "${kind}/${sig}" != fresh/TERM ] && [ "${kind}/${sig}" != fresh/0 ] || continue
+      t="T19e a ${kind} install stopped at ${step} (signal ${sig}) is finished by the next run"
+      d="${WORK}/t19e-${sig}-${step}-${kind}"; h="${d}/home/.wardyn"; upgrade_fixture "${d}"; : > "${d}/bin/state/pg-compose"
+      [ "${kind}" = upgrade ] || rm "${h}/.env"
+      printf '#!/bin/sh\n' > "${d}/bin/sleep"; chmod +x "${d}/bin/sleep"
+      echo "${step} ${sig}" > "${d}/bin/state/stop-at"
+      run_install "${d}/bin" "${d}/home" 2>/dev/null; rc=$?
+      cp "${d}/home/install.out" "${d}/first.out"
+      db="$(db_pass "${d}/bin/state")"; env="$(env_val "${h}/.env" WARDYN_PG_PASSWORD)"
+      if [ -e "${d}/bin/state/stop-at" ] || { [ "${sig}" != 0 ] && [ "${rc}" = 0 ]; }; then fail "${t}" "the run was not stopped (exit ${rc})"; continue; fi
+      if [ -n "${env}" ] && [ "${env}" != "${db}" ]; then fail "${t}" ".env has a password the database does not have"; continue; fi
+      if [ -n "${db}" ] && [ -z "${env}" ] && [ "$(cat "${h}/.env.pg-password")" != "${db}" ]; then fail "${t}" "the database's password was not kept"; continue; fi
+      if [ -e "${h}/.env.pg-password" ] && [ "$(stat -c %a "${h}/.env.pg-password")" != 600 ]; then fail "${t}" "the kept password is mode $(stat -c %a "${h}/.env.pg-password")"; continue; fi
+      if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "the next run failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; continue; fi
+      now="$(db_pass "${d}/bin/state")"; env="$(env_val "${h}/.env" WARDYN_PG_PASSWORD)"
+      if [ -z "${env}" ] || [ "${env}" != "${now}" ]; then fail "${t}" ".env and the database still differ"
+      elif [ -n "${db}" ] && [ "${now}" != "${db}" ]; then fail "${t}" "the next run did not use the password the database already had"
+      elif ls -A "${h}" | grep -q 'pg-password\|install-run'; then fail "${t}" "left behind: $(ls -A "${h}" | tr '\n' ' ')"
+      elif grep -qF "${env}" "${d}/first.out" "${d}/home/install.out" "${d}/bin/state/compose.log"; then fail "${t}" "the password is in the output or on a command line"
+      else pass "${t}"; fi
+    done
+  done
+done
+
+t="T19f a run started while another is working is refused and changes nothing"
+d="${WORK}/t19f"; h="${d}/home/.wardyn"; upgrade_fixture "${d}"; : > "${d}/bin/state/pg-compose"; : > "${d}/bin/state/pull-waits"
+run_install "${d}/bin" "${d}/home" & first=$!
+for _ in $(seq 100); do [ -e "${d}/bin/state/pull-waiting" ] && break; sleep 0.1; done
+mkdir "${d}/second"; before="$(ls -A "${h}"; cat "${h}/.env")"
+WHOMEX=none run_install "${d}/bin" "${d}/second" WARDYN_HOME="${h}"; rc=$?
+after="$(ls -A "${h}"; cat "${h}/.env")"
+rm "${d}/bin/state/pull-waits"; wait "${first}"; rc1=$?
+if [ "${rc}" = 0 ] || ! grep -q 'another run of this installer' "${d}/second/install.out"; then fail "${t}" "exit ${rc}: $(tail -1 "${d}/second/install.out")"
+elif [ "${before}" != "${after}" ]; then fail "${t}" "the refused run changed the install"
+elif [ "${rc1}" != 0 ] || [ -z "$(db_pass "${d}/bin/state")" ] || [ "$(env_val "${h}/.env" WARDYN_PG_PASSWORD)" != "$(db_pass "${d}/bin/state")" ]; then fail "${t}" "the first run did not finish: $(tail -1 "${d}/home/install.out")"
+else pass "${t}"; fi
+
+t="T19g a leftover run file whose process number now belongs to another program does not block"
+d="${WORK}/t19g"; upgrade_fixture "${d}"; echo some-other-program > "${d}/home/.wardyn/.install-run.$$"
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "refused: $(tail -1 "${d}/home/install.out")"
+elif ls -A "${d}/home/.wardyn" | grep -q install-run; then fail "${t}" "the leftover is still there"
+else pass "${t}"; fi
+
+t="T20 an upgrade keeps a wardynd or proxy pin on another registry and says so"
+d="${WORK}/t20"; upgrade_fixture "${d}" 'WARDYN_WARDYND_IMAGE="mirror.example/wardynd:0.6.5"' 'WARDYN_PROXY_IMAGE=mirror.example/wardyn-proxy@sha256:aa'
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"
+elif ! grep -qx 'WARDYN_WARDYND_IMAGE="mirror.example/wardynd:0.6.5"' "${d}/home/.wardyn/.env" || ! grep -qx 'WARDYN_PROXY_IMAGE=mirror.example/wardyn-proxy@sha256:aa' "${d}/home/.wardyn/.env"; then
+  fail "${t}" "a pin changed: $(grep _IMAGE= "${d}/home/.wardyn/.env" | tr '\n' ' ')"
+elif [ "$(grep -c 'Kept WARDYN_.*_IMAGE=mirror.example' "${d}/home/install.out")" != 2 ]; then fail "${t}" "the kept pins were not both named"
+else pass "${t}"; fi
+
+t="T20b an install that kept an older mirrored wardynd is still that release on the next run"
+d="${WORK}/t20b"; h="${d}/home/.wardyn"; upgrade_fixture "${d}" 'WARDYN_WARDYND_IMAGE=mirror.example:5000/wardynd:0.6.5'
+if ! run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh failed: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"
+elif [ "$(head -1 "${h}/.env")" != '# Generated by install.sh for Wardyn v0.6.6, wardynd kept at 0.6.5. Safe to edit.' ]; then fail "${t}" "the header is: $(head -1 "${h}/.env")"
+elif ! run_install "${d}/bin" "${d}/home" WARDYN_VERSION=v0.6.5; then fail "${t}" "refused the release it is running: $(grep -m1 -i downgrade "${d}/home/install.out")"
+elif ! grep -qF "${h} (0.6.5)" "${d}/home/install.out"; then fail "${t}" "misreported: $(grep -m1 Upgrading "${d}/home/install.out")"
+else pass "${t}"; fi
+t="T20c once that wardynd is moved to the newer release, the older installer is refused"
+d="${WORK}/t20c"; h="${d}/home/.wardyn"; upgrade_fixture "${d}" 'WARDYN_WARDYND_IMAGE=mirror.example:5000/wardynd:0.6.5'
+run_install "${d}/bin" "${d}/home"; sed -i 's/wardynd:0.6.5$/wardynd:0.6.6/' "${h}/.env"
+if run_install "${d}/bin" "${d}/home" WARDYN_VERSION=v0.6.5; then fail "${t}" "the downgrade went through"
+elif ! grep -q 'is running 0.6.6 .*DOWNGRADE' "${d}/home/install.out"; then fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+else pass "${t}"; fi
 
 echo
 echo "passed=${#PASSED[@]} failed=${#FAILED[@]} skipped=${#SKIPPED[@]}"

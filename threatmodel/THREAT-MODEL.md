@@ -1,6 +1,6 @@
 # Wardyn Published Threat Model
 
-**Version:** v2 (tracks the shipped codebase; last reviewed at v0.12.0). Published alongside the codebase.
+**Version:** v2 (tracks the shipped codebase; last reviewed at v0.12.1). Published alongside the codebase.
 
 This document states what Wardyn defends, what it does not, and for each load-bearing control the bypass class that defeats it. Report a claim the code does not support under [SECURITY.md](../SECURITY.md).
 
@@ -625,7 +625,7 @@ is not the deployment described above.**
 | | GitHub's endpoint takes no audience or resource indicator, so this credential is not audience-bound (the RFC 8707 discipline in Wardyn is the per-run IDENTITY token's, `internal/identity`, which is a different credential). | |
 | | Kill-switch cascade on run end **[shipped]**; bot-branch-only push confinement **[shipped, default-on]** ([`internal/egress/proxy/git_broker.go`](../internal/egress/proxy/git_broker.go)). Endpoint deny, lane exclusivity and the `VerifyRefRuleset` gate: asset #4. Token-side confinement is read-verifiable and gateable, never created by Wardyn. | |
 | Confused-deputy against the token broker | Callers authenticated by their run's identity token; egress allowlist and injection-rule registration are separate capabilities. | B4 |
-| Insider hiding behind agent identity | The run identity token carries `sub` (the person), `act` (the run's SPIFFE ID) and `sponsor`; the agent never replaces the human in the chain — it is added to it. An audit row names one actor and its run (`run_id`), so who is behind an agent's row is that run's `created_by` ([ARCHITECTURE.md](../ARCHITECTURE.md#security-invariants), item 4). A run's commits name that creator as author and the run as committer by default; code in the sandbox can change both. | AU, ID |
+| Insider hiding behind agent identity | The run identity token carries `sub` (the person), `act` (the run's SPIFFE ID) and `sponsor`; the agent never replaces the human in the chain — it is added to it. An audit row names one actor and its run (`run_id`), so who is behind an agent's row is that run's `created_by` ([ARCHITECTURE.md](../ARCHITECTURE.md#security-invariants), item 4). A run's commits name that creator as author and the run as committer by default; code in the sandbox can change both. An outside service is not covered: with a person's own credential (an Azure DevOps credential in any `token_mode`, a Claude sign-in token, a pasted token) it records the person as the actor, and cannot tell the agent's actions from theirs. A GitHub App installation token names the app instead. | AU, ID |
 | Insider exceeding own access via agent | Minted credentials are scoped to the task, not the human's full access; the agent never inherits developer credentials. | B5, ID |
 | | PARTIAL: that ceiling is set by policy/site-config, and rewriting either is an OPERATOR act — policy CRUD and `PUT /site-config` sit behind `requireOperator`, so with `WARDYN_OIDC_OPERATOR_EMAILS` set a signed-in viewer cannot raise their own ceiling. | |
 | | Above that line nothing separates duties — residual #14. | |
@@ -699,8 +699,8 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
   - the route accepts kind `tool_call` and nothing else,
   - an approval naming neither a tool nor a command is refused rather than persisted as an
     undecidable card,
-  - and every field is capped for the human who reads it (64 KiB body, 4 KiB `cmd`, 128 B tool
-    name, 32 env NAMES — values never cross).
+  - and every field is capped for the human who reads it (512 KiB body, 32 KiB `cmd`, 128 B tool
+    name, 32 env NAMES — values never cross); a call longer than that is refused, never shown in part.
 - What is NOT bounded is VOLUME: nothing rate-limits how many approvals one run may raise, so
   approval flooding/fatigue (AGENT-THREAT-MODEL row 13) is the live attack here.
 - And the operator's lever is `tool_rules` — a `deny` answers proxy-side without waking anyone.
@@ -726,6 +726,8 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
     on conflict, so an in-sandbox actor can overwrite its own cast before the run ends.
   - But every upload emits its own `recording.upload` row, so the overwrite is visible even though
     the replaced bytes are not recoverable.
+  - A plain log (an image without asciinema) replaces its own earlier upload each time it goes up,
+    so there `replaced` alone does not show tampering.
 - A long run's cast arrives in parts (wardyn-rec's tail upload, `/recordings/{run}/parts/{n}`), each
   capped at 64 MiB and audited as its own `recording.upload` row,
   - so the same route can also add parts, up to `types.RecordingMaxParts`
@@ -888,6 +890,9 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
   - and no handler reads `Content-Type`, so the `POST` is a simple request needing no preflight.
 - The console's own fetches are same-origin relative URLs, so nothing the product serves is
   affected.
+- A credential sign-in starts with a `GET`, which this guard passes. The four starts (Azure DevOps, Azure Foundry,
+  Azure CLI, a model provider's own sign-in) read the same label and ask the person to continue when another site
+  opened them (`askForeignSignInStart`).
 - The per-run UI-gateway cookie (`wardyn_ui_sess`, B10) is a different credential on a different
   origin and is NOT covered by this guard.
 - The PTY-attach WebSocket is covered by its OWN same-origin check (`attachOriginRefused`,
@@ -1289,7 +1294,8 @@ ADMIN pre-authorized** —
   - Truncating the newest rows leaves a shorter, valid chain and is likewise invisible to the
     chain alone.
   - The control against both is OFF-BOX and a separate promise: the audit-sink stream carries each
-    row's `prev_hash`/`row_hash` **for every event whose Postgres write succeeded**.
+    row's `prev_hash`/`row_hash` **for every event whose Postgres write succeeded** (the `otlp` sink
+    carries neither).
     - So a SIEM holds head hashes, and a chain no longer containing a recorded head has been
       rewritten or truncated.
   - That qualifier is a residual of its own.
@@ -1317,6 +1323,7 @@ ADMIN pre-authorized** —
     - Every minute wardynd signs the newest rows' hashes with a key no database role can reach (`wardyn-audit-receipt-key`), and each checkpoint goes to the audit sinks.
     - `wardyn audit receipt` and `wardyn audit verify` give and check, offline, a receipt that an event is in the log unaltered.
     - A database owner who rewrites a checkpointed row fails the signed digest. One who rewrites a row before its checkpoint is signed is signed as rewritten, so the off-box copy is still the control.
+    - One who deletes the newest checkpoints and re-chains the rows they covered has those rows signed again. On-box checks and later receipts pass. Only the statements a sink kept show it.
     - A thief of the key forges checkpoints. `-rotate-audit-receipt-key -retire-previous` makes receipts under the stolen key fail `key_retired`. Rows between a late forged checkpoint from a retired key and the new genesis are not covered by a receipt.
 - **A break is evidence to investigate, not proof on its own — and a false one is
   reachable with no tampering at all.**
@@ -1768,7 +1775,7 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
         - Compose default: the dedicated `${WARDYN_NS:-wardyn}-envbuild` bridge (`WARDYN_ENVBUILD_BUILD_NETWORK` in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml)).
         - Bare-binary and host mode default to `none` (`effectiveBuildNetwork`, [`internal/envbuild/builder.go`](../internal/envbuild/builder.go)).
         - Never `host` by default — `host` would additionally reach the loopback-published control-plane Postgres and admin API, and stays a warned-against override.
-        - The registry sidecar is multi-homed and unauthenticated (the `registry` service in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml)): a named residual, reachable by the build container on the envbuild bridge.
+        - The registry sidecar is multi-homed and unauthenticated (the `registry` service in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml)): a named residual, reachable by the build container on the envbuild bridge. A build can read or remove another build's image, not replace it: each is pulled by the digest its own build logged (`pushedDigest`).
         - Accepted and structural: the same trust an operator places in any build step run on their behalf.
         - See §1's "Repo-supplied devcontainer/build content", boundary B8, and [`docs/OPERATIONS.md`](../docs/OPERATIONS.md) "A named Anthropic integration bakes the claude-code CLI".
       - **Wrap-only is enforced, not assumed** (the ONBUILD preflight + self-pull, §4) — that closes the ONBUILD class only.
@@ -1999,12 +2006,12 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
 
     </details>
 
-19. **A UI-app session is not recorded — only that it happened.**
+19. **A UI-app session is not recorded, except a desktop's screen — only that it happened.**
     <details><summary>Details</summary>
 
     - Session recording (tmux, the PTY recorder, `internal/secretmask` masking, the asciicast upload) covers the terminal lanes: browser attach and SSH shells.
     - **None of it is on the relay path**, by design — the relay carries an interactive app's HTTP traffic, neither maskable by a verbatim-match masker nor replayable as a cast.
-    - So Wardyn captures no keystrokes, no screen, no page content and no request or response bodies.
+    - So Wardyn captures no keystrokes, no page content and no request or response bodies, and no screen but a desktop's at recording level `screen_actions` ([4.1](#41-output-masking-and-the-paths-it-does-not-cover)).
     - What lands in the append-only log is `ui.authorize` / `ui.start` / `ui.open` / `ui.close` with the app, the port and the duration.
     - Those actions are deliberately NOT `session.attach`, so a relay session can never surface in the recording picker as though a replay existed.
     - The console lane states its own no-recording line in the product ([`docs/design/ui-sandboxes-prompt.md`](../docs/design/ui-sandboxes-prompt.md)), not only here.
@@ -2098,7 +2105,9 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
 25. **A member-authored mount's bind is still not atomic with its check (TOCTOU), and the residual is accepted, not closed.**
     - The gate re-resolves the source with `EvalSymlinks` in the docker driver immediately before `ContainerCreate` — as late as this process can look.
     - But validate and create remain two operations, exactly the window `ValidateMountSource`'s own residual note publishes for OPERATOR mounts.
-    - A member with local root can swap the source for a symlink inside that window; we do not claim to defeat it.
+    - The driver records the path each host folder resolved to at create. It compares it again right before the agent container starts and at every later start of a kept one, and refuses a folder that moved. A container from before that record starts with a logged warning.
+    - The engine still resolves the source itself after that comparison. Whoever can rename files above the source can swap it for a symlink inside that window: a member with local root, or a sandbox that holds a writable mount of a parent folder. We do not claim to defeat it.
+    - So don't mount a folder writable in one run while another run mounts a folder inside it.
     - The roots (**operator/MDM-set**) and the credential-dotfile deny-list (matched on the **post-`EvalSymlinks` real path**) protect the mount target at **CHECK TIME only**.
     - The container runtime is handed the original source path and resolves it again itself, and no open directory handle ties that later lookup to the target the checks resolved.
     - So a source swapped after the checks is held to neither the roots nor the deny-list: a won race can bind a path outside the roots or a credential directory. That is the accepted, host-side race, and the host is the trust boundary.
@@ -2682,6 +2691,10 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
     - The shipped caller is the control plane's pause sweep (`pauseRun` in [`internal/api/run_pause.go`](../internal/api/run_pause.go)): it freezes a run that has had an approval waiting for a quarter of an hour, or that is idle past its `pause_idle_after_sec` limit, on a confinement class whose freeze the runner reports as supported.
     - It records its intent, freezes the agent, then marks the run paused. A decided approval, or a person thawing it to open a shell, resumes it.
     - The freeze changes nothing listed above: the agent's files, network namespace and any host or daemon access to it stay as they were, and the proxy keeps running.
+    - A stopped pause is the credential boundary a freeze is not (`revokeAtPause` in [`internal/api/run_pause_revoke.go`](../internal/api/run_pause_revoke.go)): it refuses the run's old token at every credential door, ends run-long credential approvals and revokes what the run minted. Three things outlast it, by decision:
+      - **A secret already in the sandbox** (`file_secret`, `ssh_key`, `env_secret`, a copied `git_pat`) stays there. The files are kept so the agent can resume, and a copy it made cannot be found. The stopped agent cannot use it; one copied out works until it is rotated at its source.
+      - **A credential with nothing to revoke it at** (`git_pat`, `ssh_key`, `api_key`) gets an audit row only. The value is the stored secret itself, which other runs may use, so a pause must not change it.
+      - **An approved, unused single-use approval** stays approved. A pause does not take back an approver's answer; the resumed run can mint with it once, on its new token. End the run to stop it.
     - Residual #55 covers reach over a run once it is paused or revived.
 
 54. **A control-plane outage leaves a window of egress with no durable audit.**
@@ -3267,7 +3280,7 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
     - The door judges method and path, never the query or the body: a path under one of the component's subscriptions, or one of three tenant-level reads; `read` admits GET and HEAD only. A segment holding `;`, `?`, `#` or `%` is refused, and so is a method-override header.
     - Only `login.microsoftonline.com` is terminated, to answer the tenant's public OpenID document; Entra's other hosts stay governed by the run's policy alone. A long-running operation whose polling address is another host is refused there, so a write can read as failed while it runs.
     - An Azure DevOps Services run gets the same profile and cache shape with an Azure DevOps placeholder, and that door's `login.microsoftonline.com` half alone, admitted by its grant key with no allowlist entry. A placement, ceiling or layer that withholds the grant or the host drops the key. It is never set via_org, or behind a proxy image not known to load it; a runner's driver re-checks the image it starts [0.11].
-    - The sign-in starts at `GET /api/v1/components-entra/signin?component=<id>`, a navigable link, so a cross-site page can start a capture for the signed-in person, bound to that person. No console door starts it.
+    - The sign-in starts at `GET /api/v1/components-entra/signin?component=<id>`, bound to the signed-in person. No console door starts it. A link on another site opens a page that asks before it starts (`askForeignSignInStart`).
     - **Under a ceiling that denies Resource Manager [0.9.3].** When the owner's governance ceiling denies `management.azure.com`, dispatch withholds the door with its credential and takes back the allowlist entries the lane opened (`closeWithheld`, [`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)).
       - A revive under such a ceiling is refused `409` `revive_ceiling_denies_azure_cli` and leaves the proxy as it was (`azureCLIReviveRefusal`). The door is exact-host, unlike the GitHub door's family rule (#64 (o)).
 
@@ -3992,9 +4005,9 @@ has four-eyes.**
 2. **Local mode cannot enforce it.** Local mode authenticates nobody, so the proposer and the
    approver are both client-supplied. With the switch on every covered write and every approve or
    reject is refused `503`, and boot warns.
-3. **The database is not four-eyed.** A database writer can change the target tables directly. The
-   audit chain then shows a target row with no `propose`/`approve` pair beside it: detection, not
-   prevention.
+3. **The database is not four-eyed.** A database writer can change the target tables directly. That
+   writes no audit row, so the audit chain cannot show it: only the database's own audit logging can.
+   A target row with no `propose`/`approve` pair is a write that was not held, or the admin token's.
 4. **Two authorised humans who collude defeat it,** as with any four-eyes control. Two principals with
    one mailbox are not two humans (the comparison is principal and email), but two people are.
 5. **Each change is reviewed alone.** Two separately approved changes can compose into a widening
@@ -4045,7 +4058,7 @@ has four-eyes.**
 
 ### Coalesced `auth.fail` rows: the peer address is not the bound
 
-- Since 0.7.2 the control plane folds IDENTICAL consecutive `auth.fail` audit rows — same refusing boundary, same `reason`, same request path — into the first row plus one **new** summary row carrying `count`/`peers`/`first_seen`/`last_seen` (`WARDYN_AUDIT_COALESCE_WINDOW`, default `5m`, `0` = off).
+- Since 0.7.2 the control plane folds IDENTICAL `auth.fail` audit rows — same refusing boundary, same `reason`, same request path, whatever is refused between them — into the first row plus one **new** summary row carrying `count`/`peers`/`first_seen`/`last_seen` (`WARDYN_AUDIT_COALESCE_WINDOW`, default `5m`, `0` = off).
 - The peer is NOT in the key.
   - Until 0.8 it was, and a caller that rotated its source address (or its ephemeral port, before that) opened a new streak and wrote a new row on every request, up to the rate limit.
 - The summary carries the opening peer as `SourceIP`, `peers`, the number of distinct peer IPs folded (saturating at 100, so the set a streak holds is bounded), `peer_ips`, those addresses (capped at 100), and `peers_truncated`.
@@ -4059,9 +4072,9 @@ has four-eyes.**
 
 What bounds that is the window, the count and the rate limiter, not the key:
 
-- a streak closes after `WARDYN_AUDIT_COALESCE_WINDOW` of silence AND at 1000 rows, so one summary row can never stand for unbounded volume;
+- a streak closes after `WARDYN_AUDIT_COALESCE_WINDOW` of silence AND at 1000 rows, and at most 32 are open at once (a new key closes the quietest), so one summary row can never stand for unbounded volume;
 - **the summary emit is charged to the same `auth.fail` rate limiter a first row pays**,
-  - so the fold cannot be turned into an unmetered audit-write primitive by a client that flips the key every other request (a refused summary is dropped, and counted);
+  - so the fold cannot be turned into an unmetered audit-write primitive by a client that changes the key every other request (a refused summary is dropped, and counted);
 - and every folded row is still counted in `wardyn_auth_failed_suppressed_total` — the series OPERATIONS.md already tells an operator to alert on instead of the audit row count.
 
 The residual, stated plainly: with the default window, a sustained same-reason burst from behind an
@@ -4897,10 +4910,11 @@ multi-tenant deployment. Not an unconditional default: the shipped policy floor 
          shared-kernel runc/crun/sysbox, or gVisor/`runsc`, which is the CC2 tier.
        - Because that would be a silent downgrade rather than a choice.
 - Install floor at Kata **v3.31.0** (`wardyn setup vault`) **[shipped]**: refuses (fail closed) to
-  install an older release — whether resolved from GitHub's `latest` or an explicit
-  `WARDYN_KATA_VERSION` override —
+  install an older release, an explicit `WARDYN_KATA_VERSION` override included —
   - closing CVE-2026-44210/-47243 (a permissive virtio-fs config lets a compromised Kata guest
     reach host-root via virtiofsd).
+  - The default release's archive is checked against a pinned sha256 before it is unpacked as root; another
+    version is checked only when `WARDYN_KATA_SHA256` is set.
 - No pass-through for the dangerous
   `io.katacontainers.config.hypervisor.virtio_fs_extra_args` / `kernel_params`
   override annotations **[shipped]**:

@@ -451,8 +451,10 @@ func (p *Proxy) serveAWSSigV4(w http.ResponseWriter, r *http.Request, host strin
 		return
 	}
 	var body []byte
+	var held *chargedBody
 	if (plan.payload == "" || guarded || route != nil) && r.Body != nil && r.Body != http.NoBody {
-		// Charged to the engine's retained-bytes budget for as long as the request holds it.
+		// Charged to the engine's retained-bytes budget until it is sent and answered (answer), or this
+		// door returns (end).
 		buf, release, err := p.scan.readBody(r.Context(), r.Body, r.ContentLength, awsSigV4MaxHashedBody)
 		defer release()
 		switch {
@@ -472,7 +474,8 @@ func (p *Proxy) serveAWSSigV4(w http.ResponseWriter, r *http.Request, host strin
 			return
 		}
 		body = buf
-		holdChargedBody(r, body)
+		held = holdChargedBody(r, body, release)
+		defer held.end() // runs before the release above, which then does nothing
 		r.Header.Del("Transfer-Encoding")
 	}
 	payload := plan.payload
@@ -513,7 +516,7 @@ func (p *Proxy) serveAWSSigV4(w http.ResponseWriter, r *http.Request, host strin
 		far = "model gateway"
 	}
 	p.forwardAPIDoor(w, r, host, port, apiDoor{allow: ruleSourceAWSSigV4, denied: ruleSourceAWSSigV4Refused,
-		mintFailed: "aws re-signing", upstream: far, stream: true, gateway: route,
+		mintFailed: "aws re-signing", upstream: far, stream: true, gateway: route, held: held,
 		sign: func(out *http.Request) error {
 			return awsSigV4Sign(p.sigv4.signer, out, plan.signed, payload, scope, creds, time.Now())
 		}})

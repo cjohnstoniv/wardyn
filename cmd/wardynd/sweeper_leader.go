@@ -49,9 +49,12 @@ func sweepFamily(name string) (string, bool) {
 // is lost, and is started again by the next term this process wins); with a nil
 // leader it runs fn once on ctx, which is every sweeper's behaviour before there
 // was an election. A sweep with no family is refused and never runs. goSafe
-// contains a panic, as for every other background goroutine.
-func leaderGo(ctx context.Context, leader *db.SweeperLeader, name string, fn func(context.Context)) {
+// contains a panic, as for every other background goroutine. done is closed once
+// ctx has ended and fn has returned.
+func leaderGo(ctx context.Context, leader *db.SweeperLeader, name string, fn func(context.Context)) (done <-chan struct{}) {
+	ended := make(chan struct{})
 	go goSafe(name, func() {
+		defer close(ended)
 		if leader == nil {
 			fn(ctx)
 			return
@@ -63,6 +66,7 @@ func leaderGo(ctx context.Context, leader *db.SweeperLeader, name string, fn fun
 		}
 		leader.Family(family).Go(ctx, fn)
 	})
+	return ended
 }
 
 // sweeperHolder names this process in sweeper_families.holder: the host (the pod

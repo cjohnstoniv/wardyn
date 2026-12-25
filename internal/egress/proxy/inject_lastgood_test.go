@@ -340,12 +340,16 @@ func TestInjector_LeaseOnlyCredentialKeepsTheGrace(t *testing.T) {
 // WARDYN_PROXY_STALE_CREDENTIAL_MAX only ever shortens lastGoodGrace.
 func TestStaleCredentialMax(t *testing.T) {
 	for v, want := range map[string]time.Duration{
-		"": lastGoodGrace, "junk": lastGoodGrace, "-1m": lastGoodGrace, "1h": lastGoodGrace,
+		"": lastGoodGrace, "junk": lastGoodGrace, "30": lastGoodGrace, "-1m": lastGoodGrace, "1h": lastGoodGrace,
 		"0": 0, "5m": 5 * time.Minute, "15m": lastGoodGrace,
 	} {
 		t.Setenv(envStaleCredentialMax, v)
 		if got := staleCredentialMax(); got != want {
 			t.Errorf("%s=%q: bound = %v, want %v", envStaleCredentialMax, v, got, want)
+		}
+		wantOK := v != "junk" && v != "30" && v != "-1m" && v != "1h"
+		if _, ok := ParseStaleCredentialMax(v); ok != wantOK {
+			t.Errorf("%s=%q: used as written = %v, want %v", envStaleCredentialMax, v, ok, wantOK)
 		}
 	}
 }

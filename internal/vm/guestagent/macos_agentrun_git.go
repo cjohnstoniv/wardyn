@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 // gitIdentity moves the run's author (the person) from the env into git's global config, so a repository's own
@@ -119,11 +121,10 @@ func prependHomeConfig(home, rel, text string) error {
 	if err == nil {
 		err = f.Chmod(mode)
 	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = root.Rename(tmp, rel)
+	if err != nil {
+		_ = f.Close()
+	} else {
+		err = atomicfile.Commit(f, func() error { return root.Rename(tmp, rel) })
 	}
 	if err != nil {
 		_ = root.Remove(tmp)

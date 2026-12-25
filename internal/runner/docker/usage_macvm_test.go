@@ -166,7 +166,7 @@ func TestVMTimes_DeadHelperFrozen(t *testing.T) {
 	r.host.gone(macHelperPID)
 	if cfg, err := readMacRun(r.c.runDir(runID), runID); err != nil {
 		t.Fatal(err)
-	} else if e, ok := r.c.entry(cfg.LedgerEntry); !ok || r.c.helperAlive(e) {
+	} else if e, ok, _ := r.c.entry(cfg.LedgerEntry); !ok || r.c.helperAlive(e) {
 		t.Fatalf("the helper should be gone with its entry still held: %+v %v", e, ok)
 	}
 	var totals []float64

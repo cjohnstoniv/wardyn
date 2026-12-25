@@ -29,6 +29,7 @@ func TestExitCode(t *testing.T) {
 		{"contain: a run not stopped", live, containExit{code: 3}, 3},
 		{"contain: no serve", live, containExit{code: 4}, 4},
 		{"contain: no receipt", live, containExit{code: 5}, 5},
+		{"drive open: items not sent", live, containExit{code: driveOpenUnsentExit}, 6},
 		{"contain: a run not stopped, wrapped", live, fmt.Errorf("contain: %w", containExit{code: 3}), 3},
 		{"contain: no serve, wrapped", live, fmt.Errorf("contain: %w", containExit{code: 4}), 4},
 		{"contain: no receipt, wrapped", live, fmt.Errorf("contain: %w", containExit{code: 5}), 5},

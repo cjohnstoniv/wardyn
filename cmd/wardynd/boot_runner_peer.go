@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
@@ -23,9 +24,10 @@ const secretRunnerPeerKey = "wardyn-runner-peer-key"
 
 // loadRunnerPeer is this replica's runner peer configuration under WARDYN_HA. Without WARDYN_HA it is nil. Without
 // WARDYN_PEER_URL it is nil after one Warn: registered runners are then served only by the replica that holds their
-// session, and the setup check says so. A WARDYN_PEER_URL that is not https://<host>:<port> is kept after one Warn,
-// since every peer dial to it fails. It never refuses to start, since whether runners are on is a stored
-// setting read at run time.
+// session, and the setup check says so. A WARDYN_PEER_URL that is not https://<host>:<port> is dropped after one Warn:
+// no other replica is handed an address it cannot dial, the setup check warns as if it were unset, and this replica
+// still reaches the others. It never refuses to start, since whether runners are on is a stored setting read at run
+// time, and an install with a bad value still serves the runners each replica holds.
 func loadRunnerPeer(ctx context.Context, f *bootFlags, secrets bootKeyStore, hopRoots *x509.CertPool, controlURL string) (*remote.PeerConfig, error) {
 	if !*f.ha {
 		return nil, nil
@@ -46,11 +48,26 @@ func loadRunnerPeer(ctx context.Context, f *bootFlags, secrets bootKeyStore, hop
 	if err != nil {
 		return nil, err
 	}
-	peer := peerURLOf(*f.peerURL)
-	if pu, perr := url.Parse(peer); perr != nil || !strings.EqualFold(pu.Scheme, "https") || pu.Hostname() == "" || pu.Port() == "" {
-		slog.WarnContext(ctx, "wardynd: WARDYN_PEER_URL is not https://<host>:<port>: other replicas cannot reach the registered runners whose sessions this replica holds")
+	peer := peerBaseURL(peerURLOf(*f.peerURL))
+	if peer == "" {
+		slog.WarnContext(ctx, "wardynd: WARDYN_PEER_URL is not https://<host>:<port> and is ignored: other replicas cannot reach the registered runners whose sessions this replica holds; "+
+			"set it to this replica's internal TLS address, such as https://10.0.0.5:8443")
 	}
 	return &remote.PeerConfig{URL: peer, Key: key, Roots: hopRoots, ServerName: u.Hostname()}, nil
+}
+
+// peerBaseURL is raw as https://<host>:<port>, or "" when it is not one another replica can dial: another scheme, no
+// host, no port from 1 to 65535, or anything after the port but one slash, since the peer door is mounted at the root.
+func peerBaseURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.TrimPrefix(u.Path, "/") != "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
+		return ""
+	}
+	return "https://" + u.Host
 }
 
 // peerURLOf brackets an IPv6 pod address in https://<ip>:<port>, the form the chart builds from status.podIP,

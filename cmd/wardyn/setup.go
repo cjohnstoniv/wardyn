@@ -41,8 +41,7 @@ import (
 // Kata installs are FLOORED at kataMinVersion: CVE-2026-44210/-47243 let a
 // compromised Kata guest reach host-root via virtiofsd on older virtio-fs
 // configs, so kataScript refuses (fail closed) to install anything below the
-// floor — whether it resolved "latest" from GitHub or an operator-set
-// WARDYN_KATA_VERSION override.
+// floor — an operator-set WARDYN_KATA_VERSION override included.
 //
 // Everything runs under the OPERATOR's shell/sudo; wardynd is only ever *pointed
 // at* the result via DOCKER_HOST (it builds its docker client from the standard
@@ -54,6 +53,14 @@ import (
 // host-root via virtiofsd on a permissive virtio_fs_extra_args/kernel_params
 // config). kataScript refuses to install below it — see setup.go's package doc.
 const kataMinVersion = "3.31.0"
+
+// kataVersion is the release kataScript installs by default, and kataSHA256* are the digests GitHub publishes for
+// its amd64 and arm64 archives. Move all three together.
+const (
+	kataVersion     = "4.5.0"
+	kataSHA256AMD64 = "959bbddf993cfb1d6ea2be6f1247f580d0ce6a27e6e1f63a9622b0cb751e10ad"
+	kataSHA256ARM64 = "d973644884a1fcb3bcb754479695b0606c565a71ecfb1c2e8e7470b06df0528f"
+)
 
 func setupCmd(client clientFn) *cobra.Command {
 	cmd := &cobra.Command{
@@ -530,11 +537,12 @@ func planVault(e dockerEnv) plan {
 			why: "This host has no /dev/kvm, so Vault (hardware-virtualized) isn't possible. The strongest " +
 				"available tier here is Wall (gVisor) — run `wardyn setup wall`."}
 	default:
-		why := "Installs Kata Containers and checks host virtualization. Kata is host/kernel-sensitive, so this " +
+		why := "Installs Kata Containers " + kataVersion + " and checks host virtualization. Kata is host/kernel-sensitive, so this " +
 			"verifies with `kata-runtime check` and prints the daemon.json runtime for you to add (it won't " +
 			"edit your daemon.json). Refuses to install below v" + kataMinVersion + " (CVE-2026-44210/-47243: " +
-			"virtio-fs guest-root -> host-root via virtiofsd). The release archive is not checked against a digest or " +
-			"signature: it is trusted on TLS to github.com alone, and it is unpacked over / as root."
+			"virtio-fs guest-root -> host-root via virtiofsd). The release archive is checked against a pinned sha256 " +
+			"before it is unpacked over / as root. For another WARDYN_KATA_VERSION, set WARDYN_KATA_SHA256: without " +
+			"it that archive is not checked against a digest and is trusted on TLS to github.com alone."
 		if e.wsl {
 			why += " NOTE: under WSL2, Kata is nested QEMU inside Hyper-V — experimental, not an officially " +
 				"supported target."
@@ -770,21 +778,24 @@ func zstdBootstrapLine(family string) string {
 // kataScript installs Kata + verifies KVM, then PRINTS the daemon.json runtime
 // to add — it never edits daemon.json (avoids clobbering an existing one).
 //
-// The resolved version — "latest" from the GitHub API, or an operator-set
-// WARDYN_KATA_VERSION override — is FLOORED at kataMinVersion (via `sort -V`,
-// no extra dependency) and the install refuses (exit 1) below it: an old
-// mirror, a GitHub API hiccup, or an explicit downgrade override must never
+// The version — kataVersion, or an operator-set WARDYN_KATA_VERSION override —
+// is FLOORED at kataMinVersion (via `sort -V`, no extra dependency) and the
+// install refuses (exit 1) below it: an explicit downgrade override must never
 // silently reintroduce CVE-2026-44210/-47243 (virtio-fs guest-root ->
 // host-root via virtiofsd).
+//
+// The archive is checked before it is unpacked: against WARDYN_KATA_SHA256
+// when set, else against kataVersion's own digest. A release or architecture
+// with neither is installed with a printed note.
 func kataScript(e dockerEnv) string {
 	return `set -euo pipefail
 test -e /dev/kvm || { echo "no /dev/kvm — Vault needs KVM-capable hardware"; exit 1; }
 echo "-> installing Kata Containers (static build) to /opt/kata"
 KATA_MIN_VERSION="` + kataMinVersion + `"
-VER="${WARDYN_KATA_VERSION:-$(curl -s https://api.github.com/repos/kata-containers/kata-containers/releases/latest | grep -oP '"tag_name":\s*"\K[^"]+')}"
+VER="${WARDYN_KATA_VERSION:-` + kataVersion + `}"
 ver_num="${VER#v}"
 if [ "$(printf '%s\n%s\n' "$KATA_MIN_VERSION" "$ver_num" | sort -V | head -n1)" != "$KATA_MIN_VERSION" ]; then
-  echo "ERROR: resolved Kata version ${VER} is below the required security floor v${KATA_MIN_VERSION}" >&2
+  echo "ERROR: Kata version ${VER} is below the required security floor v${KATA_MIN_VERSION}" >&2
   echo "       (CVE-2026-44210/-47243: virtio-fs guest-root -> host-root via virtiofsd)." >&2
   echo "       Refusing to install. Set WARDYN_KATA_VERSION to a floor-compliant tag to override." >&2
   exit 1
@@ -801,9 +812,22 @@ if ! command -v zstd >/dev/null 2>&1; then ` + zstdBootstrapLine(e.family) + `; 
 # unpack it only once the download has completed.
 KATA_TMP="$(mktemp -d /tmp/wardyn-kata.XXXXXXXXXX)"
 trap 'rm -rf "$KATA_TMP"' EXIT
-echo "NOTE: the Kata archive is not checked against a digest or signature; it is"
-echo "      trusted on TLS to github.com alone and unpacked over / as root."
+KATA_SHA256="${WARDYN_KATA_SHA256:-}"
+if [ -z "$KATA_SHA256" ]; then
+  case "${VER}/${ARCH}" in
+    ` + kataVersion + `/amd64) KATA_SHA256=` + kataSHA256AMD64 + ` ;;
+    ` + kataVersion + `/arm64) KATA_SHA256=` + kataSHA256ARM64 + ` ;;
+    *)
+      echo "NOTE: the Kata archive is not checked against a digest or signature; it is"
+      echo "      trusted on TLS to github.com alone and unpacked over / as root."
+      echo "      Set WARDYN_KATA_SHA256 to the archive's sha256 to have it checked." ;;
+  esac
+fi
 curl -fsSL -o "$KATA_TMP/kata-static.tar.zst" "https://github.com/kata-containers/kata-containers/releases/download/${VER}/kata-static-${VER}-${ARCH}.tar.zst"
+if [ -n "$KATA_SHA256" ] && ! echo "${KATA_SHA256}  $KATA_TMP/kata-static.tar.zst" | sha256sum -c -; then
+  echo "ERROR: the Kata archive does not match its expected sha256 ${KATA_SHA256}; nothing was unpacked" >&2
+  exit 1
+fi
 sudo tar -C / --zstd -xf "$KATA_TMP/kata-static.tar.zst"
 echo "-> checking host virtualization"
 # Non-fatal: the check can be conservative (e.g. under a nested hypervisor) even
@@ -846,9 +870,11 @@ func runScript(script string) error {
 	// A sudo'd installer needs the operator's PATH/HOME/proxy vars (all kept by
 	// the denylist) and none of Wardyn's own configuration or credentials.
 	c.Env = cliutil.ScrubChildEnv(os.Environ())
-	// The one WARDYN_* variable the scripts are documented to read (docs/ENV.md): kataScript's version override.
-	if v, ok := os.LookupEnv("WARDYN_KATA_VERSION"); ok {
-		c.Env = append(c.Env, "WARDYN_KATA_VERSION="+v)
+	// The WARDYN_* variables the scripts are documented to read (docs/ENV.md): kataScript's version and digest overrides.
+	for _, k := range []string{"WARDYN_KATA_VERSION", "WARDYN_KATA_SHA256"} {
+		if v, ok := os.LookupEnv(k); ok {
+			c.Env = append(c.Env, k+"="+v)
+		}
 	}
 	c.Stdout, c.Stderr, c.Stdin = os.Stdout, os.Stderr, os.Stdin
 	return c.Run()

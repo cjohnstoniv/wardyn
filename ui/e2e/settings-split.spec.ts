@@ -147,7 +147,7 @@ test.describe("Admin Settings — Approval notifications (notify-e4)", () => {
     await expect(good.getByText("4m ago")).toBeVisible();
     await expect(good.getByText("None", { exact: true })).toBeVisible();
     const bad = card.getByRole("row").filter({ hasText: "platform" });
-    await expect(bad.getByText("Never", { exact: true })).toBeVisible();
+    await expect(bad.getByText("None in 30 days", { exact: true })).toBeVisible();
     await expect(bad.getByText("http_status:503")).toBeVisible();
     await expect(bad.getByText("6m ago")).toBeVisible();
     await expect(card.getByText("approval.notify.failed")).toBeVisible();

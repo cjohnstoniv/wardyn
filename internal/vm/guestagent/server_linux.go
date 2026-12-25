@@ -25,15 +25,13 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/javatrust"
 )
 
 const (
 	// DefaultOutputCap is the most one detached exec's output file keeps.
 	DefaultOutputCap = 64 << 20
-	// drainWait is how long a detached exec's output may keep draining after its process has exited
-	// and its process group is gone: a process that left the group (setsid) can still hold the pipe.
-	drainWait = 2 * time.Second
 	// CADir is where an Init carrying the run's CA writes it; the CA variables name these files.
 	CADir = "/tmp/wardyn"
 	// SystemRoots is the guest image's trust store, which the combined bundle starts from.
@@ -398,24 +396,7 @@ func writeFence(dir string, f PauseFence) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, fenceFile)
-	tmp := path + ".tmp"
-	_ = os.Remove(tmp)
-	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = fh.Write(b)
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return atomicfile.Write(filepath.Join(dir, fenceFile), b, 0o600)
 }
 
 // writeFile writes a managed file: created fresh (an existing one is replaced, never followed), root's
@@ -553,7 +534,7 @@ func (f *frameWriter) stream(typ byte, r io.Reader) {
 func (s *Server) runAttached(r *http.Request, cmd *exec.Cmd, er ExecRequest, out *frameWriter) (int, error) {
 	var ptmx *os.File
 	var stdin io.WriteCloser
-	var copies sync.WaitGroup
+	var copies []*outputCopy
 	if er.TTY {
 		master, slave, err := openPTY(er.Cols, er.Rows)
 		if err != nil {
@@ -569,28 +550,34 @@ func (s *Server) runAttached(r *http.Request, cmd *exec.Cmd, er ExecRequest, out
 			return 0, err
 		}
 		stdin = master
-		copies.Add(1)
-		go func() { defer copies.Done(); out.stream(FrameStdout, master) }()
+		copies = append(copies, startCopy(master, func(r io.Reader) { out.stream(FrameStdout, r) }))
 	} else {
 		in, err := cmd.StdinPipe()
 		if err != nil {
 			return 0, err
 		}
-		stdout, err := cmd.StdoutPipe()
+		// Pipes of our own: Wait closes StdoutPipe's while what the process wrote may still be in it.
+		stdout, stdoutW, err := os.Pipe()
 		if err != nil {
 			return 0, err
 		}
-		stderr, err := cmd.StderrPipe()
+		defer stdout.Close()
+		stderr, stderrW, err := os.Pipe()
 		if err != nil {
+			stdoutW.Close()
 			return 0, err
 		}
-		if err := cmd.Start(); err != nil {
+		defer stderr.Close()
+		cmd.Stdout, cmd.Stderr = stdoutW, stderrW
+		err = cmd.Start()
+		stdoutW.Close()
+		stderrW.Close()
+		if err != nil {
 			return 0, err
 		}
 		stdin = in
-		copies.Add(2)
-		go func() { defer copies.Done(); out.stream(FrameStdout, stdout) }()
-		go func() { defer copies.Done(); out.stream(FrameStderr, stderr) }()
+		copies = append(copies, startCopy(stdout, func(r io.Reader) { out.stream(FrameStdout, r) }),
+			startCopy(stderr, func(r io.Reader) { out.stream(FrameStderr, r) }))
 	}
 	pgid := cmd.Process.Pid
 	exited := make(chan struct{})
@@ -627,15 +614,12 @@ func (s *Server) runAttached(r *http.Request, cmd *exec.Cmd, er ExecRequest, out
 			}
 		}
 	}()
-	if ptmx == nil {
-		// Pipe readers must reach EOF before Wait closes them.
-		copies.Wait()
-	}
 	err := cmd.Wait()
 	close(exited)
-	if ptmx != nil {
-		// The master reads EIO once the last slave holder is gone; finish draining first.
-		copies.Wait()
+	// The output ends once its last holder is gone, which a process left behind can put off for good.
+	until := time.Now().Add(drainWait)
+	for _, c := range copies {
+		c.wait(r.Context(), until)
 	}
 	return exitCode(cmd, err)
 }

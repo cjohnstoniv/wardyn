@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/recording"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -1000,8 +1002,8 @@ func (a handBackDuringTakeOver) TakeOver(ctx context.Context, id uuid.UUID, hold
 }
 
 // TestTakeover_AHandBackDuringTheTakeOverEndsItsGap: a pause the take over writes after a hand back already
-// committed is ended at once, so no desktop hold outlives the hand back and the trail's last recording row is a
-// resume.
+// committed is ended at once, so no desktop hold outlives the hand back. The take over writes no recording.resume:
+// the hand back's request writes the gap's one row.
 func TestTakeover_AHandBackDuringTheTakeOverEndsItsGap(t *testing.T) {
 	f := newTakeoverFixture(t, true)
 	ast := f.srv.cfg.Store.(*authzStore)
@@ -1019,13 +1021,138 @@ func TestTakeover_AHandBackDuringTheTakeOverEndsItsGap(t *testing.T) {
 	if f.srv.desktopRecs.holds(f.run, takeoverHold(id)) {
 		t.Fatal("the take over's desktop hold outlived a hand back that committed first")
 	}
-	var last string
 	for _, row := range takeoverRows(t, f.audit) {
-		if strings.HasPrefix(row[0], "recording.") {
-			last = row[0]
+		if strings.HasPrefix(row[0], "recording.resume") {
+			t.Fatalf("the take over wrote the hand back's recording.resume: rows %v", takeoverRows(t, f.audit))
 		}
 	}
-	if last != "recording.resume/system:wardyn" {
-		t.Fatalf("last recording row = %q, want recording.resume (rows %v)", last, takeoverRows(t, f.audit))
+}
+
+// handBackOnAnotherReplica starts a hand back request as soon as a take over commits.
+type handBackOnAnotherReplica struct {
+	takeoverApprovals
+	handBack func()
+}
+
+func (a handBackOnAnotherReplica) TakeOver(ctx context.Context, id uuid.UUID, holder string) (types.ApprovalRequest, string, error) {
+	got, prev, err := a.takeoverApprovals.TakeOver(ctx, id, holder)
+	go a.handBack()
+	return got, prev, err
+}
+
+// lateBeginRecorder holds a takeover.begin row back for a while, or until a takeover.close is recorded before it.
+type lateBeginRecorder struct{ *recRecorder }
+
+func (r lateBeginRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	if ev.Action == "takeover.begin" {
+		closed := func(ev types.AuditEvent) bool { return ev.Action == "takeover.close" }
+		for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end) && !slices.ContainsFunc(r.snapshot(), closed); {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	return r.recRecorder.Record(ctx, ev)
+}
+
+// TestTakeover_AHandBackRecordsAfterTheTakeOver: a hand back that commits while the take over is still writing its
+// rows waits for them, so the trail reads begin, pause, one resume, close.
+func TestTakeover_AHandBackRecordsAfterTheTakeOver(t *testing.T) {
+	f := newTakeoverFixture(t, true)
+	f.srv.cfg.Audit = lateBeginRecorder{f.audit}
+	id := f.seed(types.ApprovalHumanTakeover, types.ApprovalPending, "")
+	handedBack := make(chan int, 1)
+	f.srv.cfg.Approvals = handBackOnAnotherReplica{f.aap, func() {
+		handedBack <- doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/hand-back", f.owner, "").Code
+	}}
+	if w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/take-over", f.owner, ""); w.Code != http.StatusOK {
+		t.Fatalf("take over: %d %s", w.Code, w.Body.String())
+	}
+	if code := <-handedBack; code != http.StatusOK {
+		t.Fatalf("hand back = %d, want 200", code)
+	}
+	var got []string
+	for _, row := range takeoverRows(t, f.audit) {
+		got = append(got, strings.SplitN(row[0], "/", 2)[0])
+	}
+	if want := []string{"takeover.begin", "recording.pause", "recording.resume", "takeover.close"}; !slices.Equal(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
+	}
+}
+
+// slowSlotLocker gives a take over's turn a lock connection only after slot, then finds the lock held for as long as
+// it may wait, as the Postgres locker does under both kinds of load. cut is set when the caller's context ended that
+// wait before the lock's own did.
+type slowSlotLocker struct {
+	db.Locker
+	slot time.Duration
+	cut  bool
+}
+
+func (l *slowSlotLocker) Lock(ctx context.Context, k db.LockKey, wait time.Duration) (context.Context, func(), error) {
+	if k.Class != db.TakeoverLockClass {
+		return l.Locker.Lock(ctx, k, wait)
+	}
+	time.Sleep(l.slot)
+	select {
+	case <-ctx.Done():
+		l.cut = true
+	case <-time.After(wait):
+	}
+	return ctx, nil, db.ErrLockBusy
+}
+
+// TestTakeover_AHandBackWaitsOnceForItsTurn: a hand back waits takeoverTurnWait in all, for a lock connection and for
+// the lock together, then goes on without its turn and records its rows.
+func TestTakeover_AHandBackWaitsOnceForItsTurn(t *testing.T) {
+	was := takeoverTurnWait
+	takeoverTurnWait = 400 * time.Millisecond
+	t.Cleanup(func() { takeoverTurnWait = was })
+	f := newTakeoverFixture(t, true)
+	l := &slowSlotLocker{Locker: db.NewLocalLocker(), slot: 200 * time.Millisecond}
+	f.srv.locks.override = l
+	id := f.seed(types.ApprovalHumanTakeover, types.ApprovalApproved, takeoverOwnerSub)
+	if w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/hand-back", f.owner, ""); w.Code != http.StatusOK {
+		t.Fatalf("hand back: %d %s", w.Code, w.Body.String())
+	}
+	if !l.cut {
+		t.Fatal("the wait for the lock did not count the wait for its connection")
+	}
+	if rows := takeoverRows(t, f.audit); len(rows) != 2 || !strings.HasPrefix(rows[1][0], "takeover.close/") {
+		t.Fatalf("rows = %v, want recording.resume then takeover.close", rows)
+	}
+}
+
+// slowReleaseLocker gives a take over's turn at once and takes its time to take it back: until free is closed, or two
+// seconds, which late notes.
+type slowReleaseLocker struct {
+	db.Locker
+	free chan struct{}
+	late atomic.Bool
+}
+
+func (l *slowReleaseLocker) Lock(ctx context.Context, k db.LockKey, wait time.Duration) (context.Context, func(), error) {
+	if k.Class != db.TakeoverLockClass {
+		return l.Locker.Lock(ctx, k, wait)
+	}
+	return ctx, func() {
+		select {
+		case <-l.free:
+		case <-time.After(2 * time.Second):
+			l.late.Store(true)
+		}
+	}, nil
+}
+
+// TestTakeover_AHandBackDoesNotWaitToGiveItsTurnBack: the recording resumes and the hand back answers while its turn
+// is still being given back.
+func TestTakeover_AHandBackDoesNotWaitToGiveItsTurnBack(t *testing.T) {
+	f := newTakeoverFixture(t, true)
+	l := &slowReleaseLocker{Locker: db.NewLocalLocker(), free: make(chan struct{})}
+	f.srv.locks.override = l
+	id := f.seed(types.ApprovalHumanTakeover, types.ApprovalApproved, takeoverOwnerSub)
+	w := doSSO(t, f.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/hand-back", f.owner, "")
+	close(l.free)
+	f.srv.bg.Wait()
+	if w.Code != http.StatusOK || l.late.Load() {
+		t.Fatalf("hand back: %d, waited for its turn's end %v; want 200 and no wait", w.Code, l.late.Load())
 	}
 }

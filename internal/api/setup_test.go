@@ -697,22 +697,25 @@ func TestSetupStatus_MemberRunnerCarriesOnlyTheKubernetesBit(t *testing.T) {
 	}
 }
 
-// features.mac_window is the site config's window switch, kept for members (the console hides the New Run
-// window option on it) and absent from the body unless an explicit true is stored.
+// features.mac_window says whether the site config allows the window, kept for members (the console hides the New Run
+// window option on it): absent from the body unless an explicit true is stored and no desktop watermark is required.
 func TestSetupStatus_MacWindowFeature(t *testing.T) {
 	on, off := true, false
 	for name, tc := range map[string]struct {
 		mac  *types.SiteMacOSVM
+		mark *types.SiteDesktopWatermark
 		want bool
 	}{
-		"no macos_vm block": {nil, false},
-		"absent switch":     {&types.SiteMacOSVM{MaxBaseAgeDays: 7}, false},
-		"explicit false":    {&types.SiteMacOSVM{AllowAttendedWindow: &off}, false},
-		"explicit true":     {&types.SiteMacOSVM{AllowAttendedWindow: &on}, true},
+		"no macos_vm block":      {nil, nil, false},
+		"absent switch":          {&types.SiteMacOSVM{MaxBaseAgeDays: 7}, nil, false},
+		"explicit false":         {&types.SiteMacOSVM{AllowAttendedWindow: &off}, nil, false},
+		"explicit true":          {&types.SiteMacOSVM{AllowAttendedWindow: &on}, nil, true},
+		"watermark not required": {&types.SiteMacOSVM{AllowAttendedWindow: &on}, &types.SiteDesktopWatermark{}, true},
+		"watermark required":     {&types.SiteMacOSVM{AllowAttendedWindow: &on}, &types.SiteDesktopWatermark{Required: true}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			cfg := baseTestConfig(h, &integStore{govEscapeStore: newGovEscapeStore(&capStore{}), site: types.SiteConfig{MacOSVM: tc.mac}})
+			cfg := baseTestConfig(h, &integStore{govEscapeStore: newGovEscapeStore(&capStore{}), site: types.SiteConfig{MacOSVM: tc.mac, DesktopWatermark: tc.mark}})
 			cfg.Runner = &fakeRunner{}
 			cfg.Secrets = &memSecrets{m: map[string][]byte{}}
 			cfg.OIDC = &oidc.Authenticator{}

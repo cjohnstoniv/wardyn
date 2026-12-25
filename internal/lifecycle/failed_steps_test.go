@@ -25,6 +25,15 @@ func TestWithFailedStepsLeavesTheCallersMapAlone(t *testing.T) {
 	}
 }
 
+// The reaper reports a failed sandbox stop as teardown_error, which is the same step.
+func TestWithFailedStepsNamesTheReapersSandboxStop(t *testing.T) {
+	out := lifecycle.WithFailedSteps(map[string]any{"teardown_error": "Stop sandbox"})
+	want := []map[string]string{{"step": "sandbox_teardown", "reason": "Stop sandbox"}}
+	if !reflect.DeepEqual(out["failed_steps"], want) || out["teardown_error"] != "Stop sandbox" {
+		t.Errorf("WithFailedSteps = %v; want the key kept and failed_steps %v", out, want)
+	}
+}
+
 // A PAT revoke still pending is not a failed step: the cascade treats a row with only that key as no failure.
 func TestWithFailedStepsDoesNotCountAPendingPATRevoke(t *testing.T) {
 	out := lifecycle.WithFailedSteps(map[string]any{"pat_revoke_pending": 2, "broker_error": "down"})

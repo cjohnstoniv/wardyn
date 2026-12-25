@@ -615,8 +615,7 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	// Normalize BEFORE validating, so what validateSiteConfig passes is exactly
 	// what gets stored: {} becomes an absent key, base URLs get their canonical
 	// lowercase-host/no-trailing-slash form.
-	cfg.WorkspaceProviders = normalizeWorkspaceProviders(cfg.WorkspaceProviders)
-	cfg.AgentProviders = normalizeAgentProviders(cfg.AgentProviders)
+	cfg.WorkspaceProviders, cfg.AgentProviders = normalizeWorkspaceProviders(cfg.WorkspaceProviders), normalizeAgentProviders(cfg.AgentProviders)
 	if refuseReceivedHeaderNames(w, cfg.ModelProviders, "invalid site config: ") {
 		return
 	}
@@ -744,6 +743,7 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, r, modelProviderPurgeFailedMsg, err)
 		return
 	}
+	cfg, droppedMarks := dropUnapprovedMarks(cfg, existing.ModelProviders)
 	saved, err := s.putSiteConfigGrants(r.Context(), cfg, plan.change)
 	if writeSiteConfigSaveError(w, r, err) {
 		return
@@ -763,7 +763,7 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	auditSiteRecording(datum, saved.Recording, present["recording"])
 	auditSiteBlocks(datum, existing, saved, present)
 	auditSiteBranding(datum, present["branding"], saved.Branding, siteLogo, logoErr != nil, logoPending)
-	auditProviderBlocks(datum, saved, invalidated)
+	auditProviderBlocks(datum, saved, invalidated, droppedMarks)
 	auditServiceGrantCleanup(datum, cleanup)
 	// Only when the body NAMED the block — see the count above.
 	if narrowed != nil {
@@ -927,7 +927,10 @@ const siteConfigAppliesFromNextDispatch = "next_dispatch"
 // auditProviderBlocks adds the provider blocks to a site_config.write datum,
 // each only once its block exists, so a deployment without one writes the row
 // it always wrote.
-func auditProviderBlocks(datum map[string]any, saved types.SiteConfig, invalidated int) {
+func auditProviderBlocks(datum map[string]any, saved types.SiteConfig, invalidated int, droppedMarks []string) {
+	if len(droppedMarks) > 0 {
+		datum["assistant_marks_dropped"] = droppedMarks
+	}
 	if saved.ModelProviders != nil {
 		datum["model_providers"] = enabledModelProviderCount(saved)
 	}

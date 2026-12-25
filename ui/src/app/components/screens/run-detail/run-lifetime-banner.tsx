@@ -18,7 +18,7 @@ import type { ApprovalRequest, RunDetail } from "../../../lib/types";
 import { isTerminalRunState } from "../../../lib/types";
 import { audit as auditApi } from "../../../lib/api/audit";
 import { runs as runsApi } from "../../../lib/api/runs";
-import { getExpectedPrincipal } from "../../../lib/api/core";
+import { getExpectedPrincipal, waitEnded } from "../../../lib/api/core";
 import { absoluteTime, getErrorMessage } from "../../../lib/format";
 import { useOperator, usePrincipal } from "../../wardyn/operator-context";
 import { Button } from "../../ui/button";
@@ -146,6 +146,8 @@ export function RunLifetimeBanner({
     }
   };
 
+  // A run with no end has nothing to extend: an end of now plus a day would shorten its life.
+  const canExtend = !!run.ends_at;
   const extend = async (ms: number) => {
     setAction("extend");
     setFailure(null);
@@ -194,7 +196,10 @@ export function RunLifetimeBanner({
       toast.success(RL.ENDING(RL.toastRunName(run)));
       onChanged();
     } catch (err) {
-      setFailure(`${RL.COULDNT_END(RL.toastRunName(run))}: ${getErrorMessage(err)}`);
+      if (waitEnded(err)) {
+        toast.info(RL.END_RESULT_UNKNOWN);
+        onChanged();
+      } else setFailure(`${RL.COULDNT_END(RL.toastRunName(run))}: ${getErrorMessage(err)}`);
     } finally {
       setAction(null);
     }
@@ -271,9 +276,11 @@ export function RunLifetimeBanner({
                       {action === "revive" ? RL.REVIVING : RL.REVIVE}
                     </Button>
                   )}
-                  <Button size="sm" variant="outline" onClick={() => void extend(24 * 60 * 60 * 1000)} disabled={busy}>
-                    {RL.ENDS_EXTEND}
-                  </Button>
+                  {canExtend && (
+                    <Button size="sm" variant="outline" onClick={() => void extend(24 * 60 * 60 * 1000)} disabled={busy}>
+                      {RL.ENDS_EXTEND}
+                    </Button>
+                  )}
                 </>
               )}
               <Button size="sm" variant="outline" onClick={() => setConfirmEnd(true)} disabled={busy}>
@@ -288,9 +295,9 @@ export function RunLifetimeBanner({
     // ---- Lost (reboot / outage): kept, no network, Revive as the owner ----
     if (run.lost_reason === "reboot" || run.lost_reason === "outage") {
       const outage = run.lost_reason === "outage";
-      // M4 (PR #1317 review): no k8s revive in 0.8 (L6) — a node-restarted run
-      // keeps only what a drive holds, and there is nothing here to revive.
-      const k8s = run.runner_target === "k8s";
+      // A node restart on Kubernetes keeps only what a drive holds, so there is nothing to revive. A run lost
+      // to an outage there keeps its agent pod and can be.
+      const k8s = !outage && run.runner_target === "k8s";
       return (
         <Banner data-testid="run-lifetime-lost" tone="danger" title={RL.LOST_TITLE} body={outage || k8s ? undefined : run.ends_at ? RL.lostBody(weekdayClock(run.ends_at)) : undefined}>
           {k8s ? (
@@ -308,17 +315,16 @@ export function RunLifetimeBanner({
           )}
           {canAct && (
             <div className="mt-2.5 flex flex-wrap gap-2">
-              {/* F18 (PR #1317 round-2 review): no revive on k8s in 0.8 (L6) —
-                  Revive/Extend stay Docker-only, but the owner can still End
-                  the run either way. */}
               {!k8s && (
                 <>
                   <Button size="sm" onClick={() => void revive()} disabled={busy}>
                     {action === "revive" ? RL.REVIVING : RL.REVIVE}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => void extend(24 * 60 * 60 * 1000)} disabled={busy}>
-                    {RL.ENDS_EXTEND}
-                  </Button>
+                  {canExtend && (
+                    <Button size="sm" variant="outline" onClick={() => void extend(24 * 60 * 60 * 1000)} disabled={busy}>
+                      {RL.ENDS_EXTEND}
+                    </Button>
+                  )}
                 </>
               )}
               <Button size="sm" variant="outline" onClick={() => setConfirmEnd(true)} disabled={busy}>

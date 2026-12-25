@@ -267,7 +267,7 @@ func (p *Proxy) forwardBrokeredGit(w http.ResponseWriter, r *http.Request, host,
 		return nil, false
 	}
 
-	outReq, err := http.NewRequestWithContext(
+	outReq, err := newForwardRequest(
 		context.WithValue(r.Context(), vettedIPKey{}, target),
 		r.Method, upstream, reqBody)
 	if err != nil {

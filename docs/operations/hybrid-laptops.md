@@ -51,7 +51,7 @@
 - `via_org` does not carry an MCP server's header credential: a run whose MCP server uses one the organisation shares is refused on your runner (`placement_credential`).
 - An MCP server or Bedrock provider that sends your organisation's run identity runs only on the organisation's remote-hosted runners: no runner relays its token mint.
 - A run carrying one is refused on any runner, your own or your organisation's self-hosted one, at Review, preflight and create (`placement_credential`), naming every such server or provider. A key or `custom_endpoint` provider sending it is named the same way.
-- An admin can set a credential class to `runner_resident` with a `require_posture` (`mdm_managed`, `disk_encrypted`, `os_min`).
+- An admin can set a credential class to `runner_resident` with a `require_posture` (`mdm_managed`, `disk_encrypted`, `os_min`). It is judged once the run has its runner: a laptop that misses it ends the run at dispatch.
 - A claimed laptop runner's trust class is `personal`. A security operator can mark it `managed_device` (`wardyn runner trust <runner-id> managed_device --reason "<why>"`, held for a second person under four-eyes); the runner itself never sets it.
 - The delivery policy's `by_trust` sets a class's mode for one trust class, so `runner_resident` can be limited to `managed_device` runners. `via_org` is never set per trust class.
 - The runner reports its posture when it connects and again when it changes. A root-owned posture file from your MDM wins over the runner's own probe: `/etc/wardyn/posture.json` on Linux and `/Library/Application Support/Wardyn/posture.json` on macOS.
@@ -103,6 +103,7 @@ Not checked: an MDM device certificate, Apple Managed Device Attestation, or a T
 `runners.machine_kind_denials` (super admin, `PUT /api/v1/runners/settings`, API only) lists pairs of a trust class and a machine kind (`container`, `linux_vm`, `macos_vm`) that a new local run on a registered runner may not use.
 
 - The list only denies. It never admits what a built-in rule refuses.
+- Writing site config on a rolled-back release that does not know the list clears it. Set it again after upgrading again.
 - It is judged for a new run at create, at the queue's start and at dispatch, never at revive.
 - A pool places the run on a class that admits it. Denied everywhere, the answer is `placement_denied`.
 - With a list set, a runner of no known trust class takes no new run.
@@ -302,6 +303,7 @@ Drive roots:
 4. As that person, run `wardyn-runnerd register --org <url> --token-file <file>`, then `launchctl kickstart gui/$(id -u)/com.wardyn.runnerd.managed` (or log out and in).
 5. The person claims the runner as usual, then runs `wardyn login <url>` once (`setup` does that itself).
 
+- **An upgrade restarts the runner only for the person at the console.** Anyone else logged in (fast user switching) keeps running the old one until they log out and in, or run `launchctl kickstart -k gui/$(id -u)/com.wardyn.runnerd.managed` themselves.
 - **Without MDM** install the package, then run [`wardyn runner setup`](../runner-registration.md#wardyn-runner-setup), or `wardyn-runnerd setup --token-file <file>` (`--org <url>` without a profile).
   - `setup` stops the managed agent, writes the agent `com.wardyn.runnerd` in the person's own `~/Library/LaunchAgents`, and the managed agent stays idle. `serve` also takes a lock in the runner state directory, so a second `serve` for one identity exits with a message.
 - Logs go to `~/Library/Logs/wardyn/runnerd.log` either way; `serve --log-file` rotates it at 10 MiB, keeping `.1` to `.3`. A crash goes to `runnerd.crash.log` beside it. `serve` moves a crash log over 1 MiB to `runnerd.crash.log.1` when it starts, so the log is bounded at each start, not held to a hard cap.
@@ -402,6 +404,7 @@ What happens:
 - On Kubernetes, a pass back after the agent has exited reads the folder from the sandbox's main container. That
   container sees the folder only on a volume it shares with the agent, such as the work folder (`/home/agent/work`)
   of a run with a disk size (`disk_mib`), or a drive. Anywhere else no pass runs, and the run records why.
+  - The same holds where the two containers have different volumes mounted at or below the folder.
 - A Kubernetes runner older than 0.11.0 sends that pass to the agent's ended container, where it does not start.
 - On Kubernetes the first copy in, before the agent starts, has the same rule: a folder on none of those volumes fails
   its first sync, and the agent is not started. That holds whatever the run's `data_out` rule or `deny_pull`. A

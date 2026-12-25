@@ -672,6 +672,53 @@ func TestADORedeem_RotationIsPersistedWhenTheResponseNamesNoScope(t *testing.T) 
 	}
 }
 
+// maskFailsFirst fails the first left registrations of a renewed credential, with err.
+type maskFailsFirst struct {
+	gapCovMaskBackend
+	left, calls int
+	err         error
+}
+
+func (b *maskFailsFirst) PutGlobal(int64, string, string, []secretmask.GlobalPut, bool, time.Time) error {
+	b.calls++
+	if b.calls <= b.left {
+		return b.err
+	}
+	return nil
+}
+
+// TestADORedeem_RetriesTheMaskingWrite: a masking write that fails and then works costs nobody a sign-in, one that
+// keeps failing hands out no token, and an erased owner's is not tried again.
+func TestADORedeem_RetriesTheMaskingWrite(t *testing.T) {
+	down := errors.New("mask store down")
+	for name, tc := range map[string]struct {
+		left, calls int
+		err, want   error
+	}{
+		"fails twice":   {2, 3, down, nil},
+		"keeps failing": {9, 3, down, ErrADOEntraUnavailable},
+		"owner erased":  {9, 1, secretmask.ErrErased, ErrADOEntraUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newADOFixture(t)
+			subject := f.fake.Subject()
+			if w := f.capture(t, subject); w.Code != http.StatusFound {
+				t.Fatalf("capture: status %d body %q", w.Code, w.Body.String())
+			}
+			before, _ := f.stored(t, subject)
+			b := &maskFailsFirst{left: tc.left, err: tc.err}
+			f.srv.cfg.MaskRegistry.SetBackend(b)
+			access, err := f.srv.RedeemADOEntraAccess(context.Background(), f.cfg, subject, f.cfg.Scopes)
+			if !errors.Is(err, tc.want) || (err == nil) != (access.AccessToken != "") || b.calls != tc.calls {
+				t.Fatalf("redeem: err = %v, token %v, %d masking writes; want %v and %d writes", err, access.AccessToken != "", b.calls, tc.want, tc.calls)
+			}
+			if after, _ := f.stored(t, subject); (after.RefreshToken != before.RefreshToken) != (tc.want == nil) {
+				t.Errorf("rotation stored = %v, want %v", after.RefreshToken != before.RefreshToken, tc.want == nil)
+			}
+		})
+	}
+}
+
 // TestADORedeem_OneRefreshAtATimePerOwner: the refresh token rotates, so two
 // concurrent redemptions that both read the pre-rotation blob would spend the
 // same token twice and one would be told its perfectly good credential is dead.

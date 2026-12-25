@@ -122,6 +122,14 @@ func TestLocalResident_DispatchAndReviveDoorsJudgeTheFloorAndPosture(t *testing.
 	f.srv.cfg.Store = st
 	want("dispatch, posture unmet", dispatch(), placement.ReasonRunnerPostureUnmet)
 	want("revive, posture unmet", revive(env), placement.ReasonRunnerPostureUnmet)
+
+	// Create has no runner to judge, so the same requirement is left to the doors above.
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(utCtx("user", "", nil))
+	_, ref := f.srv.localPlacementRefusal(r, createRunRequest{Placement: placement.Local}, true, types.ResolvedRunnerPool{}, []types.RunnerTrustClass{types.RunnerTrustPersonal}, nil,
+		types.RunPolicySpec{EligibleGrants: []types.GrantSpec{env.Spec}}, governanceCeiling{}, runComponents{}, nil, nil, composer.Baseline{})
+	if ref != nil {
+		t.Errorf("create, no runner chosen: %d %+v, want admitted", ref.status, ref.body)
+	}
 }
 
 // Every LocalEligibility door reads the delivery policy once, through

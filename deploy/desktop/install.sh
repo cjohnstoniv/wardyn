@@ -13,10 +13,10 @@
 #      key is left alone, because re-minting orphans every secret encrypted
 #      under the old one.
 #   3. Registers the periodic converge job with the platform init system,
-#      pointed at wardyn-desktop.sh at ITS PRESENT location — i.e. wherever
-#      this installer bundle was placed on disk (a pkg/deb payload, or a manual
-#      checkout). That location becomes the permanent install path; moving it
-#      afterward needs a re-run of this step.
+#      pointed at wardyn-desktop.sh where this bundle is (a pkg/deb payload), or,
+#      when another account can write to it there (a checkout in a home
+#      directory), at a root-owned copy under /etc/wardyn/bundle. Moving or
+#      updating the bundle afterward needs a re-run of this step.
 #
 #        macOS   com.wardyn.daemon.plist -> launchd (RunAtLoad + StartInterval)
 #        Linux   wardyn.service + wardyn.timer -> systemd (OnBootSec +
@@ -91,6 +91,28 @@ MANAGED_DIR="/etc/wardyn"
 AGE_FILE="${MANAGED_DIR}/age.key"
 # Holds the image an unfinished mint used; wardyn-desktop.sh retries the mint while it is there.
 MINT_PENDING="${MANAGED_DIR}/age.key.pending"
+BUNDLE_COPIES="${MANAGED_DIR}/bundle"  # holds what the converge job runs when the bundle itself is not root's alone
+
+# One run at a time: a second one would remove the bundle copy the first has just registered. Same scheme as the root
+# install.sh, and for the same reason: macOS has no flock(1). A run first leaves a file named after its process, then
+# looks for others, so of two that start together neither can miss the other. A killed run's file counts only while
+# that process exists and still has the program name written in it. Boot empties this directory, and --purge spares it.
+run_name() { ps -p "$1" -o comm= 2>/dev/null || true; }
+RUN_FILES="/var/run/wardyn-desktop-install"
+run_name "$$" > "${RUN_FILES}.$$" || { echo "install.sh: could not write ${RUN_FILES}.$$" >&2; exit 1; }
+trap 'rm -f "${RUN_FILES}.$$"' EXIT
+for other in "${RUN_FILES}".*; do
+  pid="${other##*.}"
+  [ "${pid}" != "$$" ] || continue
+  was="$(cat "${other}" 2>/dev/null)" || was=""
+  now="$(run_name "${pid}")"
+  if { [ -n "${now}" ] || kill -0 "${pid}" 2>/dev/null; } \
+     && { [ -z "${was}" ] || [ -z "${now}" ] || [ "${was}" = "${now}" ]; }; then
+    echo "install.sh: another run of this installer (process ${pid}) is working on this device. Let it finish, then run this again." >&2
+    exit 1
+  fi
+  rm -f "${other}"
+done
 
 # ── uninstall ──────────────────────────────────────────────────────────────
 # Plain uninstall KEEPS /etc/wardyn/age.key and the Postgres volume, matching
@@ -160,6 +182,7 @@ if [ "${MODE}" = "uninstall" ]; then
       echo "  The converge job is already unregistered, so nothing will update it." >&2
       exit 1
     fi
+    rm -rf "${BUNDLE_COPIES}"
     echo "==> Kept ${MANAGED_DIR} (age.key + the MDM envelope) and the Postgres volume."
     echo "    Re-running install.sh recovers this device. Use --purge to destroy them."
   fi
@@ -236,6 +259,31 @@ else
   [ -d /etc/logrotate.d ] && [ -f "${SCRIPT_DIR}/wardyn.logrotate.conf" ] && install -m 0644 "${SCRIPT_DIR}/wardyn.logrotate.conf" /etc/logrotate.d/wardyn
 fi
 
+# The converge job runs these files as root every 300s, so no other account may write them or replace a directory above.
+bundle_is_roots() { # DIR
+  local d
+  d="$(cd "$1" && pwd -P)" || return 1
+  [ -z "$(find -L "${d}/deploy/desktop" "${d}/deploy/compose" "${d}/scripts/lib" \( ! -user 0 -o -perm -020 -o -perm -002 \) 2>&1 | head -1)" ] || return 1
+  while :; do
+    [ -z "$(find "${d}" -prune \( ! -user 0 -o -perm -020 -o -perm -002 \) 2>&1)" ] || return 1
+    [ "${d}" != / ] || return 0
+    d="$(dirname "${d}")"
+  done
+}
+if ! bundle_is_roots "${REPO_ROOT}"; then
+  # Each run makes a new copy. The one the job runs now stays until the job is registered with the new one.
+  (umask 022; mkdir -p "${BUNDLE_COPIES}")
+  BUNDLE_COPY="$(mktemp -d "${BUNDLE_COPIES}/XXXXXXXX")"
+  echo "==> Another account can write to ${REPO_ROOT}, so the converge job runs a root-owned copy, ${BUNDLE_COPY}. Re-run install.sh after you update this one."
+  chmod 0755 "${BUNDLE_COPY}"
+  mkdir -m 0755 "${BUNDLE_COPY}/deploy" "${BUNDLE_COPY}/scripts"
+  cp -RLp "${REPO_ROOT}/deploy/desktop" "${REPO_ROOT}/deploy/compose" "${BUNDLE_COPY}/deploy/"
+  cp -RLp "${REPO_ROOT}/scripts/lib" "${BUNDLE_COPY}/scripts/"
+  chown -R 0:0 "${BUNDLE_COPY}"
+  chmod -R go-w "${BUNDLE_COPY}"
+  WARDYN_DESKTOP_SH="${BUNDLE_COPY}/deploy/desktop/wardyn-desktop.sh"
+fi
+
 MINTED=1
 if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then
   echo "==> ${AGE_FILE} already exists — leaving it alone (a re-mint orphans every secret encrypted under the old key)"
@@ -244,40 +292,22 @@ else
   # Same mechanism scripts/up.sh and scripts/setup.sh use: `wardynd -gen-age-key`
   # needs no DSN and exits immediately, so no separate build is needed here.
   #
-  # This is NOT the image the fleet then runs: wardyn.env pins
-  # WARDYN_WARDYND_IMAGE by DIGEST (wardyn.env.example), while the default here
-  # is the CONTINUOUS main-tip tag :latest that
-  # .github/workflows/publish-image.yml pushes after CI passes on main and
-  # signs by digest AFTER pushing it (keyless; the identity is in docs/VERIFY.md
-  # "The continuous lane"). Nothing in this lane verifies that signature,
-  # :latest can move, and this lane has no SBOM or provenance. Signing began at
-  # a4c27fa26 (2026-08-26), so earlier :sha-* tags are unsigned. Enrolment
-  # therefore pulls and runs unverified main-tip code as root, once, on this
-  # device. A fleet that will not accept that resolves a digest, verifies THAT
-  # digest with the publish-image.yml identity, and passes it via
-  # WARDYN_INSTALL_IMAGE (or uses the release digest it already pins in the
-  # envelope, or its corporate mirror of it) — see docs/DESKTOP.md "The install
-  # lane".
-  IMG="${WARDYN_INSTALL_IMAGE:-ghcr.io/cjohnstoniv/wardynd:latest}"
-  # Say it at the console, not only in this comment: the comment is read by
-  # whoever edits the installer, and the person who needs this is whoever RUNS
-  # it. Nothing in the repo gated this call site — scripts/check-image-pins.sh
-  # covers Dockerfile FROMs and deploy/compose/*.yaml only, so a `docker run` in
-  # a shell script is outside every pin gate by design.
+  # This runs before MDM has delivered an envelope, so there is no pin to read.
+  # The default is the release this bundle is, a tag main's builds never move.
+  # Its signature is not checked here: a fleet passes the digest it verified,
+  # or its mirror's ref, in WARDYN_INSTALL_IMAGE (docs/DESKTOP.md "What the
+  # enrolment mint pulls").
+  IMG="${WARDYN_INSTALL_IMAGE:-${WARDYN_RELEASE_WARDYND_IMAGE}}"
+  # Said at the console because no pin gate covers a `docker run` in a script.
   case "${IMG}" in
     *@sha256:*) ;;
     *)
       echo "install.sh: WARNING — ${IMG} is a MUTABLE tag, not a digest." >&2
       echo "  This step runs that image AS ROOT to mint ${AGE_FILE}, the only" >&2
-      echo "  identity that can decrypt this device's secret store. The default is" >&2
-      echo "  the CONTINUOUS main-tip tag publish-image.yml pushes after CI passes." >&2
-      echo "  It signs it by digest after pushing, but nothing in this lane verifies that signature;" >&2
-      echo "  :latest can move, and this lane has no SBOM or provenance. Resolve a" >&2
-      echo "  digest, verify THAT digest with the publish-image.yml identity" >&2
-      echo "  (docs/VERIFY.md 'The continuous lane'), or" >&2
-      echo "  use the digest wardyn.env already pins for WARDYN_WARDYND_IMAGE:" >&2
+      echo "  identity that can decrypt this device's secret store, and" >&2
+      echo "  nothing in this lane verifies that signature. Verify a digest" >&2
+      echo "  (docs/VERIFY.md), or use the one wardyn.env pins for WARDYN_WARDYND_IMAGE:" >&2
       echo "    sudo WARDYN_INSTALL_IMAGE=ghcr.io/cjohnstoniv/wardynd@sha256:<digest> ./install.sh" >&2
-      echo "  See docs/DESKTOP.md 'The install lane'." >&2
       ;;
   esac
   # Refuse LOUDLY on an unreachable daemon rather than let `docker run` fail
@@ -309,16 +339,18 @@ fi
 [ "${MINTED}" = 1 ] || { printf '%s\n' "${IMG}" > "${MINT_PENDING}"; chmod 0644 "${MINT_PENDING}"; }
 # Looked at after the marker is written: a converge job may have minted the key meanwhile, and a marker left beside a
 # key would let the job replace that key if it were ever lost.
-if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PENDING}"; fi
+# With the key saved, a temporary a killed mint left beside it (wardyn_mint_age_key) is only a second copy.
+if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then MINTED=1; rm -f "${MINT_PENDING}" "${AGE_FILE}".tmp.??????; fi
 
 if [ "${OS}" = "Darwin" ]; then
   echo "==> Registering ${PLIST_DEST}"
-  sed "s#__WARDYN_DESKTOP_SH__#${WARDYN_DESKTOP_SH}#" "${PLIST_TEMPLATE}" > "${PLIST_DEST}"
-  chmod 0644 "${PLIST_DEST}"
+  sed "s#__WARDYN_DESKTOP_SH__#${WARDYN_DESKTOP_SH}#" "${PLIST_TEMPLATE}" > "${PLIST_DEST}.new"
+  chmod 0644 "${PLIST_DEST}.new"
   # root:wheel is macOS-only — Debian and Ubuntu have no `wheel` group, so this
   # is a HARD FAILURE under `set -euo pipefail` rather than a cosmetic
   # difference. It is why this whole block is platform-branched.
-  chown root:wheel "${PLIST_DEST}"
+  chown root:wheel "${PLIST_DEST}.new"
+  mv -f "${PLIST_DEST}.new" "${PLIST_DEST}"  # whole, so an interrupted run leaves the job as it was
 
   # Idempotent (re)load: bootout is a no-op (ignore its failure) if not
   # currently loaded — same "safe to run twice" posture as the rest of this
@@ -328,10 +360,11 @@ if [ "${OS}" = "Darwin" ]; then
   echo "==> com.wardyn.daemon loaded"
 else
   echo "==> Registering ${UNIT_DEST} + ${TIMER_DEST}"
-  sed "s#__WARDYN_DESKTOP_SH__#${WARDYN_DESKTOP_SH}#" "${UNIT_TEMPLATE}" > "${UNIT_DEST}"
+  sed "s#__WARDYN_DESKTOP_SH__#${WARDYN_DESKTOP_SH}#" "${UNIT_TEMPLATE}" > "${UNIT_DEST}.new"
   cp "${TIMER_TEMPLATE}" "${TIMER_DEST}"
-  chmod 0644 "${UNIT_DEST}" "${TIMER_DEST}"
-  chown root:root "${UNIT_DEST}" "${TIMER_DEST}"
+  chmod 0644 "${UNIT_DEST}.new" "${TIMER_DEST}"
+  chown root:root "${UNIT_DEST}.new" "${TIMER_DEST}"
+  mv -f "${UNIT_DEST}.new" "${UNIT_DEST}"  # whole, so an interrupted run leaves the job as it was
 
   systemctl daemon-reload
   # Enable the TIMER, not the service: the service is a oneshot the timer
@@ -340,6 +373,11 @@ else
   systemctl enable --now wardyn.timer
   echo "==> wardyn.timer enabled (next converge: systemctl list-timers wardyn.timer)"
 fi
+
+# The job is registered with WARDYN_DESKTOP_SH now, so every other copy is left over.
+for old in "${BUNDLE_COPIES}"/*; do
+  [ "${old}/deploy/desktop/wardyn-desktop.sh" -ef "${WARDYN_DESKTOP_SH}" ] || rm -rf "${old}"
+done
 
 if [ "${MINTED}" != 1 ]; then
   echo "install.sh: enrolment is INCOMPLETE — ${AGE_FILE} holds no key yet, for the reason above." >&2

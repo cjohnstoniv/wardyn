@@ -620,7 +620,7 @@ func (s *Server) adminRoutes(operatorOnly chi.Router, securityOps chi.Router) {
 // mountInternalRoutes is the internal sidecar surface: every route here is
 // authenticated by a run token (internalAuth), and the run is the token's.
 func (s *Server) mountInternalRoutes(r chi.Router) {
-	r.Use(s.mcpSandboxAuth, s.internalAuth)
+	r.Use(stampRaiseArrival, s.mcpSandboxAuth, s.internalAuth)
 	r.Post("/internal/decisions", s.handlePostDecision)
 	// A must-record send's reservation, from the run's proxy before it sends (internal_egress_reserve.go). Not a
 	// terminal-grace door: a run that is over reserves nothing.

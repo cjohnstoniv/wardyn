@@ -28,7 +28,7 @@ func startApprovalNotify(ctx context.Context, raw string, pool *pgxpool.Pool, re
 	if err != nil || cfg == nil {
 		return err
 	}
-	for _, w := range cfg.ExpiryWarnings(expiry) {
+	for _, w := range append(cfg.ExpiryWarnings(expiry), cfg.PlaintextWarnings()...) {
 		slog.Warn("wardynd: approval notify: " + w)
 	}
 	notify.SetActive(cfg, rec)
@@ -64,4 +64,12 @@ func notifyDeadAudit(pool *pgxpool.Pool, mask maskingRecorder, seal *auditSealSo
 		Append: store.InsertAuditEventTx,
 		Sink:   siem,
 	}
+}
+
+// sweptApprovalExpiry is the approval expiry the sweeper applies: 0 when its interval turns it off.
+func sweptApprovalExpiry(interval, after time.Duration) time.Duration {
+	if interval <= 0 {
+		return 0
+	}
+	return after
 }

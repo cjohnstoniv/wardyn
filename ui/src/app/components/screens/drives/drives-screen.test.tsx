@@ -66,7 +66,7 @@ vi.mock("../../../lib/api/directory", async () => {
 import { HttpError } from "../../../lib/api/core";
 import type { UserDriveListItem, UserDrivesSnapshot } from "../../../lib/api/drives";
 import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
-import { ACCESS_STATE, DRIVES, PEOPLE, PERM, PREVIEW } from "../../../lib/user-drives-copy";
+import { ACCESS_STATE, DRIVES, PEOPLE, PERM } from "../../../lib/user-drives-copy";
 import { OPERATOR_ONLY_REASON } from "../../wardyn/copy";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { DrivesScreen } from "./drives-screen";
@@ -271,7 +271,7 @@ describe("DrivesScreen — states", () => {
     // The server's {} → PREVIEW_NONE is the honest answer here, and the one an
     // admin checking their work came for: the button is never gated on there
     // being rows to match, only on there being claims to ask about.
-    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "wardyn.platform");
+    await userEvent.type(screen.getByLabelText(DRIVES.PREVIEW_CLAIMS), "wardyn.platform");
     const ask = screen.getByRole("button", { name: DRIVES.PREVIEW_CTA });
     expect(ask).not.toBeDisabled();
     await userEvent.click(ask);
@@ -541,8 +541,8 @@ describe("DrivesScreen — the re-home confirm dialog", () => {
   // ticket: UD-rehome U3
   it("a 409 on an edit opens the confirm dialog over the server's text, and confirming retries with ?confirm=rehome", async () => {
     const conflict =
-      'this drive is allocated to 2 subjects and this change re-homes them: backend "k8s_pvc_static" -> "k8s_pvc". Confirming is an API action, not a console one: re-send as PUT /drives/{id}?confirm=rehome.';
-    updateDriveMock.mockRejectedValueOnce(new HttpError(409, conflict));
+      'this drive is allocated to 2 subjects and this change re-homes them: backend "k8s_pvc_static" -> "k8s_pvc". To move them anyway, confirm in the console\'s drive editor or re-send as PUT /drives/{id}?confirm=rehome.';
+    updateDriveMock.mockRejectedValueOnce(new HttpError(409, conflict, "user_drive_rehome_invalid"));
     updateDriveMock.mockResolvedValueOnce(HOMES);
     renderScreen();
     await screen.findByText(HOMES.name);
@@ -561,8 +561,26 @@ describe("DrivesScreen — the re-home confirm dialog", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
+  it.each([
+    "user_drive_stale",
+    "user_drive_name_conflict",
+    "user_drive_slug_conflict",
+    "user_drive_home_namespace_conflict",
+    "user_drive_allocated_conflict",
+  ])("a 409 %s is a refusal, with nothing to confirm", async (reason) => {
+    updateDriveMock.mockRejectedValueOnce(new HttpError(409, "the server's sentence", reason));
+    renderScreen();
+    await screen.findByText(HOMES.name);
+    await userEvent.click(screen.getByRole("button", { name: `${DRIVES.EDIT} ${HOMES.name}` }));
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.SAVE_CTA }));
+
+    expect(await screen.findByText("the server's sentence")).toBeInTheDocument();
+    expect(screen.getByText(DRIVES.SAVE_REFUSED_TITLE)).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
   it("cancelling the confirm dialog saves nothing", async () => {
-    updateDriveMock.mockRejectedValueOnce(new HttpError(409, "this drive is allocated to 1 subject…"));
+    updateDriveMock.mockRejectedValueOnce(new HttpError(409, "this drive is allocated to 1 subject…", "user_drive_rehome_invalid"));
     renderScreen();
     await screen.findByText(HOMES.name);
     await userEvent.click(screen.getByRole("button", { name: `${DRIVES.EDIT} ${HOMES.name}` }));

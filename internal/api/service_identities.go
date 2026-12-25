@@ -422,6 +422,9 @@ func (s *Server) applyServiceIdentityUpdate(w http.ResponseWriter, r *http.Reque
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindServiceIdentity, changed.After.Principal(), "success", nil)
 	}
+	if changed.After.Sponsor != changed.Before.Sponsor {
+		s.sponsorsChanged()
+	}
 	// A suspended identity's live runs end now; a PATCH that suspends it again ends any a failure left. A
 	// hand-over to a new sponsor ends them the same way: no run started under the outgoing sponsor goes on
 	// under the incoming one. The change is committed, and the same hand-over again moves nothing and ends

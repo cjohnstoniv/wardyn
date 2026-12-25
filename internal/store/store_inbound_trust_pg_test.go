@@ -517,6 +517,13 @@ func TestPG_InboundTrust_RefusesPortalAudience(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.trust(t, "after-revoke", "ci-bot", func(in *types.InboundTrust) { in.Audience = aud })
+	// The other order: a portal may not take the audience of a trust that exists.
+	for _, d := range []types.Delegate{{IdPClientID: aud}, {IdPClientID: "portal-client", Audience: aud}} {
+		d.ID, d.Name, d.Group = uuid.New(), "late", "g"
+		if _, err := f.st.CreateDelegate(f.ctx, d, "wdp_"+uuid.NewString()); !errors.Is(err, store.ErrDelegateAudienceTrusted) {
+			t.Errorf("portal with client id %q and audience %q = %v; want ErrDelegateAudienceTrusted", d.IdPClientID, d.Audience, err)
+		}
+	}
 }
 
 func TestPG_InboundTrust_RefusesInactiveIdentity(t *testing.T) {

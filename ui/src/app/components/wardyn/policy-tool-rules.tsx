@@ -34,7 +34,7 @@ const EFFECT_TONE: Record<ToolEffect, string> = {
 // So the default row can state `hold` honestly whether or not the document
 // spells the rule out.
 //
-// A non-list `tool_rules` reads as no rules: parseSpec is a bare cast, so the
+// A non-list `tool_rules`, or an entry that is no rule (null), reads as no rules: parseSpec is a bare cast, so the
 // textarea can hand this a string or an object, and the section has to render
 // the refusal toolRulesProblem returns for it — throwing here would hit the
 // route's ErrorBoundary and take the operator's draft with it.
@@ -43,7 +43,7 @@ export function splitToolRules(rules: readonly ToolRule[] | undefined): {
   defaultEffect: ToolEffect;
   explicitDefault: boolean;
 } {
-  const all = Array.isArray(rules) ? rules : [];
+  const all: ToolRule[] = (Array.isArray(rules) ? rules : []).filter((r) => typeof r === "object" && r !== null);
   const fallback = all.find((r) => r.tool === TOOL_RULE_DEFAULT);
   return {
     named: all.filter((r) => r.tool !== TOOL_RULE_DEFAULT),

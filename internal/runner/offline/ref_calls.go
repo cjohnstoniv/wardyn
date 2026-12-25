@@ -6,6 +6,7 @@ package offline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -95,25 +96,34 @@ func (m *Manager) AttachRef(id uuid.UUID) string {
 
 // BeforeRefCall refuses any start, revive or agent execution without the
 // authenticated connection's live lease. Containment never needs permission.
-func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generation uuid.UUID) error {
+func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generation uuid.UUID) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	id, r, ok := m.findRef(ref)
+	defer func() {
+		if err != nil && ok && method == runnerwire.MethodReplaceProxy && m.proxyStopped(id, r) {
+			err = fmt.Errorf("%w: %w", runner.ErrProxyReplaceFailed, err) // the refusal does not leave the run a proxy
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !isContainmentMethod(method) {
 		if err := m.ensureDurable(); err != nil {
+			if ok && method == runnerwire.MethodStart && r.Executions[generation] == "" {
+				return fmt.Errorf("%w: %w", runner.ErrAgentNotStarted, err)
+			}
 			return err
 		}
 	}
-	id, r, ok := m.findRef(ref)
 	if !ok {
 		if isContainmentMethod(method) {
-			m.beginMutation(method, ref, generation)
+			m.beginMutation(mutationKey{method, ref, generation, runner.CallID(ctx)})
 			return nil
 		}
 		return errors.New("runner reference has no durable binding")
 	}
+	before := r
 	if r.ContainmentOnly && method != runnerwire.MethodKill && method != runnerwire.MethodStopProxy {
 		return errors.New("containment-only identity refuses this operation")
 	}
@@ -123,6 +133,7 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 			return runner.ErrRunnerOffline
 		}
 	}
+	key := mutationKey{method, ref, generation, runner.CallID(ctx)}
 	if method == runnerwire.MethodExec || method == runnerwire.MethodStart {
 		if generation == uuid.Nil || r.Lease.ExecutionGeneration != generation {
 			return errors.New("execution generation does not match authenticated lease")
@@ -139,11 +150,19 @@ func (m *Manager) BeforeRefCall(ctx context.Context, method, ref string, generat
 		r.Exit = nil
 		r.ExitAcked = false
 		m.state.Runs[id] = r
+		if method == runnerwire.MethodStart {
+			m.noteBeforeStart(key, before)
+		}
 		if err := m.save(); err != nil {
+			// The start is never sent. Only an attempt taken back in the saved state too is answered as not started.
+			if m.takeBackStart(key, id, r) {
+				err = fmt.Errorf("%w: %w", runner.ErrAgentNotStarted, err)
+			}
+			delete(m.beforeStart, key)
 			return err
 		}
 	}
-	m.beginMutation(method, ref, generation)
+	m.beginMutation(key)
 	return nil
 }
 
@@ -255,7 +274,7 @@ func (m *Manager) AfterRefCall(ctx context.Context, method, ref, execID string, 
 			m.overtakeStops(ref)
 		case runnerwire.MethodStopProxy, runnerwire.MethodStop, runnerwire.MethodKill, runnerwire.MethodEnd:
 			// A stop a revive overtook may have stopped only the proxy the revive replaced (#4656).
-			if !m.overtaken[mutationKey{method, ref, generation}] {
+			if !m.overtaken[mutationKey{method, ref, generation, runner.CallID(ctx)}] {
 				at := m.now().UTC()
 				r.ProxyStoppedAt = &at
 			}

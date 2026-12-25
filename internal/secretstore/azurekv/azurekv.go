@@ -589,12 +589,11 @@ func (s *Store) versionIn(id, secretName string) (string, bool) {
 // refuseExisting refuses a name that already holds a version: the migrator's
 // guard against writing into a value it did not put there.
 func (s *Store) refuseExisting(ctx context.Context, secretName string) error {
-	var page listPage
-	status, err := s.c.call(ctx, http.MethodGet, "secrets/"+secretName+"/versions?maxresults=1", nil, &page)
+	held, err := s.versions(ctx, secretName)
 	if err != nil {
 		return err
 	}
-	if status != http.StatusNotFound && len(page.Value) > 0 {
+	if len(held) > 0 {
 		return fmt.Errorf("key vault already holds %s, which this row does not point to: a Put landing concurrently (re-run), or an orphan (`wardynd -reconcile` lists it)", secretName)
 	}
 	return nil
@@ -605,21 +604,49 @@ type listPage struct {
 	NextLink string   `json:"nextLink"`
 }
 
-// versions lists every version of secretName (metadata only, never a value).
-func (s *Store) versions(ctx context.Context, secretName string) ([]bundle, error) {
+// list reads every page of a listing from its first path. A page that shows it is not whole (a 2xx other than 200, no
+// value array, or a 404 after the first page) fails the listing as unavailable, so nothing acts on part of it. A first
+// page's 404 is an empty listing: the vault holds no such name. An item a whole-looking page leaves out cannot be told
+// from one the vault does not hold.
+func (s *Store) list(ctx context.Context, first string) ([]bundle, error) {
 	var all []bundle
-	next := "secrets/" + secretName + "/versions?maxresults=25"
-	for next != "" {
+	for next := first; next != ""; {
 		var page listPage
 		status, err := s.c.call(ctx, http.MethodGet, next, nil, &page)
 		if err != nil {
 			return nil, err
 		}
-		if status == http.StatusNotFound {
-			return all, nil
+		if status == http.StatusNotFound && next == first {
+			return nil, nil
+		}
+		if status != http.StatusOK || page.Value == nil {
+			path, _, _ := strings.Cut(first, "?")
+			return nil, fmt.Errorf("key vault GET /%s: an incomplete listing page (status %d, value array present: %t): %w", path, status, page.Value != nil, secretstore.ErrUnavailable)
 		}
 		all = append(all, page.Value...)
 		next = page.NextLink
+	}
+	return all, nil
+}
+
+// versions lists every version of secretName once (metadata only, never a value). A version listed twice is enabled if
+// either entry says so. One the vault leaves out unseen (see list) only delays the rollover and stays enabled.
+func (s *Store) versions(ctx context.Context, secretName string) ([]bundle, error) {
+	listed, err := s.list(ctx, "secrets/"+secretName+"/versions?maxresults=25")
+	if err != nil {
+		return nil, err
+	}
+	at := map[string]int{}
+	var all []bundle
+	for _, b := range listed {
+		i, twice := at[b.ID]
+		switch {
+		case !twice:
+			at[b.ID] = len(all)
+			all = append(all, b)
+		case b.enabled():
+			all[i] = b
+		}
 	}
 	return all, nil
 }
@@ -803,26 +830,22 @@ func (s *Store) Walk(ctx context.Context) ([]secretstore.ExternalEntry, error) {
 	return append(live, deleted...), nil
 }
 
-func (s *Store) walk(ctx context.Context, next string, deleted bool) ([]secretstore.ExternalEntry, error) {
+func (s *Store) walk(ctx context.Context, first string, deleted bool) ([]secretstore.ExternalEntry, error) {
+	all, err := s.list(ctx, first)
+	if err != nil {
+		return nil, err
+	}
 	var out []secretstore.ExternalEntry
-	for next != "" {
-		var page listPage
-		status, err := s.c.call(ctx, http.MethodGet, next, nil, &page)
-		if err != nil || status == http.StatusNotFound {
-			return out, err
+	for _, b := range all {
+		sn := b.ID[strings.LastIndex(b.ID, "/")+1:]
+		if !s.ours.MatchString(strings.ToLower(sn)) || b.Tags[tagFormat] != "v2" {
+			continue
 		}
-		for _, b := range page.Value {
-			sn := b.ID[strings.LastIndex(b.ID, "/")+1:]
-			if !s.ours.MatchString(strings.ToLower(sn)) || b.Tags[tagFormat] != "v2" {
-				continue
-			}
-			e := secretstore.ExternalEntry{Owner: b.Tags[tagOwner], Name: b.Tags[tagName], Ref: s.vault + "/" + strings.ToLower(sn), SoftDeleted: deleted}
-			if left := time.Unix(b.ScheduledPurgeDate, 0).Sub(s.now()); deleted && b.ScheduledPurgeDate > 0 && left > 0 {
-				e.RecoverableDays = int((left + 24*time.Hour - 1) / (24 * time.Hour))
-			}
-			out = append(out, e)
+		e := secretstore.ExternalEntry{Owner: b.Tags[tagOwner], Name: b.Tags[tagName], Ref: s.vault + "/" + strings.ToLower(sn), SoftDeleted: deleted}
+		if left := time.Unix(b.ScheduledPurgeDate, 0).Sub(s.now()); deleted && b.ScheduledPurgeDate > 0 && left > 0 {
+			e.RecoverableDays = int((left + 24*time.Hour - 1) / (24 * time.Hour))
 		}
-		next = page.NextLink
+		out = append(out, e)
 	}
 	return out, nil
 }

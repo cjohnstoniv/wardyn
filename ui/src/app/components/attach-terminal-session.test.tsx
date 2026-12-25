@@ -204,6 +204,25 @@ describe("AttachTerminal — paste coalescing", () => {
     expect(pasteFrames(ws.sent)).toEqual(["pasted text"]);
   });
 
+  it("a clipboard read that answers long after the native paste does not paste again", async () => {
+    const { container } = render(<AttachTerminal runId="run_1" />);
+    const ws = FakeWebSocket.instances[0];
+    act(() => ws.open());
+    let answer: (text: string) => void = () => undefined;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText: () => new Promise<string>((resolve) => (answer = resolve)) },
+    });
+    const at = vi.spyOn(performance, "now").mockReturnValue(1000);
+    keyHandler!({ type: "keydown", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, key: "v" } as unknown as KeyboardEvent);
+    fireEvent.paste(container.querySelector("[aria-description]")!, { clipboardData: { getData: () => "pasted text" } });
+    at.mockReturnValue(5000);
+    await act(async () => answer("pasted text"));
+    at.mockRestore();
+
+    expect(pasteFrames(ws.sent)).toEqual(["pasted text"]);
+  });
+
   it("a paste over 32 KiB is sent as one frame, not many", () => {
     const { container } = render(<AttachTerminal runId="run_1" />);
     const ws = FakeWebSocket.instances[0];

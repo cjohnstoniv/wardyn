@@ -46,7 +46,7 @@ func (d *Driver) winVMImage(ctx context.Context, spec runner.SandboxSpec, imageI
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return "", fmt.Errorf("docker: VM image cache: %w", err)
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), id+".tmp-")
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), id+vmImageTmpMark)
 	if err != nil {
 		return "", fmt.Errorf("docker: VM image cache: %w", err)
 	}

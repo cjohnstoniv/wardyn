@@ -44,6 +44,11 @@ var ErrDriveSlugConflict = fmt.Errorf(
 var ErrDriveAllocated = fmt.Errorf(
 	"%w: this user drive gained an allocation while the write was being prepared", ErrConflict)
 
+// ErrDriveStale is returned by UpsertUserDrive under WithUserDriveSeenAt when the drive's row is no longer the one the
+// caller judged the write against, so writing it could put back storage fields another edit has moved. Nothing was written.
+var ErrDriveStale = fmt.Errorf(
+	"%w: this user drive changed while the write was being prepared", ErrConflict)
+
 // ErrDriveGrantTeamRule is an allocation write's refusal when the drive, read under its lock, no longer takes the
 // allocation (types.ValidateTeamDriveGrant): the drive's team mode or write setting changed after the API judged it. It is not a
 // conflict, so the API does not answer it with the uniqueness or re-home message. Nothing was written.

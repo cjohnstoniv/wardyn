@@ -38,7 +38,7 @@ import { runs as runsApi } from "../../lib/api/runs";
 import { approvals as approvalsApi } from "../../lib/api/approvals";
 import { mcpSandboxOf } from "../../lib/api/run-mcp";
 import { canonicalAuditAction, exitCodeFromAudit, gatewayCallId } from "../../lib/api/audit";
-import { HttpError, isAlreadyDecided, LIST_LIMIT } from "../../lib/api/core";
+import { HttpError, isAlreadyDecided, LIST_LIMIT, waitEnded } from "../../lib/api/core";
 import { LAUNCH_INTENT_NOT_FOUND } from "../../lib/types/launch-intents";
 import { appURL } from "../../lib/base-path";
 import { useCopyToClipboard } from "../../lib/use-copy-to-clipboard";
@@ -59,7 +59,7 @@ import { PolicyRemedy } from "../wardyn/policy-remedy";
 import { CopyButton } from "../wardyn/copy-button";
 import { newRunHref } from "./new-run-flow/draft/new-run-url";
 import { AUDIT } from "./audit-copy";
-import { EmptyState, ErrorState, TableSkeleton, TruncatedNote } from "../wardyn/states";
+import { EmptyState, ErrorState, StaleNote, TableSkeleton, TruncatedNote } from "../wardyn/states";
 import { Refusal } from "../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../wardyn/copy/refusal";
 import { KUBE_CALL_CARD } from "../wardyn/copy/files-review";
@@ -99,7 +99,7 @@ import { useRunDetail, type Tab } from "./run-detail/use-run-detail";
 import { Cockpit } from "./run-detail/cockpit";
 import { RunSupportStrip, useRunSupport } from "./run-detail-support";
 import { SupportHelperContext, SupportHelperDoorsContext } from "../wardyn/support-helper-context";
-import { COULDNT_END, ENDING, toastRunName } from "../wardyn/copy/run-lifetime";
+import { COULDNT_END, END_RESULT_UNKNOWN, ENDING, toastRunName } from "../wardyn/copy/run-lifetime";
 
 // The route's component. KEYED by the route id on both run routes (/runs/:id
 // and /admin/runs/:id), so moving from run A to run B REMOUNTS the page: A's
@@ -127,8 +127,8 @@ function RunDetailPage({ id }: { id: string }) {
   const principal = usePrincipal();
 
   const {
-    run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
-    recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
+    run, grants, egress, approvals, approvalsRef, audit, auditFailed, auditGap, trailGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
+    recording, recState, recStale, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, rereadApprovals, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   } = useRunDetail(id);
   const workload = useRunWorkload(run?.id);
@@ -182,9 +182,11 @@ function RunDetailPage({ id }: { id: string }) {
       await runsApi.killRun(killId);
       toast.success(ENDING(run?.id === killId ? toastRunName(run) : killId));
     } catch (err) {
-      toast.error(COULDNT_END(run?.id === killId ? toastRunName(run) : killId), {
-        description: getErrorMessage(err),
-      });
+      if (waitEnded(err)) toast.info(END_RESULT_UNKNOWN);
+      else
+        toast.error(COULDNT_END(run?.id === killId ? toastRunName(run) : killId), {
+          description: getErrorMessage(err),
+        });
     } finally {
       void load(false);
     }
@@ -500,7 +502,7 @@ function RunDetailPage({ id }: { id: string }) {
           </TabsContent>
 
           <TabsContent value="audit" className="scroll-thin mt-0 min-h-[12rem] flex-1 overflow-y-auto p-4">
-            <AuditTab events={audit} runId={run.id} policy={run.policy} hasWallPreset={!!run.wall_preset} onMakePolicy={() => setProfileRunId(run.id)} />
+            <AuditTab events={audit} failed={auditFailed} gap={trailGap} onRetry={() => void load(false)} runId={run.id} policy={run.policy} hasWallPreset={!!run.wall_preset} onMakePolicy={() => setProfileRunId(run.id)} />
           </TabsContent>
 
           <TabsContent value="recording" className="scroll-thin mt-0 min-h-[12rem] flex-1 overflow-y-auto p-4">
@@ -508,6 +510,7 @@ function RunDetailPage({ id }: { id: string }) {
               state={recState}
               refusal={recRefusal}
               recording={recording}
+              stale={recStale}
               recordingDisabled={recordingDisabled}
               runId={id}
               sessions={attachSessions(recordingAudit)}
@@ -578,12 +581,20 @@ function attachSessions(audit: AuditEvent[]): AuditEvent[] {
 // Audit tab (this run's events)
 function AuditTab({
   events,
+  failed,
+  gap,
+  onRetry,
   runId,
   policy,
   hasWallPreset,
   onMakePolicy,
 }: {
   events: AuditEvent[];
+  /** The latest read of the trail failed: `events` may be old, and none is not "no events". */
+  failed: boolean;
+  /** Rows past the first page were left out of `events`: between its two pages, or after the first. */
+  gap: boolean;
+  onRetry: () => void;
   runId: string;
   /** The run's own policy (GET /runs/{id}), never /me: an admin viewing someone
    *  else's run must see that run's owner, not their own. */
@@ -598,7 +609,7 @@ function AuditTab({
     <div className="max-w-4xl">
       <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <ScrollText className="size-3.5" />
-        Append-only · {events.length} event{events.length === 1 ? "" : "s"} for this run
+        Append-only{failed && events.length === 0 ? "" : ` · ${gap || failed ? `${RUN_COCKPIT.countsFloor} ` : ""}${events.length} event${events.length === 1 ? "" : "s"} for this run`}
         {/* W25-W25.2-3: carry the run, so the full feed opens scoped to it.
             M-1b: the full-page Audit screen is Admin view only now
             (/admin/audit), so the link renders only for the tier that screen
@@ -617,19 +628,23 @@ function AuditTab({
           <Sparkles className="size-3.5" /> Make a policy from this run
         </Button>
       </div>
-      {/* The per-run fetch (auditApi.listAudit) is capped at
-          LIST_LIMIT/auditPerRunDefaultLimit and returned OLDEST-first — a
-          chatty run's late events silently fall off the end with no cue. */}
-      <TruncatedNote count={events.length} cap={LIST_LIMIT}>
-        Showing the first {LIST_LIMIT} events for this run (truncated, oldest-first) — later events may
-        be missing.
-      </TruncatedNote>
-      {events.length === 0 ? (
+      {/* A trail past two pages keeps its oldest and its newest (audit-window.ts). */}
+      {gap && (
+        <TruncatedNote count={1} cap={1}>
+          {RUN_COCKPIT.auditGapNote(Math.min(events.length, LIST_LIMIT), events.length - LIST_LIMIT)}
+        </TruncatedNote>
+      )}
+      {failed && events.length === 0 ? (
+        <div className="rounded-xl border border-border bg-card">
+          <ErrorState message={RUN_COCKPIT.auditLoadError} onRetry={onRetry} />
+        </div>
+      ) : events.length === 0 ? (
         <div className="rounded-xl border border-border bg-card">
           <EmptyState icon={ScrollText} title="No events yet" description="This run has not recorded any audit events." />
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
+          {failed && <StaleNote onRetry={onRetry} />}
           <div className="divide-y divide-border">
             {events.map((e) => {
               const signing = awsSigningLine(e);

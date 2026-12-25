@@ -126,7 +126,7 @@ done
 # F155 — the second-user recipe is a security boundary recipe, and the two
 # loopback services that flank it carry a published password and no auth at
 # all. Both facts are read out of the compose file, password literal included.
-pg_pw="$(awk '/^  postgres:/{f=1} f&&/^  [a-z]/&&!/^  postgres:/{f=0} f&&/POSTGRES_PASSWORD:/{print $2;exit}' "${COMPOSE_YAML}")"
+pg_pw="$(awk '/^  postgres:/{f=1} f&&/^  [a-z]/&&!/^  postgres:/{f=0} f&&/POSTGRES_PASSWORD:/{print $2;exit}' "${COMPOSE_YAML}" | sed 's/.*:-\(.*\)}.*/\1/')"
 [ -n "${pg_pw}" ] || fail "could not read POSTGRES_PASSWORD out of ${COMPOSE_YAML}"
 second_user="$(awk '/^## Second user, same host/{f=1;next} f&&/^## /{f=0} f' "${ROOT}/docs/OPERATIONS.md")"
 [ -n "${second_user}" ] || fail "docs/OPERATIONS.md has no 'Second user, same host' section — C7's F155 half is pointing at nothing"

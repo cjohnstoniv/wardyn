@@ -487,6 +487,9 @@ func TestPreviewRecheckEnds(t *testing.T) {
 			_, _, _, _ = g.st.UpsertRunPreview(ctx, g.h.run.ID, 3000, types.PreviewPrivate, time.Hour, "alice", nil)
 		}},
 		{"run stopped", false, func(g *previewRig) { g.set(func(run *types.AgentRun) { run.State = types.RunStopped }) }},
+		{"profile denies interactive sessions", false, func(g *previewRig) {
+			walledRun(g.h)(types.GovernanceLimits{DenyInteractive: true})
+		}},
 		{"data_out tightened", false, func(g *previewRig) {
 			g.h.store.putEffectivePolicy(g.h.run.ID, types.RunPolicySpec{MinConfinementClass: types.CC2, DataOut: types.TransferBlocked,
 				UIApps: []types.UIApp{{Name: "code", Port: uiTestPort, Path: "/ide"}}})

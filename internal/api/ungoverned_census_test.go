@@ -40,6 +40,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"approvals_decidable.go:projectDecidable":                  {1, "authz-only: a list display; an operator's rows skip the run read, and decide() re-checks on the click"},
 	"approvals_list_view.go:approvalsViewScope":                {1, "authz-only: which approvals a reader lists"},
 	"approvals_reauth.go:canSeeApproval":                       {1, "authz-only: approval read reach"},
+	"approvals_writeback.go:learnVerifyEgress":                 {1, "authz-only: whether the decider may write the workspace's requirement; it admits no run policy, and a run that reads the row meets the boundary at resolve"},
 	"approvals_takeover.go:loadTakeover":                       {1, "authz-only: a takeover's reach and the deny_interactive door, as refuseAttachEntry's ticket lane"},
 	"assistant_actor.go:assistantEffectiveRole":                {2, "authz-only: the tier an assistant tool call acts at, the security tier only when the snapshot and the fresh role both hold it; the tool context is the person's, never the operator"},
 	"assistant_tools_checks.go:assistantReviewCaller":          {1, "authz-only: whether reviewFor's caller may set a mount's host path, asked on the capped person context, so false under the security-tier cap; it admits no run policy"},

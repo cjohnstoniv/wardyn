@@ -12,6 +12,7 @@ import * as React from "react";
 import { Check } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { toast } from "../../../../lib/account-toasts";
+import { waitEnded } from "../../../../lib/api/core";
 import { isKillStartedRefusal } from "../../../../lib/api/kill-started";
 import { runs } from "../../../../lib/api/runs";
 import { getErrorMessage } from "../../../../lib/format";
@@ -31,7 +32,7 @@ import { SCHEDULED_RUN } from "../../../wardyn/copy/scheduled-runs";
 import { signInBody, startsLine } from "../../run-detail/scheduled-lines";
 import { scheduledWait } from "../../runs/scheduled-state";
 import { CANCEL_NOT_STARTED } from "../../../wardyn/copy/cancel-not-started";
-import { toastRunName } from "../../../wardyn/copy/run-lifetime";
+import { END_RESULT_UNKNOWN, toastRunName } from "../../../wardyn/copy/run-lifetime";
 
 /** The create this person just made for this run, or none: another person's, or another run's, is never shown. */
 function createdFor(state: unknown, principal: string, runId: string): LaunchedRun | undefined {
@@ -134,6 +135,9 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
     } catch (e) {
       if (isKillStartedRefusal(e)) {
         toast.info(CANCEL_NOT_STARTED.STARTED(toastRunName(run)), { description: CANCEL_NOT_STARTED.STARTED_NEXT });
+        reload();
+      } else if (waitEnded(e)) {
+        toast.info(END_RESULT_UNKNOWN);
         reload();
       } else setKillFailed(getErrorMessage(e));
     }

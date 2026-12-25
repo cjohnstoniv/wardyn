@@ -148,7 +148,11 @@ func TestRemoveSponsorHeldOnlyWhenCapped(t *testing.T) {
 			if c.on {
 				e.on(t)
 			}
+			moved := e.h.srv.sponsorMoves.next()
 			w := e.remove(t, svcName, svcSponsor2)
+			if woken(moved) == c.wantHeld {
+				t.Errorf("open sessions re-checked = %v, want %v", c.wantHeld, !c.wantHeld)
+			}
 			if !c.wantHeld {
 				if w.Code != http.StatusOK {
 					t.Fatalf("remove: %d %s, want 200 (direct)", w.Code, w.Body.String())
@@ -169,8 +173,12 @@ func TestRemoveSponsorHeldOnlyWhenCapped(t *testing.T) {
 		e.capOn(t)
 		e.on(t)
 		ch := e.held(t, e.remove(t, svcName, svcSponsor2))
+		moved := e.h.srv.sponsorMoves.next()
 		if w := e.approve(t, e.sec2, ch.ID); w.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s, want 200", w.Code, w.Body.String())
+		}
+		if !woken(moved) {
+			t.Error("the approved removal re-checked no open session")
 		}
 		if got := e.stored(t, svcName); len(got.CoSponsors) != 0 || got.Sponsor != svcSponsor {
 			t.Errorf("after the approval: sponsor %q, co-sponsors %v, want %s alone", got.Sponsor, coSponsorNames(got), svcSponsor)

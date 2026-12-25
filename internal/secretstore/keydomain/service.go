@@ -94,7 +94,7 @@ func unavailable(op string, err error) error {
 // Domain is the domain owner's next principal-key generation is wrapped under:
 // a user assignment, else the one domain their groups are assigned to, else an
 // all assignment, else Default. Group facts are those of the person's last
-// verified login (RecordLoginGroups).
+// verified login (RecordLoginGroups), or of their sign-in record when none was stamped.
 //
 // It fails closed: two groups assigned to different domains is ErrAmbiguous, a
 // truncated snapshot beside group assignments is ErrGroupsTruncated, and a
@@ -144,7 +144,13 @@ func (s *Service) PlaceMany(ctx context.Context, owners []string) map[string]Pla
 		}
 		return out
 	}
-	rows, err := s.pool.Query(ctx, `SELECT principal, groups, truncated FROM key_domain_login_groups WHERE principal = ANY($1)`, owners)
+	// The stamp is best-effort at sign-in. A person whose first one failed has no row here, so their sign-in
+	// record (principal_groups, without which no session is issued) answers for them.
+	rows, err := s.pool.Query(ctx, `
+		SELECT principal, groups, truncated FROM key_domain_login_groups WHERE principal = ANY($1)
+		UNION ALL
+		SELECT principal, groups, truncated FROM principal_groups p WHERE p.principal = ANY($1) AND p.portal = ''
+		   AND NOT EXISTS (SELECT 1 FROM key_domain_login_groups l WHERE l.principal = p.principal)`, owners)
 	if err != nil {
 		return down(unavailable("read the login's groups", err))
 	}

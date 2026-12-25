@@ -53,3 +53,17 @@ CVE-2026-6653
 # a malicious server subverts a process the run itself started.
 # Accepted 2026-10-23 by the owner for 0.10.0; delete when Debian 13 ships a fix.
 CVE-2026-111497
+
+# libvncserver1 and libvncclient1 (agent-novnc, and agent-novnc-signin built on
+# it). A viewer whose pixel format names a depth that disagrees with its bits
+# per pixel overflows the heap of LibVNCServer's Tight encoder. No release of
+# our base fixes it yet: Debian 13 carries 0.9.15+dfsg-1+deb13u2, and forky and
+# sid are vulnerable too (Debian bug 1158758). Fixed here since 0.12.1:
+# deploy/images/novnc/Dockerfile builds libvncserver1 with the two upstream
+# patches, and scripts/test-image-novnc.sh sends that pixel format. Debian
+# names no fixed version, so a scanner still reports the "+wardyn1" package, and
+# libvncclient1, which does not carry the encoder. The published images before
+# 0.12.1 are not patched: whoever can open that desktop already types into its
+# terminal as the same sandbox user. Accepted 2026-12-24 by the owner until the
+# exp: date; delete, with that build stage, when Debian 13 ships a fix.
+CVE-2026-157866 exp:2027-01-18

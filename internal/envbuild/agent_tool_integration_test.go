@@ -31,7 +31,7 @@ import (
 // It also closes generated_docker.go's "UNDER-VERIFIED SEAM" note: this is the
 // sibling real-daemon smoke test for the git-free local-context path.
 //
-// Preconditions are the same as TestBuild_SmokeDockerd's, minus the git daemon
+// Preconditions are the same as TestBuild_SmokeDockerd's, minus the git server
 // (there is no clone here — the context is generated in memory).
 func TestBuildFromDevcontainerFiles_BakesAgentCLI(t *testing.T) {
 	if os.Getenv("WARDYN_TEST_DOCKER") != "1" {

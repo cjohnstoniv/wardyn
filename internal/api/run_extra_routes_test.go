@@ -38,17 +38,17 @@ var _ runner.ExtraRouteReserver = (*reserverRunner)(nil)
 // extraRoutesSpec is a spec with a shared extra between two proxied ones, and the routes a reserve of it answers.
 func extraRoutesSpec(runID uuid.UUID) (runner.SandboxSpec, []proxy.ExtraRoute) {
 	return runner.SandboxSpec{
-		RunID: runID,
-		Containers: []runner.ExtraContainer{
-			{Name: "db", Image: "postgres:16", Ports: []int{5432}, Network: types.ExtraNetworkProxied},
-			{Name: "cache", Image: "redis:7", Ports: []int{6379}},
-			{Name: "api", Image: "api:1", Ports: []int{8080, 9090}, Network: types.ExtraNetworkProxied},
-		},
-		ProxyConfig: runner.ProxyConfig{RunToken: "run-token"},
-	}, []proxy.ExtraRoute{
-		{Name: "db", Addr: "10.96.40.1", Ports: []int{5432}},
-		{Name: "api", Addr: "10.96.40.2", Ports: []int{8080, 9090}},
-	}
+			RunID: runID,
+			Containers: []runner.ExtraContainer{
+				{Name: "db", Image: "postgres:16", Ports: []int{5432}, Network: types.ExtraNetworkProxied},
+				{Name: "cache", Image: "redis:7", Ports: []int{6379}},
+				{Name: "api", Image: "api:1", Ports: []int{8080, 9090}, Network: types.ExtraNetworkProxied},
+			},
+			ProxyConfig: runner.ProxyConfig{RunToken: "run-token"},
+		}, []proxy.ExtraRoute{
+			{Name: "db", Addr: "10.96.40.1", Ports: []int{5432}},
+			{Name: "api", Addr: "10.96.40.2", Ports: []int{8080, 9090}},
+		}
 }
 
 // extraRoutesFixture is a server over a store that keeps the run's proxy config, with rn as its runner.

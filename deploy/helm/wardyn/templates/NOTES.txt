@@ -23,3 +23,9 @@ with each binding's policyName naming its own policy: Helm deletes the chart's n
 Or turn off both k8s.runService.enabled and MCP servers in their own sandbox (k8s.mcpOwnSandbox.enabled and any
 WARDYN_MCP_OWN_SANDBOX in env or extraEnv): no Service, and no Service or EndpointSlice policies needed.
 {{- end }}
+{{- $grace := int .Values.terminationGracePeriodSeconds }}
+{{- if and $grace (lt $grace 85) }}
+WARNING: terminationGracePeriodSeconds is {{ $grace }}, and the chart uses 85: wardynd needs up to about 80 seconds to
+stop, and a shorter wait can leave a killed run's sandbox up. An upgrade with --reuse-values keeps an older chart's 70.
+Set terminationGracePeriodSeconds=85 or more to silence this.
+{{- end }}

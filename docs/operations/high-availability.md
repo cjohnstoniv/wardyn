@@ -20,7 +20,7 @@
 | B7 | Upgrades use `Recreate`. Every replica stops before the new ones start. | By design: an upgrade is not zero-downtime. A mixed-version window is tracked in #3467. [Mixed versions and rollback](#mixed-versions-and-rollback-b7) gives the approval consequences. | Plan an upgrade as downtime. If replicas of two versions do run together, finish the rollout before reviving a run: a 0.9.8 replica can undo the revive's token cut. |
 | B8 | Run event ids count per replica, so a `Last-Event-ID` does not resume a stream on another replica. | Documented in [`internal/api/run_events.go`](../../internal/api/run_events.go), and closed as a docs fix in #2793. | Do not resume a stream across replicas. |
 | B9 | On a Postgres failover, advisory locks can overlap briefly, and a credential refresh in flight can be lost. | Residual, documented. | The person signs in again: [Residual risks](../OPERATIONS.md#residual-risks). |
-| B10 | Two small states are per replica: the live-revive rate bound and the Azure DevOps Entra access cache. | Minor, tracked in #3661 and #3663. | Nothing to do: each is a per-replica bound or cache. |
+| B10 | Three small states are per replica: the live-revive rate bound, the Azure DevOps Entra access cache and the Walls view's topology snapshots. | Minor. The first two are tracked in #3661 and #3663. | Nothing to do for the first two. With more than 1000 runs in the Walls view, keep a browser on one replica. Otherwise its counts stop refreshing, and it says they may be out of date. |
 | B11 | `wardyn-runnerd` is one replica, held by its state lock. | By design. Runner redundancy is a second runner in the pool. | [Organisation runners in a Kubernetes cluster](k8s-runners.md). |
 
 ## Exact request slots (B5)
@@ -49,6 +49,7 @@ In 0.12.0 the calls listed below go through the replica that holds the runner's 
 - The holding replica runs these calls on the runner's session: a launch and its lease, attach, exec, SSH, app gateway connections, a desktop, a computer's folders and a revive.
 - Opening a Mac or local window is not one of them: the request must reach the replica that holds the runner's session. Any other replica answers `409` `mac_window_not_here` ("Wardyn couldn't reach this Mac's runner from here. Try again in a moment."), so retry until the request lands on the holder.
 - Every replica reads whether a runner is online from its holder row in Postgres, and its capabilities from the holder.
+- A holder whose `WARDYN_PEER_URL` was ignored at boot records no address, so the other replicas read its runners as offline. It still serves them itself.
 - A replica that cannot reach the holder still lists the runner online in `GET /api/v1/runners`, with no capacity, classes or `network_policy`. Its calls for that runner fail as offline.
 - If so, check that the replica reaches the holder's `WARDYN_PEER_URL` and that both trust the same internal CA.
 - A request refused at the other replica's door logs `wardynd: runner peer request refused` there, with a class: `expired` for clocks, `bad_mac` for the peer key. A TLS or connection failure logs no class.

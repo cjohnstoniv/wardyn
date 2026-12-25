@@ -136,7 +136,7 @@ an operator follows to turn one on and run the queue.
   - The proposer, the approver, their emails and a rejection's `reason` are personal fields: the `audit_personal_fields` erasure scope clears them from the change rows, and a pending change whose proposer is erased expires, so one with no recorded proposer is never approved.
 - **Residual risks.**
   - The `admin-token` is single-human by design; local mode authenticates nobody and answers every covered write `503` (step 1 of the [walkthrough](#four-eyes-on-governance-writes-a-walkthrough)).
-  - A database writer can change the tables directly: the audit chain then shows a target row with no `propose`/`approve` pair, which is detection, not prevention.
+  - A database writer can change the tables directly. That writes no audit row, so the chain cannot show it; only the database's own audit logging can.
   - Each change is reviewed alone: two separately approved changes can compose into a widening neither diff shows.
 - **In the console.**
   - The Governance screen's Changes tab lists pending changes with the server's diff; an approver approves or rejects there (a reason is optional).
@@ -196,7 +196,7 @@ Then set `WARDYN_GOVERNANCE_SECOND_HUMAN` (and, if `72h` is wrong, `WARDYN_GOVER
 | Remote-hosted or organization runner removed from an organization pool | the pool carries a use policy | **super admin only** |
 | Runner trust class change (`PUT /runners/{id}/trust`) | the class changes | security admin or super admin |
 | Run node record (`POST /runs/{id}/node-record`) | the held run shows a reused node name or no causal association, or four-eyes is on | security admin or super admin |
-| The assistant's settings (`PUT /assistant/settings`, see [admin-only-writes.md](admin-only-writes.md)) | the change lets the assistant do more, whatever the switch says: a purpose or the run-history switch turned on, a provider marked, a purpose or a model added to a mark, a model list emptied, or a never-sent kind removed. A change that only turns things off applies at once | **super admin only** |
+| The assistant's settings (`PUT /assistant/settings`, see [admin-only-writes.md](admin-only-writes.md)) | the change lets the assistant do more, whatever the switch says: a purpose or the run-history switch turned on, a provider marked, a purpose or a model added to a mark, a model list emptied, or a never-sent kind removed. A change that only turns things off applies at once. Saving a model provider with a new address or kind, or removing it, drops its mark; marking it again is held | **super admin only** |
 
 Exempt, so applied directly:
 
@@ -268,7 +268,7 @@ wardyn governance set governance.json --prune    # the same apply, once the plan
   - `governance.change.bypass`: the admin token wrote or approved. Alert on it.
   - `governance.change.approve` with outcome `failure`: not applied (`error` is `stale`, `not_pending`, `refused` (unit removed) or `error`).
   - `authz.denied` with reason `second_human_required` or `admin_surface` and target `governance.change`: a self-approval, or a security admin at a role-mapping change.
-  - A target row with **no** `propose`/`approve` pair beside it, switch on: a write that did not come through the API. See the threat model's "database is not four-eyed" residual.
+  - A target row with **no** `propose`/`approve` pair beside it, switch on: a write that was not held (step 2's exempt writes, a unit admin's new unit, step 7), or the admin token's, with `governance.change.bypass` beside it. A direct database change writes no row at all: see the threat model's "database is not four-eyed" residual.
 
 **6. One super admin.**
 
@@ -358,8 +358,8 @@ wardyn governance set platform.json --under platform --prune --reason "team lead
 
 The `deciders` section is each unit's own rules by unit name, in the form `wardyn governance deciders set` takes. Rules a unit inherits are not in it.
 
-- A document with no `deciders` key leaves every unit's rules alone, under `--prune` too, so a file written before the section existed never clears a rule.
-- A present section, even `{}`, is authoritative: `set` puts each listed unit's rules, and `--prune` clears the rules of every unit it omits.
+- A document with no `deciders` key leaves every unit's rules alone, under `--prune` too, so a file written before the section existed never clears a rule. The `admins` and `restrictions` keys work the same way: a file without one leaves those unit admins or restrictions alone.
+- A present section, even `{}`, is authoritative: `set` puts each listed unit's rules, and `--prune` clears the rules of every unit it omits. An empty `"admins": {}` or `"restrictions": []` with `--prune` removes them all; `get` prints no `restrictions` key when there are none.
 - Rules are compared in the server's stored form (`240m` equals `4h`), so an unchanged rule is no write.
 - Parents are written before children. When a parent's rule change is held, a child's rule that widens with it waits: the server refuses it as wider than the stored parent, and `set` lists it as deferred. Run `set` again after the parent's change is approved.
 - Elevations (memberships with an end) are granted through requests and are not part of a document: `set` never writes or prunes them.

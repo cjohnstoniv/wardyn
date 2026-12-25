@@ -341,7 +341,7 @@ var refusedCases = map[string]refusedCase{
 		"32 bits per pixel, depth 24, little-endian true colour, maxima of 255, 255 and 255 and shifts of 16, 8 and 0 for red, green and blue", false},
 	"recorded, a message it cannot follow": {true, []byte{7}, "Wardyn refused a message from the browser that it cannot follow", false},
 	"recorded, a text message":             {true, []byte("text"), "Wardyn refused a WebSocket frame from the browser that it cannot read", true},
-	"unrecorded":                           {false, rfbPixelFormat8, "", false},
+	"unrecorded":                           {false, rfbClientPixelFormat, "", false},
 }
 
 // stoppedWhereRefused checks a recording its relay ended at a refusal: the write row carries stopped_ms, as
@@ -367,7 +367,7 @@ func stoppedWhereRefused(t *testing.T, write map[string]any, pb recording.RFBPla
 // the display's own format when that is not the replay's, closes the viewer's socket and never reaches the
 // display, and the stored recording ends with a stop mark naming the format; so does a message the relay
 // cannot follow at all, or a text message, which the door hands the filter rather than refusing it itself, with
-// what it refused. Unrecorded, the same SetPixelFormat reaches the display.
+// what it refused. Unrecorded, a SetPixelFormat in another layout reaches the display.
 func TestVMDesktopRecording_ARefusalEndsWithAStopMark(t *testing.T) {
 	for name, tc := range refusedCases {
 		t.Run(name, func(t *testing.T) {
@@ -468,7 +468,7 @@ func TestDesktopAppRecording_ADesktopItCannotRecordIsClosed(t *testing.T) {
 
 // TestDesktopAppRecording_ARefusalEndsWithAStopMark is the same for a container's noVNC app, whose
 // filter goes on in uiFilterUpgrade: recorded, each message closes the browser's socket, never reaches the
-// desktop and ends the recording with its stop mark; unrecorded, the SetPixelFormat reaches the desktop.
+// desktop and ends the recording with its stop mark; unrecorded, a SetPixelFormat in another layout reaches the desktop.
 func TestDesktopAppRecording_ARefusalEndsWithAStopMark(t *testing.T) {
 	for name, tc := range refusedCases {
 		t.Run(name, func(t *testing.T) {

@@ -94,7 +94,7 @@ func (s *pinStore) GetBaseImageByRef(_ context.Context, kind, ref string) (types
 
 func (s *pinStore) SetRunImageArches(context.Context, uuid.UUID, []string) error { return nil }
 
-func (s *pinStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, _, _ string, rec *types.ImageBuild) (bool, error) {
+func (s *pinStore) SetWorkspaceBuiltImage(_ context.Context, _ uuid.UUID, _, _, _, _ string, rec *types.ImageBuild) (bool, error) {
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
 	s.wsRecord = rec

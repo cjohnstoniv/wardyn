@@ -363,6 +363,16 @@ func TestUserTypeRestrictions_OwnerReviveUnusableSnapshot(t *testing.T) {
 			t.Errorf("owner revive: %v, want no refusal while no restriction names another type", err)
 		}
 	})
+	t.Run("owner revive: a group restriction, an unusable snapshot, is refused as a launch is", func(t *testing.T) {
+		e, _ := newUTEnv(t, identityNarrowingAudit, false)
+		seedRestriction(t, e.govEnv, "ut-group-floor", types.RestrictionSpec{DeniedDomains: strs("x.example")}, types.RestrictionLimits{},
+			types.RestrictionMember{SubjectType: types.CapabilitySubjectGroup, Subject: "ut-eng"})
+		for name, ctxFn := range unusable {
+			if list, err := e.srv.reviveIdentityRestrictions(ctxFn(), utRevivedOwnerRun()); !errors.Is(err, errGroupsSnapshotStale) {
+				t.Errorf("owner revive, %s: %v %v, want %v", name, list, err, errGroupsSnapshotStale)
+			}
+		}
+	})
 	t.Run("owner revive: a failed subject read, enforce, is refused", func(t *testing.T) {
 		e, _ := newUTEnv(t, identityNarrowingEnforce, false)
 		addR(e)

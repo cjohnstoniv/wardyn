@@ -339,3 +339,18 @@ func TestStatJoinedJoinsMatchingHeaders(t *testing.T) {
 		})
 	}
 }
+
+// A log uploaded while its agent ran is not called truncated once stored; a cut log's marker, and a line that is no
+// marker, are stored as they are.
+func TestStoredLogMarker(t *testing.T) {
+	soFar := recording.LogCutMarker(100, 100)
+	got := string(recording.StoredLogMarker([]byte(soFar)))
+	if want := "\n[wardyn-rec: the log so far, 100 bytes, uploaded while the agent was running]\n"; got != want || len(got) > len(soFar) {
+		t.Errorf("stored %q, want %q", got, want)
+	}
+	for _, m := range []string{recording.LogCutMarker(96, 100), recording.LogCutMarker(10, 100), "output\n", ""} {
+		if got := string(recording.StoredLogMarker([]byte(m))); got != m {
+			t.Errorf("stored %q for %q", got, m)
+		}
+	}
+}

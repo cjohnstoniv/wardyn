@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -461,6 +462,27 @@ func TestRepoCloneLeaf(t *testing.T) {
 		if got := repoCloneLeaf(in); got != want {
 			t.Errorf("repoCloneLeaf(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestRunFiles_SilentExecEndsAtTheDeadline: an exec that prints nothing and never exits is closed when the
+// read's time ends, so the request is answered.
+func TestRunFiles_SilentExecEndsAtTheDeadline(t *testing.T) {
+	srv, _, _, run := newRunFilesHarness(t, func(runner.ExecSpec) (*runner.ExecSession, error) {
+		out, w := io.Pipe()
+		return &runner.ExecSession{
+			Stdout: out,
+			Wait:   func() (int, error) { return -1, context.DeadlineExceeded },
+			Close:  w.Close,
+		}, nil
+	})
+	w := doRunFiles(srv, run.ID, func(ctx context.Context) context.Context {
+		ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		t.Cleanup(cancel)
+		return ctx
+	})
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d body %s, want 500", w.Code, w.Body.String())
 	}
 }
 

@@ -273,7 +273,7 @@ test-race-pg-api: ## Race pass over the Postgres-gated proofs of internal/api an
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_RevocationBeforeCookiePoolWaitDoesNotLoseCutoff|TestPG_Issue(Waits|Racing)|TestLeaderGo_(AuditEnsureRunsOnOneReplica|RecordingSweepRunsOnOneReplica)|TestBootKeyCreate_TwoConcurrentBootsEndOnOneKey|TestLoadHopTLS_TwoConcurrentFirstBootsEndOnOneCA|TestStampLoginGroups_GivesUpOnAHeldAssignmentLock|TestTwoBootsEndOnOneKey|TestDefaultPool_ReaperTickBesideLifetimeLocks|TestRehearse_OnePostgresBackendOnTheTargetThroughoutARun|TestPG_ADOSharedSweep_TwoFirstBootsKeepATokenSavedBetween' ./cmd/wardynd/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPortalRegistration_ApprovalHoldsPinAndTypeThroughCommit_PG|TestPortalRegistry_ConcurrentRegistrationsSerialised_PG|TestServiceGrantCleanup_HeldDeleteLeavesRefreshAndHeartbeat_PG|TestServiceGrant_(RotateWhileMintPending|RecordOverlapsNeverCrossDestinations|EditDuringPendingResolveReturnsNoNewBearer|ListRemovalDuringPendingResolveRefused|PresetRunUnderServiceIdentity_NoCredentialPut|FirstLaunchAfterConfigureNoPriorMint|ProxyRenewsAcrossExpiry)_PG|TestMixedVersion_OldServerSaveKeepsServiceGrant|TestPortalIntroduction_StopAfterAppendReplaysSameIDToEverySink_PG' ./internal/api/... ./cmd/wardynd/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPeerDoorRefusesBadToken_PG|TestAttachStreamFromNonHolderReplica_PG|TestDecisionDedupe_TwoReplicasAtOnce_PG|TestPG_PushPathListIsStoredWithItsApproval|TestPG_DecisionSpooledOnTwoReplicasAppliesEffectsOnce|TestMove_DestinationPolicyFreshMintsOnly_PG|TestDomainReasonsBoundaryOverlappingWriters|TestListSourceADOLateStage|TestListSourceADONoHangAcrossTheDoor|TestListSourceADOHeldApplyHoldsNoLockAcrossItsFetch|TestListSourceCredLateFetchMaskEndsWithTheEviction|TestListSourceCredOverlappingMaskPassesRecordOnce|TestDrivePlaceFence_StatementOnEveryPut_PG|TestRunnerLabels_ConcurrentFirstWrites_PG|TestRunOutputStream_SupersededWriterAlive_pg' ./internal/api/...
-	go test -race -p 1 -count=1 -timeout 30m -run 'TestRunInputs_QuotaUnderLock|TestKillRacesChildInsert|TestListSourceADOCollectionReadIsOneRotationState' ./internal/api/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_InboundTrust_HeldApprovalLocksTheIdentityFirst|TestRecordRunnerDeviceCertFrom_WaitsForAClearedCA_PG|TestRunInputs_QuotaUnderLock|TestKillRacesChildInsert|TestListSourceADOCollectionReadIsOneRotationState' ./internal/api/...
 
 test-docker: ## Run all Go tests with -tags docker
 	@echo "Running Go tests (-tags docker)..."
@@ -318,7 +318,7 @@ test-report-pg: ## Postgres-gated suite with reports (needs WARDYN_TEST_PG)
 
 # The api shards: only the tests that skip without the DSN (scripts/pg-test-select.sh),
 # not the ~4400 others the `go` unit job already runs under -race. PG_PART=i/n runs the
-# i-th of n slices (ci.yml runs 1/2 and 2/2); every testfloor.Mark(t, "pg") probe is in
+# i-th of n slices (ci.yml's matrix lists them); every testfloor.Mark(t, "pg") probe is in
 # every slice, so each slice's skip floor still has to see them pass. The unit run guards
 # the selection (test-report.sh).
 PG_PART ?= 1/1
@@ -327,10 +327,10 @@ test-report-pg-api: ## An api slice of test-report-pg: just the Postgres-gated t
 	$(MAKE) test-report-pg PG_REPORT='$(PG_REPORT)' PG_PKGS='$(shell ./scripts/pg-test-select.sh --packages)' PG_RUN='$(shell ./scripts/pg-test-select.sh --part $(PG_PART))'
 
 # The store shard, selected the same way: just the DSN-gated tests of the store, db, broker,
-# cmd/wardynd, ... packages (the unit run guards this selection too).
+# cmd/wardynd, ... packages, sliced by PG_PART too (the unit run guards this selection as well).
 test-report-pg-store: PG_REPORT ?= pg-store
-test-report-pg-store: ## The store slice of test-report-pg: just the Postgres-gated tests of the store-side packages
-	$(MAKE) test-report-pg PG_REPORT='$(PG_REPORT)' PG_PKGS='$(shell ./scripts/pg-test-select.sh --packages store)' PG_RUN='$(shell ./scripts/pg-test-select.sh --part 1/1 $(shell ./scripts/pg-test-select.sh --packages store))'
+test-report-pg-store: ## A store slice of test-report-pg: just the Postgres-gated tests of the store-side packages
+	$(MAKE) test-report-pg PG_REPORT='$(PG_REPORT)' PG_PKGS='$(shell ./scripts/pg-test-select.sh --packages store)' PG_RUN='$(shell ./scripts/pg-test-select.sh --part $(PG_PART) $(shell ./scripts/pg-test-select.sh --packages store))'
 
 # The whole tree under -tags docker, so the container-hardening driver
 # (internal/runner/docker), internal/envbuild and the wardynd wiring that calls
@@ -539,7 +539,7 @@ test-conformance-stub: ## Run the driver-agnostic conformance honesty stub (no c
 # ambient daemon and runs just that package, so the assumption is validated
 # automatically. Bounded to internal/envbuild (single test, 15m cap).
 #
-# Networking: the build container must reach the loopback git daemon + registry
+# Networking: the build container must reach the loopback git server + registry
 # the test stands up on 127.0.0.1. That only works under HOST networking, and
 # only when the daemon shares the host network namespace — a host-native dockerd
 # (ubuntu-latest CI, or a native local dockerd). The test defaults to "host"
@@ -791,6 +791,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-cp-outage-walk.sh
 	./scripts/test-dco.sh
 	./scripts/test-desktop-profile.sh
+	./scripts/test-desktop-envelope-trust.sh
 	./scripts/test-desktop-install.sh
 	./scripts/test-runner-units.sh
 	./scripts/test-runner-pkg.sh
@@ -961,7 +962,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$pon" | grep -A1 "name: WARDYN_RECORDING_STORE" | grep -q 'value: "fs"' || { echo "chart with persistence on no longer selects the fs store"; exit 1; }; \
 	echo "$$pon" | grep -A1 "name: WARDYN_RECORDING_DIR" | grep -q 'value: "/data/recordings"' || { echo "chart with persistence on left WARDYN_RECORDING_DIR off the persistent mount"; exit 1; }; \
 	echo "$$pon" | grep -A15 "kind: PersistentVolumeClaim" | grep -q "helm.sh/resource-policy: keep" || { echo "the persistence PVC lost helm.sh/resource-policy: keep — turning persistence off (as HA requires) or uninstalling would delete every fs recording and the audit quarantine"; exit 1; }; \
-	echo "$$out" | grep -q "podSelector: {}" || { echo "chart ingress default is not same-namespace"; exit 1; }; \
+	echo "$$out" | grep -A5 "^    - from:" | grep -q "key: wardyn.managed" || { echo "chart ingress default is not same-namespace minus run pods"; exit 1; }; \
 	echo "$$out" | grep -A4 "podSelector:" | grep -q "app.kubernetes.io/component: control-plane" || { echo "NetworkPolicy podSelector no longer pins to the control-plane pod — a sandbox pod with a matching name+instance label would inherit wardynd's own egress"; exit 1; }; \
 	[ "$$(echo "$$out" | grep -c 'namespaceSelector: {}')" = "1" ] || { echo "unexpected namespaceSelector: {} peer (only the DNS egress rule may be cluster-wide)"; exit 1; }; \
 	[ "$$(echo "$$out" | grep -c 'automountServiceAccountToken: false')" = "2" ] || { echo "default render does not show automount:false exactly twice (the created ServiceAccount object + the pod spec) — k8s.enabled and ssh.enabled both default off, so both must still default-deny the API server token"; exit 1; }; \
@@ -1086,6 +1087,7 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	@# the chart with it AS values.yaml (-f would merge over the new defaults and prove nothing), plain and on k8s.
 	@d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; cp -r deploy/helm/wardyn "$$d/wardyn" && cp deploy/helm/wardyn/ci/reuse-values/v0.8.5.yaml "$$d/wardyn/values.yaml"; \
 	helm template wardyn "$$d/wardyn" --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true >/dev/null || { echo "chart does not render against v0.8.5's values (a --reuse-values upgrade): guard the new block with default dict"; exit 1; }; \
+	helm template wardyn "$$d/wardyn" --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true | grep -q "terminationGracePeriodSeconds: 85$$" || { echo "a --reuse-values upgrade carried v0.8.5's terminationGracePeriodSeconds of 70 into the pod: wardynd needs up to about 80s to stop"; exit 1; }; \
 	helm template wardyn "$$d/wardyn" --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true | grep -A14 "readinessProbe:" | grep -q 'path: "/readyz"' || { echo "a --reuse-values upgrade from a release whose values set readinessProbe.path=/readyz no longer keeps it"; exit 1; }; \
 	out=$$(helm template wardyn "$$d/wardyn" --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set k8s.enabled=true --set k8s.proxyImage=x --set serviceAccount.automount=true --set k8s.runsNamespace=wardyn-runs) || { echo "k8s chart does not render against v0.8.5's values (a --reuse-values upgrade)"; exit 1; }; \
 	echo "$$out" | grep -q "WARDYN_SANDBOX_DEFAULT_CPU_MILLIS\|WARDYN_PROXY_CPU_MILLIS" && { echo "absent runner.sandbox rendered sizing env — wardynd must keep its compiled-in default"; exit 1; } || true; \
@@ -1105,6 +1107,8 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	echo "$$out" | grep -q '^    - port: http$$' || { echo "ServiceMonitor does not target the named http port"; exit 1; }; \
 	echo "$$out" | grep -q 'path: "/wardyn/metrics"' || { echo "ServiceMonitor path is not /metrics under basePath"; exit 1; }; \
 	echo "$$out" | grep -A6 '^      authorization:$$' | grep -q 'name: "wardyn-scrape"' || { echo "ServiceMonitor does not carry the bearer Secret reference"; exit 1; }
+	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_TLS_CERT=/tls/tls.crt --set env.WARDYN_TLS_KEY=/tls/tls.key --set metrics.serviceMonitor.enabled=true --set metrics.serviceMonitor.bearerTokenSecret.name=wardyn-scrape --set metrics.serviceMonitor.bearerTokenSecret.key=token --set metrics.serviceMonitor.tlsConfig.serverName=wardyn.example); \
+	echo "$$out" | grep -A2 '^      scheme: https$$' | grep -q 'serverName: wardyn.example' || { echo "ServiceMonitor does not scrape wardynd's own TLS over HTTPS with the given tlsConfig"; exit 1; }
 	@helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set metrics.serviceMonitor.enabled=true 2>&1 | grep -q "metrics.serviceMonitor.bearerTokenSecret.name is required when metrics.serviceMonitor.enabled" || { echo "ServiceMonitor rendered with no bearer Secret named, or was refused for another reason — Prometheus would scrape unauthenticated"; exit 1; }
 	@# metrics.listener (#1886): the dedicated listener answers GET /metrics with NO credential, so it is
 	@# off by default, its container port is pod-only (never a Service port), its NetworkPolicy rule admits
@@ -1513,24 +1517,20 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	@helm template wardyn ./deploy/helm/wardyn --set env.WARDYN_SSO_ONLY=true --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_OIDC_ISSUER=https://issuer.example --set env.WARDYN_OIDC_OPERATOR_EMAILS=a@example.com 2>&1 | grep -q "WARDYN_SSO_ONLY in env/extraEnv is set together with an admin token" || { echo "chart no longer refuses env.WARDYN_SSO_ONLY=true alongside an admin token — the daemon reads that variable as the sso-only posture and would refuse to boot"; exit 1; }
 	@helm template wardyn ./deploy/helm/wardyn --set env.WARDYN_SSO_ONLY=yes --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set env.WARDYN_OIDC_ISSUER=https://issuer.example --set env.WARDYN_OIDC_OPERATOR_EMAILS=a@example.com 2>&1 | grep -q "WARDYN_SSO_ONLY in env/extraEnv is set together with an admin token" || { echo "chart no longer refuses env.WARDYN_SSO_ONLY=yes alongside an admin token — the daemon reads that variable as the sso-only posture and would refuse to boot"; exit 1; }
 	@# ── R5 W4-deploy: refusals and invariants added in the 0.7 hardening wave ──
-	@# F018/F193: ssh + the UI-sandbox gateway are OPERATOR/HUMAN ports, and
-	@# k8s.runsNamespace defaults to EMPTY — runs land in THIS namespace, so the
-	@# http rule's `podSelector: {}` peer (every pod here) covers every agent pod
-	@# and proxy sidecar. Ingress rules are additive, so those two ports must ride
-	@# a rule whose peer EXCLUDES wardyn.managed pods, or the invariant the
-	@# runsNamespace-differs rule states ("never ssh, never the UI gateway") holds
-	@# only in the configuration almost nobody is in.
+	@# F018/F193: http, ssh and the UI-sandbox gateway are OPERATOR/HUMAN ports, and with
+	@# k8s.allowRunsInReleaseNamespace runs land in THIS namespace, so a bare `podSelector: {}`
+	@# peer (every pod here) covers every agent pod and proxy sidecar. The peer for these ports
+	@# must EXCLUDE wardyn.managed pods; a run's proxy uses the internal TLS port only.
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set ssh.enabled=true --set ssh.advertiseHost=h.example --set uiSandbox.enabled=true --set uiSandbox.advertiseURL=https://u.example); \
-	for port in ssh ui; do \
+	for port in http ssh ui; do \
 		rule=$$(echo "$$out" | awk -v p="port: $$port" '/^    - from:/{r=""} {r=r"\n"$$0} $$0 ~ p {print r; exit}'); \
 		echo "$$rule" | grep -q 'key: wardyn.managed' || { echo "the NetworkPolicy rule granting $$port does not exclude wardyn.managed pods — with k8s.runsNamespace empty (the default) every agent pod and proxy sidecar in this namespace can reach an operator/human port"; exit 1; }; \
 		echo "$$rule" | grep -q 'operator: DoesNotExist' || { echo "the $$port rule names wardyn.managed but not DoesNotExist — a matchLabels/Exists selector would ADMIT run pods instead of excluding them"; exit 1; }; \
 		echo "$$rule" | grep -q 'podSelector: {}' && { echo "the $$port rule still carries the bare same-namespace podSelector — that peer IS every run pod"; exit 1; } || true; \
-	done; \
-	echo "$$out" | grep -q 'podSelector: {}' || { echo "the http rule lost its same-namespace default peer — a run's proxy sidecar in this namespace could no longer call back for mints/approvals/recording uploads"; exit 1; }
+	done
 	@# ...and the same when the operator supplies their own peer list in the
 	@# documented "keep the default peer, add mine" shape (deploy/kind/quickstart.sh,
-	@# the chart README): the bare catch-all is rewritten for the ssh/ui rule, every
+	@# the chart README): the bare catch-all is rewritten to exclude run pods, every
 	@# other peer they wrote is passed through untouched.
 	@out=$$(helm template wardyn ./deploy/helm/wardyn --set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true --set ssh.enabled=true --set ssh.advertiseHost=h.example --set-json 'networkPolicy.ingress.from=[{"podSelector":{}},{"ipBlock":{"cidr":"172.18.0.0/16"}}]'); \
 	rule=$$(echo "$$out" | awk '/^    - from:/{r=""} {r=r"\n"$$0} /port: ssh/{print r; exit}'); \

@@ -383,6 +383,11 @@ func TestAssistantTurnEndNullPayload(t *testing.T) {
 			t.Errorf("placing an end with payload %s = %s, %v; want only the turn it ends", bad, stamped, repeat)
 		}
 	}
+	// Another spelling of turn_seq the reader would match (U+017F folds to s) does not outlive the stamp.
+	stamped, _ := store.AssistantTurnEndFor(f.eventsOf(s.ID)[:2], []byte(`{"turn_\u017feq":9,"TURN_SEQ":9}`))
+	if string(stamped) != `{"turn_seq":2}` {
+		t.Errorf("placing an end that respells turn_seq = %s, want only the turn it ends", stamped)
+	}
 }
 
 // assistantTurnEndSeq posts a turn_end with payload and returns the seq its 202 names.

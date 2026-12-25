@@ -501,7 +501,11 @@ func (s *Server) decidePortalRegistration(ctx context.Context, q store.Querier, 
 		return types.Delegate{}, err
 	}
 	d.IssuerKey = binding.IssuerKey
-	return reg.CreateDelegateQ(ctx, q, d, digest)
+	out, err := reg.CreateDelegateQ(ctx, q, d, digest)
+	if errors.Is(err, store.ErrDelegateAudienceTrusted) {
+		return types.Delegate{}, refuseRegistration(http.StatusUnprocessableEntity, reasonPortalRegistrationInvalid, "idp_client_id", "%s", delegateAudienceTrustedMsg)
+	}
+	return out, err
 }
 
 // lockPortalReferences reads the two rows a portal row names, on the decision's own transaction, and holds

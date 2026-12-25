@@ -26,6 +26,7 @@ import { ViewAccessProvider } from "../wardyn/console-view";
 import { UserViewDroppedNotice, useShellView, useViewResync } from "../wardyn/view-switch";
 import { CONSOLE_VIEW } from "../wardyn/copy/console-view";
 import { setConsoleTitle } from "../../lib/console-title";
+import { holdSignInReturn } from "../../lib/signin-return";
 import { SidebarNav } from "./app-shell-nav";
 
 export { MobileNav } from "./app-shell-nav";
@@ -181,6 +182,8 @@ export function AppShell({
   // SetupStatus.tier, for the top bar's account menu and local-only chip.
   tier?: SetupStatus["tier"];
 }) {
+  // On the first render only: the landing route under this shell replaces the address before the strips below load.
+  React.useState(holdSignInReturn);
   const [meta, retryIdentity, adoptIdentity] = useMeta();
   const reauth = useReauth();
   React.useEffect(() => {

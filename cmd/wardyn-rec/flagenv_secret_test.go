@@ -11,18 +11,14 @@ import (
 	"testing"
 )
 
-// TestRunToken_NeverPrintedInUsage is the wardyn-rec half of the fix. `-run-token`
-// took its default from os.Getenv("WARDYN_RUN_TOKEN"); flag captures whatever
-// default it is handed as Flag.DefValue, and the FlagSet's usage block —
-// printed on -help and on ANY parse error — renders a non-empty string default
-// as `(default "…")`, putting the live run token into whatever collects this
-// sidecar's stderr. The flag still reads the env; only the printed DEFAULT
-// changed.
-func TestRunToken_NeverPrintedInUsage(t *testing.T) {
+// TestRunTokenFlagIsRefused: wardyn-rec takes no run token. The flag is unknown, so a caller that still
+// passes one starts nothing, and the usage it is answered with names neither the flag nor a token found
+// in the environment.
+func TestRunTokenFlagIsRefused(t *testing.T) {
 	const secret = "wrt_SUPER_SECRET_RUN_TOKEN_9f3a"
 	t.Setenv("WARDYN_RUN_TOKEN", secret)
 
-	for _, args := range [][]string{{"-help"}, {"-nosuchflag"}} {
+	for _, args := range [][]string{{"-help"}, {"-nosuchflag"}, {"-run-token", secret, "-run", "r", "--", "true"}} {
 		stderr := captureStderr(t, func() {
 			if err := run(args); err == nil {
 				t.Errorf("run(%v) = nil, want a flag error", args)
@@ -32,8 +28,8 @@ func TestRunToken_NeverPrintedInUsage(t *testing.T) {
 			t.Errorf("run(%v) printed the run token to stderr:\n%s", args, stderr)
 		}
 		// The usage is still said in full on a stderr that takes it.
-		if !strings.Contains(stderr, "Usage of wardyn-rec") || !strings.Contains(stderr, "-run-token") {
-			t.Errorf("run(%v) said no usage on stderr:\n%s", args, stderr)
+		if !strings.Contains(stderr, "Usage of wardyn-rec") || strings.Contains(stderr, "WARDYN_RUN_TOKEN") {
+			t.Errorf("run(%v) said no usage, or one that offers a run token:\n%s", args, stderr)
 		}
 	}
 }

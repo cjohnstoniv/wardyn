@@ -286,8 +286,7 @@ func (a *AgentRun) prepare(harness string) (string, error) {
 			}
 		}
 	}
-	a.homeRecords("artifact", a.Env["WARDYN_ARTIFACT_CONFIG_B64"], 0o644)
-	a.homeDefaults(a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"])
+	a.mirrorRecords()
 	a.homeRecords("aws-sso", a.Env["WARDYN_AWS_SSO_CONFIG_B64"], 0o600)
 	a.homeRecords("azure-cli", a.Env["WARDYN_AZURE_CLI_CONFIG_B64"], 0o600)
 	a.homeRecords("kubectl", a.Env["WARDYN_KUBECTL_CONFIG_B64"], 0o600)
@@ -325,35 +324,133 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// homeDefaults installs the "<home-relative path>\t<base64>" defaults as agent-run-lib.sh's install_home_default
-// does: each only where HOME has nothing at the path, and never over what is there.
-func (a *AgentRun) homeDefaults(records string) {
-	home := a.Env["HOME"]
-	for _, line := range strings.Split(records, "\n") {
-		rel, b64, _ := strings.Cut(line, "\t")
-		if rel == "" || b64 == "" {
-			continue
-		}
-		if filepath.IsAbs(rel) || strings.Contains(rel, "..") {
-			a.say("skipping unsafe artifact-default path: " + rel)
-			continue
-		}
-		dst := filepath.Join(home, rel)
-		b, err := base64.StdEncoding.DecodeString(b64)
-		if err == nil {
-			err = os.MkdirAll(filepath.Dir(dst), 0o755)
-		}
-		var tmp string
-		if err == nil {
-			tmp, err = prepareDefault(dst, b)
-		}
-		if err == nil {
-			err = installDefault(tmp, dst)
-		}
-		if err != nil {
-			a.say("WARNING failed to write artifact default " + rel)
+// mirrorRecords is agent-run-lib.sh's install_artifact_config: the "<home-relative path>\t<base64>" lines of the
+// mirrors the run's allowlist names, then of the defaults. Of all the records for one path only the first is read.
+func (a *AgentRun) mirrorRecords() {
+	seen := map[string]bool{}
+	for _, set := range []struct{ mode, records string }{
+		{"config", a.Env["WARDYN_ARTIFACT_CONFIG_B64"]}, {"default", a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"]}} {
+		for _, line := range strings.Split(set.records, "\n") {
+			rel, b64, _ := strings.Cut(line, "\t")
+			if rel == "" || b64 == "" {
+				continue
+			}
+			if filepath.IsAbs(rel) || strings.Contains(rel, "..") {
+				a.say("skipping unsafe artifact-config path: " + rel)
+				continue
+			}
+			if seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			b, err := base64.StdEncoding.DecodeString(b64)
+			if err == nil {
+				err = a.mirrorRecord(rel, b, set.mode == "default")
+			}
+			if err != nil {
+				a.say("WARNING failed to write artifact " + set.mode + " " + rel + "; a file already there is unchanged, and this run sets no mirror for that tool")
+			}
 		}
 	}
+}
+
+// mirrorRecord is agent-run-lib.sh's write_home_record: b at HOME/<rel>, whole or not at all.
+// ~/.wardyn/mirror-files/<rel> is a copy of what was last written: a file still equal to it is Wardyn's and is
+// replaced. Any other file is a person's: a default leaves it, and a config first moves it to <file>.wardyn-saved,
+// or .wardyn-saved.2 and so on where that name is taken. An error leaves what was there in place. A default kept out
+// by a file that has no copy, so whose it is is unknown, says so once.
+func (a *AgentRun) mirrorRecord(rel string, b []byte, isDefault bool) error {
+	home := a.Env["HOME"]
+	dst, copied := filepath.Join(home, rel), filepath.Join(home, ".wardyn", "mirror-files", rel)
+	li, err := os.Lstat(dst)
+	there := err == nil
+	last, lastErr := os.ReadFile(copied)
+	ours := there && li.Mode().IsRegular() && lastErr == nil && holds(dst, last)
+	if holds(dst, b) {
+		return nil
+	}
+	if there && !ours && isDefault {
+		told := filepath.Join(home, ".wardyn", "mirror-kept", rel)
+		_, toldErr := os.Stat(told)
+		if lastErr != nil && toldErr != nil {
+			a.say("WARNING Wardyn has no record of writing " + rel + ", so that file stays as it is and may not name the organisation's current mirror or proxy; to have Wardyn write it, move the file away and start again")
+			if os.MkdirAll(filepath.Dir(told), 0o755) == nil {
+				_ = os.WriteFile(told, nil, 0o644)
+			}
+		}
+		return nil
+	}
+	if fi, err := os.Stat(dst); err == nil && fi.IsDir() {
+		return errors.New(dst + " is a directory")
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp, err := prepareDefault(dst, b)
+	if err != nil {
+		return err
+	}
+	if !there {
+		installed, err := installDefault(tmp, dst)
+		if err != nil {
+			return err
+		}
+		if !installed { // something else took the name meanwhile: it stays, and is not Wardyn's
+			if isDefault {
+				return nil
+			}
+			return errors.New(dst + " appeared meanwhile")
+		}
+	} else {
+		defer os.Remove(tmp)
+		saved := ""
+		if !ours {
+			saved = dst + ".wardyn-saved"
+			for n := 2; ; n++ {
+				if _, err := os.Lstat(saved); errors.Is(err, os.ErrNotExist) {
+					break
+				} else if err != nil {
+					return err
+				}
+				saved = fmt.Sprintf("%s.wardyn-saved.%d", dst, n)
+			}
+			if err := os.Rename(dst, saved); err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			if saved != "" {
+				err = errors.Join(err, os.Rename(saved, dst))
+			}
+			return err
+		}
+		if saved != "" {
+			a.say(rel + " now names the organisation's mirror; the file that was there is " + strings.TrimPrefix(saved, home+"/"))
+		}
+	}
+	err = os.MkdirAll(filepath.Dir(copied), 0o755)
+	if err == nil {
+		tmp, err = prepareDefault(copied, b)
+	}
+	if err == nil {
+		defer os.Remove(tmp)
+		err = os.Rename(tmp, copied)
+	}
+	if err != nil {
+		_ = os.Remove(copied)
+		a.say("WARNING could not record that Wardyn wrote " + rel + "; a later start takes it for a person's file, so it may not follow a changed mirror; to have Wardyn write it again, move the file away and start again")
+	}
+	return nil
+}
+
+// holds says whether path is a regular file, or a link to one, whose content is b.
+func holds(path string, b []byte) bool {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	old, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(old, b)
 }
 
 // prepareDefault writes b whole to a private temp file in dst's directory, so installDefault is one link or rename.
@@ -378,16 +475,17 @@ func prepareDefault(dst string, b []byte) (string, error) {
 
 // installDefault puts tmp at dst only if nothing has that name: link(2) creates dst itself and fails if any
 // file, directory or symlink holds the name, even one that appeared after the Lstat. What is there stays.
-// tmp is removed.
-func installDefault(tmp, dst string) error {
+// tmp is removed. It says whether it created dst.
+func installDefault(tmp, dst string) (bool, error) {
 	defer os.Remove(tmp)
 	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
-	if err := os.Link(tmp, dst); !errors.Is(err, os.ErrExist) {
-		return err
+	err := os.Link(tmp, dst)
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
 	}
-	return nil
+	return err == nil, err
 }
 
 // homeRecords writes the "<home-relative path>\t<base64>" lines the control plane sends for a component's
@@ -397,7 +495,7 @@ func (a *AgentRun) homeRecords(label, records string, mode os.FileMode) {
 	home := a.Env["HOME"]
 	for _, line := range strings.Split(records, "\n") {
 		rel, b64, _ := strings.Cut(line, "\t")
-		if rel == "" || (mode == 0o644 && b64 == "") {
+		if rel == "" {
 			continue
 		}
 		if filepath.IsAbs(rel) || strings.Contains(rel, "..") {
@@ -712,40 +810,45 @@ func setTOMLKey(conf, key, val string) string {
 }
 
 var (
-	mcpURLEntry = regexp.MustCompile(`"([a-z0-9-]+)":"(https?://[A-Za-z0-9._:/-]+)"`)
-	mcpTable    = regexp.MustCompile(`^\[mcp_servers\.([a-z0-9-]+)\]$`)
+	mcpURLEntry = regexp.MustCompile(`"([a-z0-9-]+)":"(https?://[A-Za-z0-9._:/\[\]-]+)"`)
+	mcpTable    = regexp.MustCompile(`^\s*\[\s*["']?mcp_servers["']?\s*\.\s*["']?([a-z0-9-]+)["']?\s*([\].])`)
 )
 
-// setMCPServers is codex_set_mcp_servers: one [mcp_servers.<key>] table per remote server (key to broker
-// URL) and the local servers' tables, each replacing a table of the same key.
-func setMCPServers(conf, servers, stdio string) string {
-	if servers == "" && stdio == "" {
-		return conf
+// mcpTableKey is the <key> of a [mcp_servers.<key>] header, which may have quoted keys, spaces and a trailing
+// comment, and whether the header is that table's own and not a subtable's. "" for any other line.
+func mcpTableKey(line string) (key string, own bool) {
+	m := mcpTable.FindStringSubmatch(line)
+	if m == nil {
+		return "", false
 	}
-	drop := map[string]bool{}
+	return m[1], m[2] == "]"
+}
+
+// setMCPServers is codex_set_mcp_servers: one [mcp_servers.<key>] table per remote server (key to broker
+// URL) and the local servers' tables, each replacing a table of the same key. A table whose url is a run
+// proxy's broker goes, subtables too, when its key is no longer listed.
+func setMCPServers(conf, servers, stdio string) string {
+	listed := map[string]bool{}
 	var tables strings.Builder
 	for _, m := range mcpURLEntry.FindAllStringSubmatch(servers, -1) {
-		drop["[mcp_servers."+m[1]+"]"] = true
+		listed[m[1]] = true
 		fmt.Fprintf(&tables, "[mcp_servers.%s]\nurl = \"%s\"\n", m[1], m[2])
 	}
 	for _, l := range strings.Split(stdio, "\n") {
-		if m := mcpTable.FindStringSubmatch(l); m != nil {
-			drop["[mcp_servers."+m[1]+"]"] = true
+		if key, own := mcpTableKey(l); own {
+			listed[key] = true
 		}
 	}
 	tables.WriteString(stdio)
-	var out []string
-	skip := false
-	for _, l := range splitLines(conf) {
-		if t := strings.Join(strings.Fields(l), ""); strings.HasPrefix(strings.TrimSpace(l), "[") {
-			skip = drop[t]
-		}
-		if !skip {
-			out = append(out, l)
-		}
+	gone := goneMCPTables(conf, listed)
+	kept, n := dropSections(conf, func(sec []string) bool {
+		key, own := mcpTableKey(sec[0])
+		return own && listed[key] || gone[key]
+	})
+	if n == 0 && tables.Len() == 0 {
+		return conf
 	}
-	kept := strings.Join(out, "\n")
-	if kept != "" {
+	if kept != "" && !strings.HasSuffix(kept, "\n") {
 		kept += "\n"
 	}
 	return kept + tables.String()

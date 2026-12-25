@@ -169,6 +169,55 @@ func TestAssistantSettingsGetLeavesOutDeadMarks(t *testing.T) {
 	}
 }
 
+// A provider write drops the marks of a provider it moves, re-creates or stops pairing with Claude Code, and
+// keeps the mark of one it leaves in place. Both doors that write the block do.
+func TestProviderWriteDropsTheMarksItNoLongerMatches(t *testing.T) {
+	direct := assistantTestProvider("direct", "uid-1", types.ModelProviderAnthropicAPIKey, "m")
+	with := func(edit func(*types.ModelProvider)) types.ModelProvider {
+		p := direct
+		p.Harnesses = slices.Clone(direct.Harnesses)
+		edit(&p)
+		return p
+	}
+	stored := types.AssistantSettings{Compose: true, Providers: []types.AssistantProviderMark{assistantTestMark("direct", true, false)}}
+	for _, tc := range []struct {
+		name  string
+		after []types.ModelProvider
+		kept  bool
+	}{
+		{"unchanged", []types.ModelProvider{direct}, true},
+		{"renamed", []types.ModelProvider{with(func(p *types.ModelProvider) { p.Name = "Other" })}, true},
+		{"turned off", []types.ModelProvider{with(func(p *types.ModelProvider) { p.Disabled = true })}, true},
+		{"moved", []types.ModelProvider{with(func(p *types.ModelProvider) { p.BaseURL = "https://gw.corp.example" })}, false},
+		{"re-created", []types.ModelProvider{with(func(p *types.ModelProvider) { p.UID = "uid-2" })}, false},
+		{"unpaired", []types.ModelProvider{with(func(p *types.ModelProvider) { p.Harnesses = nil })}, false},
+		{"deleted", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, dropped := dropUnapprovedMarks(assistantSiteConfig(&stored, tc.after...), &types.ModelProviders{Providers: []types.ModelProvider{direct}})
+			if kept := len(got.Assistant.Providers) == 1; kept != tc.kept || (len(dropped) == 0) != tc.kept || !got.Assistant.Compose {
+				t.Fatalf("marks = %+v, dropped %v; want kept %v and the rest of the block as it was", got.Assistant.Providers, dropped, tc.kept)
+			}
+		})
+	}
+	for path, action := range map[string]string{"/api/v1/model-providers": "model_provider.write", "/api/v1/site-config": "site_config.write"} {
+		srv, fake, h := egressBaselineServer(t, assistantSiteConfig(&stored, direct))
+		body := `{"providers":[]}`
+		if path == "/api/v1/site-config" {
+			body = `{"model_providers":{"providers":[]}}`
+		}
+		if w := do(t, srv, http.MethodPut, path, adminToken, body); w.Code != http.StatusOK {
+			t.Fatalf("PUT %s = %d %s, want 200", path, w.Code, w.Body)
+		}
+		if fake.cfg.Assistant == nil || !fake.cfg.Assistant.Compose || len(fake.cfg.Assistant.Providers) != 0 {
+			t.Errorf("after PUT %s the stored block = %+v, want its mark gone", path, fake.cfg.Assistant)
+		}
+		if evs := govCovAudits(h, action); len(evs) != 1 || !strings.Contains(string(evs[0].Data), `"assistant_marks_dropped":["direct"]`) {
+			t.Errorf("%s rows = %+v, want one naming the dropped mark", action, evs)
+		}
+	}
+}
+
 // PUT /site-config never changes the assistant block: a changed one is refused, the stored one, or none, passes.
 func TestPutSiteConfigNeverChangesTheAssistantBlock(t *testing.T) {
 	stored := &types.AssistantSettings{Compose: true, NeverSentKinds: []string{"role_mapping"}}

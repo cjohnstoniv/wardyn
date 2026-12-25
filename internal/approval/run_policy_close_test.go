@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -92,7 +93,7 @@ func TestCloseStale(t *testing.T) {
 	row := types.ApprovalRequest{ID: uuid.New(), RunID: uuid.New(), Kind: types.ApprovalEgressDomain, State: types.ApprovalCancelled,
 		DecidedBy: "system", Reason: "policy_changed", PolicyGeneration: 1, PolicyDigest: "d1"}
 	st := &staleCloserStore{fakeStore: &fakeStore{}, closed: row}
-	if got, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com"); err != nil || got.ID != row.ID {
+	if got, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com", "no longer needed"); err != nil || got.ID != row.ID {
 		t.Fatalf("close = %+v, %v; want the closed row", got, err)
 	}
 	if len(st.audit) != 1 || st.audit[0].Action != "approval.cancel" || st.audit[0].Target != row.ID.String() ||
@@ -100,15 +101,19 @@ func TestCloseStale(t *testing.T) {
 		t.Fatalf("audit = %+v; want one approval.cancel on the row, by the person who closed it", st.audit)
 	}
 	var data map[string]any
-	if err := json.Unmarshal(st.audit[0].Data, &data); err != nil || data["reason"] != "policy_changed" || data["closed_by"] != nil {
-		t.Errorf("data = %v, %v; want reason policy_changed and the person only in the actor column", data, err)
+	if err := json.Unmarshal(st.audit[0].Data, &data); err != nil || data["reason"] != "policy_changed" || data["comment"] != "no longer needed" || data["closed_by"] != nil {
+		t.Errorf("data = %v, %v; want reason policy_changed, the typed comment, and the person only in the actor column", data, err)
+	}
+	bare := &staleCloserStore{fakeStore: &fakeStore{}, closed: row}
+	if _, err := approval.CloseStale(ctx, bare, row.ID, types.ActorHuman, "owner@example.com", ""); err != nil || len(bare.audit) != 1 || strings.Contains(string(bare.audit[0].Data), "comment") {
+		t.Errorf("a close with no reason typed: %v, %+v; want one row with no comment", err, bare.audit)
 	}
 	current := &staleCloserStore{fakeStore: &fakeStore{}, err: types.ErrApprovalPolicyCurrent}
-	if _, err := approval.CloseStale(ctx, current, row.ID, types.ActorHuman, "owner@example.com"); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(current.audit) != 0 {
+	if _, err := approval.CloseStale(ctx, current, row.ID, types.ActorHuman, "owner@example.com", "no longer needed"); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(current.audit) != 0 {
 		t.Errorf("current again: %v, %d audit rows; want ErrApprovalPolicyCurrent and none", err, len(current.audit))
 	}
 	plain := &fakeStore{}
-	if _, err := approval.CloseStale(ctx, plain, row.ID, types.ActorHuman, "owner@example.com"); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(plain.audit) != 0 {
+	if _, err := approval.CloseStale(ctx, plain, row.ID, types.ActorHuman, "owner@example.com", "no longer needed"); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(plain.audit) != 0 {
 		t.Errorf("a store without the method: %v, %d audit rows; want ErrApprovalPolicyCurrent and none", err, len(plain.audit))
 	}
 }

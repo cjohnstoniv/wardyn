@@ -150,6 +150,12 @@ func TestMachinesListMarksAMachineALiveVMBoots(t *testing.T) {
 	if f := byName["idle"]; f[len(f)-1] != "no" || f[len(f)-5] != "yes" {
 		t.Errorf("idle lists as %v", f)
 	}
+	es, _ := m.ledger.Counted()
+	mend := r.tear(t, es[0].ID)
+	if got := m.keptRunsByMachine(); len(got) != 1 || got[busy.String()] != run {
+		t.Fatalf("with its ledger entry unreadable, runs by machine = %v, want %s -> %s", got, busy, run)
+	}
+	mend()
 	r.host.setProcs() // the VM is gone
 	if got := m.keptRunsByMachine(); len(got) != 0 {
 		t.Fatalf("a gone VM still boots %v", got)

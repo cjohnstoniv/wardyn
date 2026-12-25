@@ -322,6 +322,30 @@ func TestKeptDriveCatalogueNamesItsRun(t *testing.T) {
 	}
 }
 
+// TestKeepWorkFolderSwitchOffLeavesAKeptDrive: turning keep_main_drive off stops new keeps only; a drive
+// already kept stays its owner's and still mounts.
+func TestKeepWorkFolderSwitchOffLeavesAKeptDrive(t *testing.T) {
+	st := newMemberDriveStore()
+	st.site = keepSite(true, true, 3, 0)
+	srv, _ := memberDriveServer(st, &keepRunner{}, "docker")
+	ctx := personCtx(aliceSub)
+	k, refusal := keepGates(t, srv, ctx, types.RunPolicySpec{})
+	if refusal != nil {
+		t.Fatalf("gates refused: %+v", refusal)
+	}
+	run := types.AgentRun{ID: uuid.New(), CreatedBy: aliceSub, Title: "nightly tests"}
+	if refusal := srv.keepWorkFolder(keepRequest(ctx), k, run); refusal != nil {
+		t.Fatalf("keep refused: %+v", refusal)
+	}
+	st.site = keepSite(true, false, 3, 0)
+	if _, refusal := keepGates(t, srv, ctx, types.RunPolicySpec{}); refusal == nil || refusal.body.Reason != reasonKeepWorkFolderDisabled {
+		t.Fatalf("a new keep with the switch off: gates = %+v, want %s", refusal, reasonKeepWorkFolderDisabled)
+	}
+	if _, id, owner, ok := srv.keptWorkFolderMount(context.Background(), run); !ok || id != keptWorkFolderDriveID(run.ID) || owner != aliceSub {
+		t.Fatalf("mount with the switch off = %s, %q, %v; want the kept drive", id, owner, ok)
+	}
+}
+
 // TestKeepWorkFolderHoldsNoDeliveredSecret: a file secret delivered to a run
 // that keeps its work folder lands in runner.ComponentSecretDir, outside every
 // drive the run mounts, the kept one included; and no managed file may sit

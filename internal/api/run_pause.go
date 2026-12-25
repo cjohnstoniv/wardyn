@@ -537,8 +537,11 @@ var errResumedSandboxGone = errors.New("the run's sandbox is not running")
 // sweep too for a waiting pause with no request open; clearing first could
 // leave a frozen agent nobody knows about. The re-read keeps a vanished sandbox from
 // reading as a resumed run: its pause stays until the watcher or the
-// reconciler settles the run. The owner's authority is re-checked before the
-// thaw (resumeRefusal): a refusal thaws nothing. run is the row its caller read under the run's operation lock,
+// reconciler settles the run. The thaw's intent is the run's settle record
+// (notePauseIntent), written first and cleared once the row reads resumed, so
+// the pause sweep freezes again a sandbox whose resume stopped in between; a
+// resume that cannot record it thaws nothing. The owner's authority is
+// re-checked before the thaw (resumeRefusal): a refusal thaws nothing. run is the row its caller read under the run's operation lock,
 // and a run that is not live (runLive) is refused first, before any thaw, clear or row.
 func (s *Server) resumeRun(ctx context.Context, pauser store.RunPauser, run types.AgentRun,
 	actorType types.ActorType, principal, reason string) error {
@@ -558,7 +561,12 @@ func (s *Server) resumeRun(ctx context.Context, pauser store.RunPauser, run type
 	if err := s.resumeRefusal(ctx, run, actorType, principal, data); err != nil {
 		return err
 	}
+	var intent time.Time
+	var wrote bool
 	if f, ok := s.cfg.Runner.(runner.Freezer); ok && run.SandboxRef != "" {
+		if intent, wrote, ok = s.notePauseIntent(ctx, run.ID); !ok {
+			return errPauseIntentUnwritten
+		}
 		tctx, cancel := context.WithTimeout(ctx, pauseRuntimeCallTimeout)
 		err := f.ThawSandbox(tctx, run.SandboxRef)
 		if err == nil {
@@ -585,7 +593,10 @@ func (s *Server) resumeRun(ctx context.Context, pauser store.RunPauser, run type
 	}
 	cleared, err := heldWrite(ctx, func(ctx context.Context) (bool, error) { return pauser.ClearRunPaused(ctx, run.ID) })
 	if err != nil {
-		return err
+		return err // the thaw's record stays: the sweep moves the sandbox to whatever the row then reads
+	}
+	if wrote {
+		heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { s.clearPauseSettle(ctx, run.ID, intent) })
 	}
 	s.pause.dropDenial(run.ID)
 	if cleared {
@@ -826,8 +837,9 @@ type freezeOutcome struct {
 	wrote  bool
 }
 
-// errPauseIntentUnwritten is freezeAndMark's answer when the pause's intent could not be recorded: nothing was frozen.
-var errPauseIntentUnwritten = errors.New("the pause could not record its intent")
+// errPauseIntentUnwritten is freezeAndMark's and resumeRun's answer when their intent could not be recorded: nothing was
+// frozen or thawed.
+var errPauseIntentUnwritten = errors.New("the pause or resume could not record its intent")
 
 // freezeAndMark is pauseRun's freeze under the run's lock held on ctx: intent, flush, freeze, mark, then the run.pause
 // row and the Azure DevOps revoke, else the compensation (undoFreeze) on pass. nil once the mark landed; a mark that

@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/cjohnstoniv/wardyn/internal/foldersync"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/sshsftp"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -120,7 +121,7 @@ func SplitSyncDeny(v string) []string {
 }
 
 // ParseSyncDeny is SplitSyncDeny, refusing more than 64 patterns, one over 256
-// bytes, invalid UTF-8 or a control character.
+// bytes, invalid UTF-8, a control character or a pattern the matcher cannot read (foldersync.CheckPattern).
 func ParseSyncDeny(v string) ([]string, error) {
 	out := SplitSyncDeny(v)
 	if len(out) > maxSyncDenyPatterns {
@@ -129,6 +130,9 @@ func ParseSyncDeny(v string) ([]string, error) {
 	for _, p := range out {
 		if len(p) > maxSyncDenyPattern || !utf8.ValidString(p) || strings.ContainsFunc(p, unicode.IsControl) {
 			return nil, fmt.Errorf("WARDYN_SYNC_DENY: pattern %q must be at most %d bytes of UTF-8 with no control characters", p, maxSyncDenyPattern)
+		}
+		if err := foldersync.CheckPattern(p); err != nil {
+			return nil, fmt.Errorf("WARDYN_SYNC_DENY: pattern %q %w", p, err)
 		}
 	}
 	return out, nil

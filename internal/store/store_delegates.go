@@ -22,6 +22,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// ErrDelegateAudienceTrusted refuses a portal whose client id or audience is an inbound trust's audience:
+// ErrInboundTrustAudienceReserved with the trust registered first.
+var ErrDelegateAudienceTrusted = errors.New("store: an inbound trust's audience is the portal's client id or audience")
+
 // DelegateStore is optional, type-asserted like DeviceStore: without it the
 // exchange and delegated lane fail closed instead of silently no-op.
 //
@@ -104,7 +108,8 @@ func (s PG) CreateDelegate(ctx context.Context, d types.Delegate, raw string) (t
 // CreateDelegateQ registers one portal on q with the SHA-256 digest of its credential, which the caller
 // hashed (the plaintext never reaches the store here). It is the write a held registration applies inside
 // the decision transaction, so a rolled-back decision leaves no portal. Returns ErrConflict on a digest
-// collision. Every issuer-portal field is written as given; a console portal's are all zero, and the row
+// collision, and ErrDelegateAudienceTrusted when an inbound trust holds its client id or audience (two creates
+// that race are left to the exchange's own check). Every issuer-portal field is written as given; a console portal's are all zero, and the row
 // stores them as the defaults, NULL for the optional ones.
 func (s PG) CreateDelegateQ(ctx context.Context, q Querier, d types.Delegate, digest string) (types.Delegate, error) {
 	var requiredClaim any
@@ -118,6 +123,14 @@ func (s PG) CreateDelegateQ(ctx context.Context, q Querier, d types.Delegate, di
 	emailDomains := d.EmailDomains
 	if emailDomains == nil {
 		emailDomains = []string{}
+	}
+	var trusted bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inbound_trusts WHERE audience IN ($1, $2))`,
+		d.IdPClientID, d.Audience).Scan(&trusted); err != nil {
+		return types.Delegate{}, fmt.Errorf("store: create portal: %w", err)
+	}
+	if trusted {
+		return types.Delegate{}, ErrDelegateAudienceTrusted
 	}
 	const stmt = `
 		INSERT INTO delegates (id, name, idp_client_id, scope_group, credential_sha256, registered_by, run_in_under,

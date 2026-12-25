@@ -213,6 +213,20 @@ func (r *localRelay) Ensure(u *url.URL) (string, error) {
 	return r.pair.target, nil
 }
 
+// reopen listens again for the running proxies that dial the relay at urls. A listener otherwise opens only when a
+// run's proxy starts, so after a restart of the runner the proxies from before it could not renew their run's token.
+//
+//lint:ignore U1000 used by the docker build (production_docker.go)
+func (r *localRelay) reopen(urls []*url.URL) error {
+	var errs []error
+	for _, u := range urls {
+		if _, err := r.Ensure(u); err != nil {
+			errs = append(errs, fmt.Errorf("%w: runs started before this runner restarted cannot reach the organisation", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // localModelDialWait bounds the dial of the model server on this computer.
 const localModelDialWait = 5 * time.Second
 

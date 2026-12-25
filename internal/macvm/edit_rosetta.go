@@ -25,6 +25,8 @@ func (g *windowGuest) EditInstallRosetta(ctx context.Context) (guestagent.EditAc
 }
 
 // wireRosetta gives text the Install Rosetta callback when the guest has the action.
+// ponytail: the window boot's only network is PrepNet, which lets nothing out, so the download fails and the
+// window says so; give the boot a route through the prep proxy to make it work.
 func (b *editButtons) wireRosetta(text *WindowText) {
 	rg, ok := b.g.(RosettaGuest)
 	if !ok {

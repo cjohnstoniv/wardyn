@@ -40,6 +40,10 @@ const (
 	writebackAuditStoreError       = "Store error"
 )
 
+// writebackAuditNotAllowed is a write-back failure row's detail when the person who approved may not change
+// the workspace.
+const writebackAuditNotAllowed = "Only a security admin or the workspace's owner sets a workspace requirement"
+
 // writebackMergeAuditDetail is the failure row's detail for a requirements write the store failed.
 func writebackMergeAuditDetail(err error) string {
 	switch {
@@ -324,6 +328,15 @@ func (s *Server) learnVerifyEgress(ctx context.Context, ap types.ApprovalRequest
 		return
 	}
 	key := "egress:" + host
+	// The row binds every later run of the workspace, so it takes the authority `always` takes, or the workspace's
+	// owner. A unit's named decider approves for the run alone.
+	if owner := s.workspaceOwner(ctx, *run.WorkspaceID); !s.isSecurityOperator(ctx) && (by == "" || by != owner) {
+		s.recordAudit(ctx, s.auditEvent(&ap.RunID, byType, by, "workspace.requirement.write",
+			run.WorkspaceID.String(), "failure", auditWorkspaceDataFor(by, owner, map[string]any{
+				"key": key, "source": "verify:" + ap.RunID.String(), "detail": writebackAuditNotAllowed,
+			})))
+		return
+	}
 	// Same cross-user marker as the deny·always write-back beside it, and reachable the
 	// same way: a record run an ADMIN launched on a member-owned workspace ends
 	// with the admin approving a host into that member's requirements contract.

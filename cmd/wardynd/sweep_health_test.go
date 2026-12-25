@@ -5,10 +5,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/api"
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
@@ -386,10 +390,118 @@ func TestRecordingSweepTickAuditsAfterTheTermEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	rec := &ctxRecorder{}
-	if err := recordingSweepTick(ctx, deletingSweep(3), rec, time.Hour); err != nil {
+	if err := recordingSweepTick(ctx, deletingSweep(3), rec, time.Hour, new([]deletionRow)); err != nil {
 		t.Fatal(err)
 	}
 	if len(rec.got) != 1 || rec.got[0].Action != "recording.retention.sweep" {
 		t.Fatalf("audit rows = %v, want one recording.retention.sweep row", rec.got)
+	}
+}
+
+// answeringRecorder keeps every event and answers each with the next error.
+type answeringRecorder struct {
+	errs []error
+	got  []types.AuditEvent
+}
+
+func (r *answeringRecorder) Record(_ context.Context, ev types.AuditEvent) error {
+	r.got = append(r.got, ev)
+	err := r.errs[0]
+	r.errs = r.errs[1:]
+	return err
+}
+
+// TestRecordingSweepTickCarriesAnUnwrittenCount: a row that was not kept is tried again as it was, id and time
+// included, on a tick that deletes nothing too, and later deletions get a row of their own; a stored or spooled
+// row is not written again.
+func TestRecordingSweepTickCarriesAnUnwrittenCount(t *testing.T) {
+	down := errors.New("store down")
+	rec := &answeringRecorder{errs: []error{down, down, fmt.Errorf("%w: %w", audit.ErrSpooled, down), nil, nil}}
+	var owed []deletionRow
+	for _, n := range []int{3, 2, 0, 4, 0} { // the last tick owes nothing and writes no row
+		if err := recordingSweepTick(t.Context(), deletingSweep(n), rec, time.Hour, &owed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var counts []int
+	for _, ev := range rec.got {
+		var d struct{ Deleted int }
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		counts = append(counts, d.Deleted)
+	}
+	if want := []int{3, 3, 3, 2, 4}; !slices.Equal(counts, want) || len(owed) != 0 {
+		t.Fatalf("deleted counts = %v, %d rows owed, want %v and 0", counts, len(owed), want)
+	}
+	for _, ev := range rec.got[1:3] {
+		if ev.ID != rec.got[0].ID || !ev.Time.Equal(rec.got[0].Time) {
+			t.Errorf("a retried row has id %s and time %s, want %s and %s", ev.ID, ev.Time, rec.got[0].ID, rec.got[0].Time)
+		}
+	}
+}
+
+// A term that ends with a count still owed tries its row once more, on a context of its own with a bound, and logs
+// the count when that fails too.
+func TestRecordingSweeperLastTryWhenItsTermEnds(t *testing.T) {
+	down := errors.New("store down")
+	for name, tc := range map[string]struct {
+		last error
+		lost bool
+	}{"stored": {nil, false}, "spooled": {fmt.Errorf("%w: %w", audit.ErrSpooled, down), false}, "refused": {down, true}} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureSlog(t)
+			ctx, end := context.WithCancel(t.Context())
+			rec := &termRecorder{end: end, first: down, last: tc.last}
+			runRecordingSweeper(ctx, &onceSweep{n: 3}, rec, 200*time.Millisecond, time.Hour, nil) // no second tick is due when the term ends
+			if rec.calls != 2 || !rec.bounded || !strings.Contains(rec.data, `"deleted":3`) {
+				t.Errorf("%d writes, the last on a live bounded context %v with %s; want 2, true and 3 deleted", rec.calls, rec.bounded, rec.data)
+			}
+			if got := strings.Contains(logs.String(), "RECORDING DELETIONS NOT IN THE AUDIT LOG"); got != tc.lost {
+				t.Errorf("lost count logged = %v, want %v: %s", got, tc.lost, logs)
+			}
+		})
+	}
+}
+
+// onceSweep deletes n recordings on its first Sweep and none after.
+type onceSweep struct{ n int }
+
+func (s *onceSweep) Sweep(time.Duration) (int, error) {
+	n := s.n
+	s.n = 0
+	return n, nil
+}
+
+// termRecorder ends the term during its first write, which it answers with first, and answers later ones with last.
+type termRecorder struct {
+	end         context.CancelFunc
+	first, last error
+	calls       int
+	bounded     bool
+	data        string
+}
+
+func (r *termRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	r.calls++
+	if r.calls == 1 {
+		r.end()
+		return r.first
+	}
+	_, r.bounded = ctx.Deadline()
+	r.bounded = r.bounded && ctx.Err() == nil
+	r.data = string(ev.Data)
+	return r.last
+}
+
+// A stop waits for the recording sweeper, which writes its last rows after its context ended (WaitBackground).
+func TestAStopWaitsForTheRecordingSweeper(t *testing.T) {
+	src, err := os.ReadFile("boot_serve.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), `swept := leaderGo(rootCtx, leader, "recording.sweeper",`) ||
+		!strings.Contains(string(src), `srv.GoBackground(func() { <-swept })`) {
+		t.Error("boot_serve.go does not have the stop wait for the recording sweeper")
 	}
 }

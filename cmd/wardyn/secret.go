@@ -42,14 +42,16 @@ func secretCmd(client clientFn) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Stdin is the ONLY input: piped, redirected from a file, or a
-			// prompted line. There is deliberately no --value flag — argv is
+			// Stdin is the ONLY input: piped, redirected from a file, or typed at a
+			// terminal with echo off. There is deliberately no --value flag — argv is
 			// world-readable in `ps` / /proc/<pid>/cmdline, and this is the write
 			// path for every platform secret (SSH private keys, git PATs).
-			if isTerminal(os.Stdin) {
-				fmt.Fprintf(cmd.ErrOrStderr(), "value for %q — type it, then press Ctrl-D on a new line to finish (input is NOT hidden; prefer piping): ", args[0])
+			var v string
+			if f, ok := cmd.InOrStdin().(*os.File); ok && isTerminal(f) {
+				v, err = readTypedSecret(f, cmd.ErrOrStderr(), args[0])
+			} else {
+				v, err = readSecretValue(cmd.InOrStdin())
 			}
-			v, err := readSecretValue(cmd.InOrStdin())
 			if err != nil {
 				return fmt.Errorf("read value from stdin: %w", err)
 			}
@@ -146,6 +148,20 @@ func secretCmd(client clientFn) *cobra.Command {
 
 	cmd.AddCommand(set, list, del)
 	return subcommandGroup(cmd)
+}
+
+// readTypedSecret prompts for a value typed or pasted at the terminal f and reads it to end of input, as a pipe
+// is read, with echo off: a multi-line secret (a PEM key) still works and none of it reaches the screen. Echo
+// goes off before the prompt, and nothing is read when it cannot.
+func readTypedSecret(f *os.File, prompt io.Writer, name string) (string, error) {
+	restore, err := echoOff(int(f.Fd()))
+	if err != nil {
+		return "", fmt.Errorf("hide the typed value: %w", err)
+	}
+	defer fmt.Fprintln(prompt)
+	defer restore()
+	fmt.Fprintf(prompt, "value for %q (hidden): type or paste it, then press Ctrl-D on a new line to finish (Windows: Ctrl-Z, Enter): ", name)
+	return readSecretValue(f)
 }
 
 // readSecretValue reads an entire secret value from r. Secrets are frequently

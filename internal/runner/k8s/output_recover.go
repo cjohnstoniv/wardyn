@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -111,12 +112,13 @@ var errRecorderNoStdout = errors.New("k8s: the recorded exec's log did not open 
 // or its output was cut off). What the log held is in the capture, which is incomplete.
 var errRecorderCutShort = errors.New("k8s: the recorded exec's log did not end with wardyn-rec's closing line: the recorder's copy of the output stopped early")
 
-// execRecorded is whether pod's agent exec runs under the recorder: its command is recordCmd's. Read from the pod, so
-// a process that adopts the run decides as the one that started it did, whatever its own Config.Record.
+// execRecorded is whether pod's agent exec runs under the recorder: its command is recordCmd's, under the
+// kernel.enforce gate too, which passes the recorder's stdout on. Read from the pod, so a process that adopts the run decides as the one that started it did, whatever its own Config.Record.
 func execRecorded(pod *corev1.Pod) bool {
 	for _, ec := range pod.Spec.EphemeralContainers {
 		if ec.Name == execContainerName {
-			return len(ec.Command) > 0 && ec.Command[0] == "wardyn-rec"
+			cmd := gatedCmd(ec.Command)
+			return len(cmd) > 0 && cmd[0] == "wardyn-rec"
 		}
 	}
 	return false
@@ -132,7 +134,9 @@ const noStdoutWarning = "wardynd: exec output tail: the recorded exec's log did 
 // which are dropped too and leave the copy complete. A recorded log that does not open with the first is not copied at
 // all and is answered errRecorderNoStdout: without the recorder's word that the bytes are the terminal's, they may be its
 // diagnostics, so the capture is empty and incomplete, as docs/operations/streaming-output.md says. A log that opened
-// with it and ends without the second is answered errRecorderCutShort, with what it held copied. A read error is
+// with it and ends without the second is answered errRecorderCutShort, with what it held copied. A log whose first line is
+// sealed (types.RecorderSealEnv) ends only at the closing line with the same seal, which the agent cannot print, and
+// whatever follows that line is not output. A read error is
 // returned after the bytes held back at that point are copied, unless they are the closing line and its diagnostics; a
 // write error is returned as it is, with nothing more written. The diagnostics held back are at most maxHeldDiagnostics:
 // a log that goes on past them did not end at the closing line.
@@ -146,10 +150,12 @@ func copyExecLog(w io.Writer, log io.Reader, recorded bool) error {
 	if err != nil && !errors.Is(err, bufio.ErrBufferFull) && !errors.Is(err, io.EOF) {
 		return err
 	}
-	if err != nil || string(first) != types.RecorderStdoutLine+"\n" {
+	seal, opened := strings.CutPrefix(string(first), types.RecorderStdoutLine) // "\n", or a space, the seal and "\n"
+	sealed := strings.HasPrefix(seal, " ")
+	if err != nil || !opened || (seal != "\n" && !sealed) {
 		return errRecorderNoStdout
 	}
-	end := &endHolder{w: w, end: []byte(types.RecorderStdoutEndLine + "\n"), prefix: []byte(recorderLogPrefix)}
+	end := &endHolder{w: w, end: []byte(types.RecorderStdoutEndLine + seal), prefix: []byte(recorderLogPrefix), sealed: sealed}
 	if s, ok := log.(*execLogStream); ok {
 		s.closed = end.closed // a read that ends after the closing line ends the log, with no read again
 	}
@@ -198,7 +204,12 @@ type endHolder struct {
 	// failed is whether a write to w failed.
 	failed  bool
 	overCap bool // the last byte held passed maxHeldDiagnostics
+	// sealed is whether end carries the log's seal: the copy then ends at it, and nothing after it is held or written.
+	sealed bool
 }
+
+// ended reports whether the sealed closing line has been read.
+func (h *endHolder) ended() bool { return h.sealed && h.lineStart > 0 }
 
 // Write holds back what could be the closing line and its diagnostics and passes the rest.
 func (h *endHolder) Write(p []byte) (int, error) {
@@ -209,7 +220,7 @@ func (h *endHolder) Write(p []byte) (int, error) {
 }
 
 func (h *endHolder) push(p []byte) error {
-	for len(p) > 0 {
+	for len(p) > 0 && !h.ended() {
 		if len(h.held) == 0 {
 			i := h.beginning(p)
 			if err := h.out(p[:i]); err != nil {
@@ -218,7 +229,7 @@ func (h *endHolder) push(p []byte) error {
 			p = p[i:]
 		}
 		fits := true
-		for len(p) > 0 && fits {
+		for len(p) > 0 && fits && !h.ended() {
 			h.held = append(h.held, p[0])
 			p = p[1:]
 			fits = h.fits()

@@ -212,6 +212,8 @@ type apiDoor struct {
 	gateway *GatewayIdentityRoute
 	// approvalID, when set, is the approval a person gave this exact request (kube_api_hold.go).
 	approvalID *uuid.UUID
+	// held, when set, is the request's body, let go once the upstream has answered (chargedBody.answer).
+	held *chargedBody
 }
 
 // checkBeforeSend runs beforeSend when the door sets one.
@@ -296,7 +298,7 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 	if r.Body == http.NoBody {
 		body = nil
 	}
-	out, err := http.NewRequestWithContext(context.WithValue(r.Context(), vettedIPKey{}, target), r.Method, upstream, body)
+	out, err := newForwardRequest(context.WithValue(r.Context(), vettedIPKey{}, target), r.Method, upstream, body)
 	if err != nil {
 		p.emitPATAPIDecision(r, host, port, egress.Deny, d.denied)
 		p.httpError(w, "build "+far+" request", err, http.StatusBadGateway)
@@ -352,6 +354,9 @@ func (p *Proxy) forwardAPIDoor(w http.ResponseWriter, r *http.Request, host stri
 	p.emitDialledAllow(allow, host)
 	if d.sign != nil && bedrockServiceLabel(p.sigv4.scopes[hostKey(host)].service) {
 		p.meterUsage(r, host, port, out.URL.Path, false, resp, callID) // a re-signed Bedrock call, direct or at a gateway
+	}
+	if d.held != nil {
+		d.held.answer()
 	}
 	if d.gateway != nil {
 		p.relayGatewayRoute(w, r, host, port, resp, d.denied, sentToken, callID)

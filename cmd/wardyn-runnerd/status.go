@@ -6,7 +6,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/doctor"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -246,7 +246,7 @@ func (w *statusWriter) stopped() {
 func (w *statusWriter) write() {
 	b, err := json.Marshal(w.cur)
 	if err == nil {
-		err = writeAtomic(w.path, 0o600, func(f io.Writer) error { _, err := f.Write(b); return err })
+		err = atomicfile.Write(w.path, b, 0o600)
 	}
 	if err != nil && !w.warned {
 		w.warned = true

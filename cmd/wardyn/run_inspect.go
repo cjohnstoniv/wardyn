@@ -6,7 +6,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -249,6 +252,24 @@ func withheldCredentialDetail(ctx context.Context, c *sdk.Client, runID uuid.UUI
 		": the run's policy does not allow these hosts exactly, or a wall denies them; the run's run.ceiling.reassert and run.revive audit rows say which"
 }
 
+// killWait is how long `run kill` waits for its answer. The server answers only after teardown and
+// revocation, which can outlast the 30 seconds other calls get: up to 45 for one run, more with child runs.
+var killWait = 2 * time.Minute
+
+// killAnswerLost says a kill's err leaves its outcome unknown: the wait ran out, or the request went out and its
+// answer was cut off or could not be read. An error the server answered with, or a request that never got an answer
+// for another reason (*url.Error), keeps the exit code exitCodeFor gives it.
+func killAnswerLost(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	return !errors.As(err, new(*sdk.APIError)) && !errors.As(err, new(*url.Error))
+}
+
 func runKillCmd(client clientFn) *cobra.Command {
 	return &cobra.Command{
 		Use:   "kill <run-id>",
@@ -259,7 +280,15 @@ func runKillCmd(client clientFn) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := client().KillRun(cmd.Context(), id)
+			c := client()
+			c.HTTPClient = waitingClient(c.HTTPClient, killWait)
+			resp, err := c.KillRun(cmd.Context(), id)
+			if err == nil && resp.ID != id {
+				err = errors.New("the answer does not name this run")
+			}
+			if killAnswerLost(err) {
+				return &exitError{code: 5, err: fmt.Errorf("no complete answer, and the server may still be finishing the kill; see the run's state with `wardyn run get %s`: %w", args[0], err)}
+			}
 			if err != nil {
 				return err
 			}

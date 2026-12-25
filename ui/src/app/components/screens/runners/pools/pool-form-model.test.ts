@@ -142,8 +142,9 @@ describe("validate", () => {
     expect(validate(withBg({ cpuD: "0.5", cpuC: "1.5" }))["bg.cpu"]).toBeUndefined();
   });
 
-  it("checks a lifetime: default at least a minute, a maximum or No maximum, default within maximum", () => {
-    expect(validate(withBg({ lifeDn: "0" }))["bg.life"]).toBe("Background tasks, lifetime: set a default of at least 1 minute.");
+  it("checks a lifetime: default at least a second, a maximum or No maximum, default within maximum", () => {
+    expect(validate(withBg({ lifeDn: "0" }))["bg.life"]).toBe("Background tasks, lifetime: set a default of at least 1 second.");
+    expect(validate(withBg({ lifeDn: "1", lifeDu: "seconds" }))["bg.life"]).toBeUndefined();
     expect(validate(withBg({ lifeMn: "" }))["bg.life"]).toBe("Background tasks, lifetime: set a maximum, or choose No maximum.");
     expect(validate(withBg({ lifeDn: "3", lifeMn: "2" }))["bg.life"]).toBe("Background tasks, lifetime: the default (3 hours) can't be longer than the maximum (2 hours).");
     expect(validate(withBg({ lifeMn: "", lifeUnl: true }))["bg.life"]).toBeUndefined();
@@ -151,7 +152,7 @@ describe("validate", () => {
 
   it("accepts No end only with No maximum, and a default of 0 then", () => {
     expect(validate(withBg({ lifeDn: "", lifeUnl: true, lifeNoEnd: true }))["bg.life"]).toBeUndefined();
-    expect(validate(withBg({ lifeDn: "", lifeUnl: false, lifeNoEnd: true }))["bg.life"]).toBe("Background tasks, lifetime: set a default of at least 1 minute.");
+    expect(validate(withBg({ lifeDn: "", lifeUnl: false, lifeNoEnd: true }))["bg.life"]).toBe("Background tasks, lifetime: set a default of at least 1 second.");
   });
 
   it("checks an idle stop the same way and words its absent maximum as Never", () => {
@@ -159,14 +160,14 @@ describe("validate", () => {
     const idle = (patch: Partial<FormValues["it"]>) => validate({ ...it, it: { ...it.it, ...patch } })["it.idle"];
     expect(idle({ idleMn: "" })).toBe("Interactive environments, idle stop: set a maximum, or choose Never.");
     expect(idle({ idleDn: "3", idleDu: "hours", idleMn: "2" })).toBe("Interactive environments, idle stop: the default (3 hours) can't be longer than the maximum (2 hours).");
-    expect(idle({ idleDn: "0" })).toBe("Interactive environments, idle stop: set a default of at least 1 minute.");
+    expect(idle({ idleDn: "0" })).toBe("Interactive environments, idle stop: set a default of at least 1 second.");
     expect(idle({ idleMn: "", idleUnl: true })).toBeUndefined();
   });
 
   it("lets a duration pair stay wholly empty while editing a pool that sets none", () => {
     const v = fromPool({ name: "plain", limits: { interactive: { memory_mib: { default: 1024, cap: 2048 } }, barriers: ["CC1"] } });
     expect(validate(v)).toEqual({});
-    expect(validate({ ...v, it: { ...v.it, idleUnl: true } })["it.idle"]).toBe("Interactive environments, idle stop: set a default of at least 1 minute.");
+    expect(validate({ ...v, it: { ...v.it, idleUnl: true } })["it.idle"]).toBe("Interactive environments, idle stop: set a default of at least 1 second.");
   });
 
   it("does not check a run type that is off", () => {
@@ -190,8 +191,8 @@ describe("runnersBiggest", () => {
   });
 });
 
-// An edit sends the pool's limits whole, and the form shows durations exactly, in seconds, minutes, hours or days, with
-// an unset default as 1 hour. A duration the person did not touch goes back as it was read.
+// An edit sends the pool's limits whole, and the form shows durations exactly, in seconds, minutes, hours or days.
+// A duration the person did not touch goes back as it was read.
 describe("an edit keeps the durations it did not touch", () => {
   const ODD: RunnerPoolLimits = {
     background: { lifetime: { default_sec: 90, max_sec: 150 } },
@@ -202,6 +203,17 @@ describe("an edit keeps the durations it did not touch", () => {
   it("a rename sends 90 s, 150 s, 45 s and an idle stop that never stops by default exactly as read", () => {
     const v = fromPool({ name: "odd", limits: ODD });
     expect(toLimits({ ...v, name: "odder" }, ODD)).toEqual(ODD);
+  });
+
+  it("shows an idle stop that never stops by default as 0, and sends the hour a person sets", () => {
+    const v = fromPool({ name: "odd", limits: ODD });
+    expect(v.it).toMatchObject({ idleDn: "0", idleUnl: true });
+    expect(validate(v, ODD)).toEqual({});
+    const hour = { ...v, it: { ...v.it, idleDn: "1", idleDu: "hours" as const } };
+    expect(validate(hour, ODD)).toEqual({});
+    expect(toLimits(hour, ODD).interactive?.idle).toEqual({ default_sec: 3600, unlimited: true });
+    // 0 is "never" only with no maximum.
+    expect(validate({ ...v, it: { ...v.it, idleUnl: false } }, ODD)["it.idle"]).toBe("Interactive environments, idle stop: set a default of at least 1 second.");
   });
 
   it("a duration the person changes converts as typed, the others stay as read", () => {

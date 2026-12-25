@@ -55,6 +55,9 @@ func (s *Server) MacWindowUnexpectedFromRunner(ctx context.Context, runnerID uui
 	if run.RunnerID == nil || *run.RunnerID != runnerID {
 		return errRunnerEventRefused
 	}
+	if !s.eventRefusals.allowAudited(runnerID, ev.Kind, s.cfg.Now()) {
+		return errAuditedEventRateLimited
+	}
 	s.auditMacWindowUnexpected(ctx, runnerID, ev.RunID, e.Grant)
 	return nil
 }

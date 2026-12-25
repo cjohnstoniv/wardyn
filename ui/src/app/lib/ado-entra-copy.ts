@@ -83,7 +83,7 @@ export const ADO = {
   ALWAYS_DENIED_TITLE: `Always refused, on every Azure DevOps row`,
   ALWAYS_DENIED_BODY: `Creating or revoking tokens, service hooks, and installing extensions — and any Azure DevOps write Wardyn cannot name. None of them are on the ceiling, none can be approved, and no change here allows them.`,
   MINTED_EXPOSURE_TITLE: `A minted token is more exposed than a sign-in`,
-  MINTED_EXPOSURE_BODY: `It exists at Azure DevOps under that person's name until Wardyn revokes it — at the end of the run, or on the next sweep if this Wardyn was stopped mid-run. A sign-in is never written anywhere and needs no cleanup. Choose this when you need Azure DevOps itself to bound the run.`,
+  MINTED_EXPOSURE_BODY: `It exists at Azure DevOps under that person's name until Wardyn revokes it — at the end of the run, or on the next sweep if this Wardyn was stopped mid-run. A sign-in is kept in Wardyn's secret store and leaves nothing at Azure DevOps to clean up. Choose this when you need Azure DevOps itself to bound the run.`,
   MINTED_POLICY_NOTE: `Your organisation may refuse token creation, or cap how long a token may live, by policy. If it does, runs on this row are refused with the policy named, and nothing falls back to a wider token.`,
   MINTED_REVOKE_NOTE: `Azure DevOps does not promise that revoking a token ends a connection already open with it. Revoking is what stops the next request, not necessarily the one in flight.`,
   SAVED_NARROWED_RUNS: (n: number, capability: string) =>

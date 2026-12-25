@@ -103,7 +103,10 @@ type fakeEnvbuilderDocker struct {
 
 	// Track call counts for assertions.
 	pullCalled bool
-	pullErr    error // when set, ImagePull fails with it
+	pullErr    error  // when set, ImagePull fails with it
+	afterPull  func() // when set, runs after a pull, with the fake unlocked
+	// beforeRemove, when set, runs as ImageRemove starts, with the fake unlocked.
+	beforeRemove func(ref string)
 	// pulledRefs records every ref passed to ImagePull, so a test can assert which
 	// image was pulled rather than only that some pull happened.
 	pulledRefs   []string
@@ -123,7 +126,7 @@ type fakeEnvbuilderDocker struct {
 
 	// logsBody, when non-nil, is returned verbatim by ContainerLogs — a test
 	// sets this to a properly Docker-multiplexed byte stream (dockerFrame
-	// below) to exercise stdcopy demuxing. nil keeps the old plain-text default.
+	// below) to exercise stdcopy demuxing. nil answers a build that reports its push of fakePushedDigest.
 	logsBody []byte
 
 	// lastEnv records the Env slice given to ContainerCreate.
@@ -261,16 +264,16 @@ func (f *fakeEnvbuilderDocker) ImagePull(_ context.Context, ref string, _ client
 	}
 	f.imagesPresent[ref] = true
 	f.mu.Unlock()
+	if f.afterPull != nil {
+		f.afterPull()
+	}
 	return fakePullResponse{io.NopCloser(strings.NewReader(`{"status":"pulled"}`))}, nil
 }
 
 // ImageInspect reports the image config, carrying any ONBUILD triggers the test
 // baked in via onBuild (mirrors a real daemon: triggers surface in Config.OnBuild).
-// A bare (no-tag) onBuild key matches ANY tag under that repo (imageID == key,
-// or imageID prefixed by "key:") — the devcontainer-build path now resolves its
-// FROM through a per-build push ref (Builder.newPushRef) carrying a random tag
-// a test cannot predict ahead of a Build() call, so tests seed ONBUILD by bare
-// repo instead of the exact ref.
+// A bare onBuild key matches any tag or digest under that repo, so a test can seed
+// ONBUILD without spelling the digest a devcontainer build is pulled back by.
 func (f *fakeEnvbuilderDocker) ImageInspect(_ context.Context, imageID string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -286,7 +289,7 @@ func (f *fakeEnvbuilderDocker) ImageInspect(_ context.Context, imageID string, _
 	}
 	cfg := &dockerspec.DockerOCIImageConfig{}
 	for key, triggers := range f.onBuild {
-		if imageID == key || strings.HasPrefix(imageID, key+":") {
+		if imageID == key || strings.HasPrefix(imageID, key+":") || strings.HasPrefix(imageID, key+"@") {
 			cfg.OnBuild = triggers
 			break
 		}
@@ -447,10 +450,13 @@ func (f *fakeEnvbuilderDocker) ContainerLogs(ctx context.Context, _ string, _ cl
 		return pr, nil
 	}
 	if body == nil {
-		return io.NopCloser(strings.NewReader("build log output\n")), nil
+		body = dockerFrame(1, "build log output\n#2: Pushed reg.example.com/cache@"+fakePushedDigest+"\n")
 	}
 	return io.NopCloser(bytes.NewReader(body)), nil
 }
+
+// fakePushedDigest is the digest the fake's build container reports pushing.
+var fakePushedDigest = "sha256:" + strings.Repeat("d", 64)
 
 // dockerFrame builds one Docker log-stream frame: a real (non-TTY)
 // ContainerLogs response multiplexes stdout/stderr behind this 8-byte
@@ -491,6 +497,9 @@ func (f *fakeEnvbuilderDocker) ContainerRemove(_ context.Context, containerID st
 // resolving, every OTHER tag on the same image keeps resolving. Recorded so a
 // test can assert WHICH ref was reclaimed, not merely that something was.
 func (f *fakeEnvbuilderDocker) ImageRemove(_ context.Context, ref string, options client.ImageRemoveOptions) (client.ImageRemoveResult, error) {
+	if f.beforeRemove != nil {
+		f.beforeRemove(ref)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removeForced = f.removeForced || options.Force

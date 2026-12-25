@@ -57,7 +57,7 @@ func newMacOSVMCommand() *cobra.Command {
 			return nil, "", err
 		}
 		m := openMacOSVMs(macOSVMSetup{ledgerDir: admission.DefaultDir, root: root, runnerID: id.RunnerID.String(), version: version.String(), uid: os.Getuid(),
-			host: admission.SystemHost(), owner: fileOwner, limitsFile: macOSVMLimitsFile(stateDir), settings: cfg.macOSVMSettings()})
+			dockerMemory: dockerMemoryBytes(cmd.Context(), dockerMemoryMissing(cmd.ErrOrStderr())), host: admission.SystemHost(), owner: fileOwner, limitsFile: macOSVMLimitsFile(stateDir), settings: cfg.macOSVMSettings()})
 		if m.helper, err = macVMHelperPath(); err != nil {
 			return nil, "", err
 		}
@@ -255,6 +255,7 @@ type macOSVMStatus struct {
 	progress, counted, minCPUs, minMemoryMiB int
 	setupCode                                string
 	withheld                                 []string // selftestWithheld's lines, for a ready base
+	replacement                              string   // replacementLine's, for a ready base
 	editRead                                 []string // the last edit's recheck read (editReadLines), for a ready base that has one
 	// byHand: the helper's probe says this Mac has no guest provisioning, so its prepare needs setup by hand.
 	byHand bool
@@ -284,6 +285,7 @@ func (m *macOSVMs) status(ctx context.Context) (macOSVMStatus, error) {
 			st.withheld = append(st.withheld, cltWithheldLine)
 		}
 		st.editRead = m.editReadLines()
+		st.replacement = m.replacementLine()
 	}
 	if ev, ok, _, _ := lastHelperLines(m.layout.PrepareLog()); ok {
 		st.Phase = ev.Phase
@@ -294,24 +296,20 @@ func (m *macOSVMs) status(ctx context.Context) (macOSVMStatus, error) {
 	}
 	st.ToolsDial, st.ToolsDialRead = lastToolsDial(m.layout.Root)
 	st.ToolsUpdateWaiting = toolsUpdateWaiting(m.layout.Root)
-	counted, err := m.ledger.Counted()
+	held, err := m.ledger.Read()
 	if err != nil {
 		return st, err
 	}
-	debts, err := m.ledger.Debts()
-	if err != nil {
-		return st, err
-	}
-	st.counted = len(counted)
+	st.counted = len(held.Counted) + len(held.Unreadable)
 	if st.Kept, err = m.keptStatus(); err != nil {
 		return st, err
 	}
-	for _, e := range counted {
+	for _, e := range held.Counted {
 		if e.Kind == admission.KindLeaked {
 			st.Leaked++
 		}
 	}
-	st.HeldDiskBytes = admission.SumDisk(debts)
+	st.HeldDiskBytes = admission.SumDisk(held.Debts)
 	return st, nil
 }
 
@@ -339,6 +337,19 @@ func (m *macOSVMs) editReadLines() []string {
 		lines = append(lines, fmt.Sprintf("certificates, read at the last edit (%s): %s", when, strings.Join(certs, ", ")))
 	}
 	return append(lines, fmt.Sprintf("Full Disk Access for the guest agent, read at the last edit (%s): %s", when, cmp.Or(rec.FullDiskAccess, "could not be read")))
+}
+
+// replacementLine says how the prepare of a new base is doing while the ready one stays in use: how far it is,
+// or why the last one failed. "" with neither.
+func (m *macOSVMs) replacementLine() string {
+	log := m.layout.PrepareLog()
+	if m.preparing() {
+		return fmt.Sprintf("a new base is being prepared: %d%%; this one stays in use until it is ready (progress: %s)", prepareProgress(log), log)
+	}
+	if msg := prepareFailure(log); msg != "" {
+		return fmt.Sprintf("the last prepare of a new base failed: %s; this one stays in use (log: %s)", msg, log)
+	}
+	return ""
 }
 
 // writeText prints the status for a person.
@@ -369,6 +380,9 @@ func (st macOSVMStatus) writeText(out io.Writer) {
 	}
 	if st.State == runnerwire.MacVMBaseReady {
 		fmt.Fprintf(out, "harnesses: %s; desktop: %s; guest minimum: %d CPUs, %d MiB\n", strings.Join(st.Harnesses, ", "), desktopMode(st.Desktop), st.minCPUs, st.minMemoryMiB)
+		if st.replacement != "" {
+			fmt.Fprintln(out, st.replacement)
+		}
 		for _, l := range st.withheld {
 			fmt.Fprintln(out, l)
 		}

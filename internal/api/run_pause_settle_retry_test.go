@@ -29,6 +29,13 @@ func (s *noteFailingStore) NotePauseSettle(ctx context.Context, id uuid.UUID, af
 	return s.pauseStore.NotePauseSettle(ctx, id, after)
 }
 
+func (s *noteFailingStore) ExtendPauseSettle(ctx context.Context, id uuid.UUID, due time.Time, after time.Duration) (time.Time, bool, error) {
+	if s.fails.Add(-1) >= 0 {
+		return time.Time{}, false, errors.New("database unavailable")
+	}
+	return s.pauseStore.ExtendPauseSettle(ctx, id, due, after)
+}
+
 // failNotes puts f's store behind a noteFailingStore whose first n settle record writes fail.
 func failNotes(f *pauseFixture, n int32) *noteFailingStore {
 	ns := &noteFailingStore{pauseStore: f.st}
@@ -94,8 +101,8 @@ func TestPauseSettle_AFailedRecordIsWrittenAgain(t *testing.T) {
 		f.st.state = types.RunCompleted
 		f.st.mu.Unlock()
 		waitFor(t, "the retries to stop", func() bool { _, busy := pauseSettleRetries.Load(key); return !busy })
-		if n := f.st.owing(); n != 0 {
-			t.Fatalf("%d settle records for a run that ended, want 0", n)
+		if n := f.st.owing(); n != 1 {
+			t.Fatalf("%d settle records for a run that ended, want the resume's own intent alone", n)
 		}
 	})
 }

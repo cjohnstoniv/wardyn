@@ -38,8 +38,14 @@ ENV_FILE="${REPO_ROOT}/deploy/compose/.env"
 ENV_EXAMPLE="${REPO_ROOT}/deploy/compose/.env.example"
 
 . "${REPO_ROOT}/scripts/lib/common.sh"
+# compose takes WARDYN_NS from .env when the environment does not set it, so the names built from it here do too.
+[ -n "${WARDYN_NS+x}" ] || WARDYN_NS=$(env_get "${ENV_FILE}" WARDYN_NS)
+# Compose then keeps to this one name too, also when .env changes while a reset waits for its answer.
+export WARDYN_NS
 # shellcheck source=scripts/lib/runner-limits.sh
 . "${REPO_ROOT}/scripts/lib/runner-limits.sh"
+# shellcheck source=scripts/lib/host-daemon.sh
+. "${REPO_ROOT}/scripts/lib/host-daemon.sh"
 # reset / reset-all machinery — split into its own sourced sibling to keep
 # this file under the file-size gate (scripts/check-file-size.sh); see
 # scripts/up-reset.sh for why it's safe to source before REPO_ROOT's other
@@ -242,6 +248,19 @@ cosign_verify() {
   return 0
 }
 
+# pulled_verify REF VERSION — cosign_verify for the image just pulled by the tag REF, with PULLED_REF set to the
+# reference to use from here on. The check names the pulled image's digest: asked for the tag again, the registry could
+# answer with another image than it gave the pull. One local image can have several digests in the repository
+# (its index's and its platform's), and one that verifies vouches for it.
+pulled_verify() {
+  PULLED_REF=$1
+  command -v cosign >/dev/null 2>&1 || return 2
+  for PULLED_REF in $(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null | grep -F "${1%:*}@sha256:"); do
+    cosign_verify "${PULLED_REF}" "$2" && return 0
+  done
+  return 1
+}
+
 # seed_host_proxy lives in scripts/lib/up-seed.sh (sourced below, file-size gate).
 . "${REPO_ROOT}/scripts/lib/up-seed.sh"
 
@@ -373,8 +392,12 @@ ensure_env_file() {
 # scripts/test-up-policy.sh can drive all three arms with no daemon.
 ensure_age_key_or_die() {
   _ak_env=$1
-  if grep -qE '^WARDYN_AGE_KEY=AGE-SECRET-KEY-' "${_ak_env}" 2>/dev/null; then
-    unset _ak_env
+  _ak_key=$(env_age_key "${_ak_env}") || die "${_ak_env} sets a WARDYN_AGE_KEY this script cannot read. Nothing was changed: every
+  stored secret is sealed under that key, so a new one is never written over it. Write the line as
+  WARDYN_AGE_KEY=AGE-SECRET-KEY-… (no variable, one line), check that you can read the file, then run this again.
+  Only when no stored secret is to be kept: remove the line, and a new key is made."
+  if [ -n "${_ak_key}" ]; then
+    unset _ak_env _ak_key
     return 0
   fi
   log "Minting a persistent secret-store age key"
@@ -541,14 +564,14 @@ cmd_up() {
           # VERIFY BEFORE USE. A pull by tag proves nothing; this is docs/VERIFY.md
           # s1+s2 run for you when cosign is here. rc 2 = no cosign, which is not a
           # failed check but an ABSENT one — keep the images, downgrade the claim.
-          _cv=0; cosign_verify "$remote" "$ver" || _cv=$?
+          _cv=0; pulled_verify "$remote" "$ver" || _cv=$?
           if [ "${_cv}" = 1 ]; then
             warn "cosign could NOT verify ${remote} against this repo's release workflow — refusing it and building from source instead (docs/VERIFY.md s1)."
             pulled_all=false
             break
           fi
           [ "${_cv}" = 2 ] && verified_all=false
-          docker tag "$remote" "$localref" && continue
+          docker tag "${PULLED_REF}" "$localref" && continue
         fi
         warn "could not pull ${remote} — building from source instead."
         pulled_all=false

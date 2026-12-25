@@ -137,7 +137,8 @@ func (s *Server) readADOOwnPAT(ctx context.Context, owner, rowID string) (adoOwn
 	if !slices.Contains(own, name) {
 		return adoOwnPATBlob{}, false, nil
 	}
-	raw, err := st.Get(ctx, name)
+	readCtx, _ := secretstore.GrantRead(ctx, true) // own row only, even when it is deleted after the List
+	raw, err := st.Get(readCtx, name)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return adoOwnPATBlob{}, false, nil
 	}

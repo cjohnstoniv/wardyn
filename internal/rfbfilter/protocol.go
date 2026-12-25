@@ -137,7 +137,7 @@ func (p *parser) refused([]byte) error {
 
 func (p *parser) serverInit(b []byte) error {
 	if err := setBPP(p.s, b[4]); err != nil {
-		if named := p.recordedPixels(b[4:17]); named != nil {
+		if named := p.checkPixels(b[4:17]); named != nil {
 			return named // recorded: the refusal names the format, as every pixel format refused there does
 		}
 		return err
@@ -211,7 +211,7 @@ func (p *parser) clientMsg(b []byte) error {
 	switch b[0] {
 	case 0: // SetPixelFormat
 		return p.more(20, func(h []byte) error {
-			if err := p.recordedPixels(h[4:17]); err != nil {
+			if err := p.checkPixels(h[4:17]); err != nil {
 				return err
 			}
 			if err := setBPP(p.s, h[4]); err != nil {
@@ -260,14 +260,19 @@ func (p *parser) fence(h []byte) error {
 // 0, 8 and 16. It is the first 13 bytes of an RFB pixel format; the other 3 are padding.
 var playbackPixels = []byte{32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16}
 
-// recordedPixels refuses, under Rules.Recorded, a pixel format f other than playbackPixels: the recorder
+// checkPixels refuses, under Rules.Recorded, a pixel format f other than playbackPixels: the recorder
 // frames 32-bit pixels only, and in any other size it would keep the bytes after a rectangle, a
 // ServerCutText among them, as pixels; in any other 32-bit layout the replay shows wrong colours.
-func (p *parser) recordedPixels(f []byte) error {
+// Without Rules.CopyOut it refuses any size but 32 bits: a rectangle the desktop sent before it read a
+// change of size would be framed at the new one, and the clipboard after it could pass as pixels.
+func (p *parser) checkPixels(f []byte) error {
 	if p.s.rules.Recorded && !bytes.Equal(f, playbackPixels) {
 		e := &PixelFormatError{}
 		copy(e.Pixels[:], f)
 		return e
+	}
+	if !p.s.rules.CopyOut && f[0] != 32 {
+		return fmt.Errorf("rfb relay: a desktop whose clipboard may not be copied out takes 32 bits per pixel only, not %d", f[0])
 	}
 	return nil
 }
@@ -297,9 +302,9 @@ func (e *PixelFormatError) Refused() string {
 
 // pixelsAsked forwards a FramebufferUpdateRequest or EnableContinuousUpdates, which ask the server for
 // pixels in the format in force: the browser's SetPixelFormat, or else ServerInit's, which
-// recordedPixels checks here.
+// checkPixels checks here.
 func (p *parser) pixelsAsked(b []byte) error {
-	if err := p.recordedPixels(p.s.pixels[:]); err != nil {
+	if err := p.checkPixels(p.s.pixels[:]); err != nil {
 		return err
 	}
 	return p.fixed(b)

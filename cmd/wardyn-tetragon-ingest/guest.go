@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -132,8 +133,8 @@ func (g guestMapper) MapLine(line []byte) (types.AuditEvent, bool) {
 	return g.inner.MapLine(line)
 }
 
-// guestReady writes the ready file once, when the control plane has answered 2xx for a batch that held the start
-// probe. A 2xx for any other batch counts for nothing.
+// guestReady writes the ready file once, when the control plane has answered 202 for a batch that held the start
+// probe. A 202 for any other batch counts for nothing.
 type guestReady struct {
 	path, probe string
 	mu          sync.Mutex
@@ -150,13 +151,7 @@ func (r *guestReady) accepted(batch []types.AuditEvent) {
 		if !groundtruth.IsGuestProbe(ev.Action, ev.Data, r.probe) {
 			continue
 		}
-		tmp := r.path + ".tmp"
-		if err := os.WriteFile(tmp, nil, 0o600); err != nil {
-			slog.Error("wardyn-tetragon-ingest: cannot write the ready file", slog.Any("err", err))
-			return
-		}
-		if err := os.Rename(tmp, r.path); err != nil {
-			_ = os.Remove(tmp)
+		if err := atomicfile.Write(r.path, nil, 0o600); err != nil {
 			slog.Error("wardyn-tetragon-ingest: cannot write the ready file", slog.Any("err", err))
 			return
 		}
@@ -180,14 +175,14 @@ func runGuest(exportPath, endpoint, readyFile string, heartbeat, stats time.Dura
 		sink.onAccepted = (&guestReady{path: readyFile, probe: groundtruth.GuestProbe(tok)}).accepted
 	}
 	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
 		defer cancel()
 		sink.close(shutCtx)
 	}()
 	mapper := &gatedMapper{inner: groundtruth.NewMapper(nil).WithNode(node), allowUnmapped: true}
 	go func() {
 		beat := func() {
-			sink.emit(heartbeatFor(node, sink.droppedCount(), sink.observedCount(), mapper.droppedUnmappedCount(), sink.observedByKindSnapshot()))
+			sink.emit(heartbeatFor(node, sink, mapper.droppedUnmappedCount()))
 		}
 		beat()
 		every(ctx, heartbeat, beat)

@@ -222,7 +222,7 @@ func warnAllowUnknownMigrations(allow bool) {
 // the already-masked event (the H9 fix). The durable spool (C1/H9) sits below
 // masking and is shared by EVERY audit writer — API, broker, identity,
 // approvals, sweeper. Best-effort: a spool that cannot be opened degrades to
-// log-only, never blocking startup. Extracted verbatim from run(); the returned
+// log-only, and stops startup only under strict audit. Extracted verbatim from run(); the returned
 // *sinks.Fanout (nil when unconfigured) must be Closed on shutdown.
 //
 // Sealing sits below masking and above the spool (WARDYN_AUDIT_SEAL): the row
@@ -243,6 +243,7 @@ func warnAllowUnknownMigrations(allow bool) {
 type serveChain struct {
 	scope   *maskScope             // labels rows of runs whose mask manifest this process does not hold
 	denials *audit.DenialCoalescer // summarises repeated refused dry runs
+	strict  bool                   // WARDYN_AUDIT_STRICT: a spool that cannot be opened refuses the boot
 }
 
 func buildAuditChain(rootCtx context.Context, sinksJSON, spoolPath, source string, pool *pgxpool.Pool, maskReg *secretmask.Registry, seal *auditSealSource, serve ...serveChain) (audit.Recorder, *sinks.Fanout, *api.AuditSpool, audit.Recorder, error) {
@@ -274,6 +275,9 @@ func buildAuditChain(rootCtx context.Context, sinksJSON, spoolPath, source strin
 	var auditFallback *api.AuditSpool
 	if strings.TrimSpace(spoolPath) != "" {
 		af, aerr := api.NewAuditSpool(spoolPath)
+		if aerr != nil && len(serve) > 0 && serve[0].strict {
+			return nil, nil, nil, nil, fmt.Errorf("the audit spool %q cannot be opened and WARDYN_AUDIT_STRICT is on: make the path writable, set WARDYN_AUDIT_SPOOL to one that is, or pass -audit-spool= (empty) to run without a spool: %w", spoolPath, aerr)
+		}
 		if aerr != nil {
 			slog.Warn("wardynd: audit spool unavailable (failed audit writes will be logged only)",
 				slog.String("path", spoolPath),
@@ -831,7 +835,8 @@ var loginGroupsWait = 5 * time.Second
 // stampLoginGroups records the groups a verified login carried, which a key
 // domain's group assignment reads (migration 0121). Best-effort, like
 // refreshLoginStamps: a hiccup logs and the login still succeeds, leaving the
-// person's earlier groups in force until their next sign-in. The write waits
+// person's earlier groups in force until their next sign-in (with none, their
+// sign-in record is read: keydomain.PlaceMany). The write waits
 // on the assignment lock for at most loginGroupsWait, so a slow assignment
 // write never holds a sign-in.
 func stampLoginGroups(ctx context.Context, pool *pgxpool.Pool, sub string, groups []string, truncated bool) {

@@ -237,6 +237,7 @@ Wardyn asks these in order, and the first that refuses answers. Every refusal wr
 | Refused when | Status and reason | What you see |
 |---|---|---|
 | The site switch is off | `403` `mac_window_site_off` | "Opening a window onto a macOS VM run is turned off for this install. An admin can turn it on in Settings, under macOS virtual machines, or set macos_vm.allow_attended_window in the site config." |
+| The site requires the desktop watermark | `403` `mac_window_watermark` | "This install requires the desktop watermark, and a window on your Mac doesn't draw it, so Wardyn won't open one. Watch its desktop from the run page instead." |
 | The run is not a macOS VM run | `409` `mac_window_not_macos_vm` | "Only a macOS VM run has a window." |
 | The run is not running, or has ended | `409` `attach_not_running` or `attach_run_kept` | "run is not RUNNING; cannot open its window", with the state, or "run has ended; cannot open its window" |
 | You did not register the run's Mac, did not start the run, or came through a delegated token | `403` `mac_window_not_your_mac` | "Wardyn opens a window only on a Mac whose runner you registered. This run is on `<computer>`, so Wardyn can't tell who is at its keyboard. Watch its desktop from the run page instead." |
@@ -366,6 +367,7 @@ A folder has to pass all three. The rules and the failures are below.
 - A runner that predates drives refuses the run at create: update the runner, or run without drives. A Docker or cluster volume is refused too, because a macOS VM can't open it.
 - A person's own drive can be a disk drive kept on one of their Macs (backend `mac_disk`): `POST /api/v1/me/drives` with `runner_id`, the Mac's runner id, whose runner must be online and up to date. It is a sparse disk image in `macos-vm.noindex/drives/`, 64 GiB unless the organisation sets a drive size, and takes room only as it fills.
 - Only a macOS VM run on that Mac attaches it, as a second disk at the drive's path (`/Users/agent/drive` or `/Users/agent/drives/<name>`). Its first run formats it as Mac OS Extended (journaled): a later run's VM did not mount an APFS one. A run on another runner, or of another sandbox kind, is refused naming the Mac.
+- A run that can write to a disk drive starts only when the Mac has room for the drive to fill ([Disk](macos-vm-host.md#disk)).
 - Turn on FileVault on a Mac that keeps disk drives: the guest does not encrypt them.
 - A disk drive is in one run at a time. A run that asks for one another run holds, until that run ends, is refused at create and at Review (`drive_in_another_run`).
   - A run that stays unfinished after its VM is gone (its runner was lost) holds the drive until Wardyn ends that run.
@@ -401,8 +403,11 @@ The Mac never mounts, checks or repairs the volume. It hands the file to the VM 
   - Wardyn sets the `com.apple.quarantine` attribute on every file and folder, which is what macOS reads to treat a file as downloaded.
 - **Limits on a copy.** At most 250,000 files and folders, and no more bytes than the Mac has free less 5 GiB. A name part over 255 bytes, a path over 1,024 bytes, an absolute name or a `..` ends the copy and removes it.
 - **The folder.** A copy goes only into an empty folder, which the command makes private (mode 0700) under your home. A link in its place is refused.
-  - After a discard, or a write-back that sent everything and that the VM confirmed it wrote, the command moves a folder it made to the Trash. A folder that was already there is kept with what was copied into it, as is one changed after the write-back. The closing line says so.
+  - After a discard, or a write-back that sent everything and that the VM confirmed it wrote, the command moves a folder it made to the Trash. A folder that was already there is kept with what was copied into it. The closing line says which.
+  - A folder is also kept when it has later changes or deletions that did not reach the drive, or a file that could not be compared with what was sent. The closing line says so and names up to ten of them.
   - The folder is kept when a write-back failed or the VM did not confirm it, or when some items (links, devices, pipes, set-id files) could not be written back. It may then hold the only copy of those changes. The closing line says which. Delete it yourself before the next `drive open` of that name.
+  - It is also kept when the drive already holds something at the name of a new file, or something other than a folder at the name of a new folder. That item, and everything in such a folder, stays out of the write-back. The line before the closing one names up to ten of them and counts the rest.
+  - When anything in the folder did not go back to the drive, the command exits 6 and its record says "not all written back", with both counts. It exits 1 when the write-back failed, was stopped with a second Ctrl-C or was not confirmed, and 0 when everything went back or you discarded the changes.
   - A lock file, `.<name>.lock`, beside the folder keeps a second `drive open` of the same name out while the first runs. The lock goes with the command that holds it, even if that command is killed.
 - **A partial copy.** If the VM's `tar` could not read some items, the copy is kept and the command says how many are missing and what the VM said. Write back then replaces nothing, and `--delete` removes nothing, that the copy does not hold.
   - A damaged listing, a limit passed or Ctrl-C before the copy ends removes the copy and writes nothing.

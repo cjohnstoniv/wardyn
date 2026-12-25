@@ -112,7 +112,7 @@ func (s *Server) handleUIBind(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusBadRequest, reasonUIGatewayTicketQueryOnPost, "the ticket must be a form field, not a query parameter")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxUIEnterFormBytes)
+	r.Body = cappedBody(w, r, maxUIEnterFormBytes)
 	if err := r.ParseForm(); err != nil {
 		writeErrorReason(w, http.StatusBadRequest, reasonUIGatewayInvalidFormBody, "invalid form body")
 		return

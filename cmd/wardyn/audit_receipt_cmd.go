@@ -60,10 +60,7 @@ func writeAudit(w io.Writer, path string, data []byte) error {
 		return err
 	}
 	_, werr := f.Write(data)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	return finalizePartFile(f.Name(), path, werr)
+	return finalizePartFile(f, path, werr)
 }
 
 func marshalAudit(v any) ([]byte, error) {

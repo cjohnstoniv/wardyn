@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/spoolowner"
 )
 
 func init() {
@@ -182,7 +184,7 @@ func TestDecisionSpool_DrainStatusTable(t *testing.T) {
 		{http.StatusServiceUnavailable, true, 0, false},
 		{http.StatusBadGateway, true, 0, false},
 		{http.StatusBadRequest, false, 2, true},
-		{http.StatusUnauthorized, false, 2, false},
+		{http.StatusUnauthorized, true, 0, false},
 		{http.StatusForbidden, false, 2, false},
 		{http.StatusNotFound, false, 2, false},
 		{http.StatusRequestEntityTooLarge, false, 2, false},
@@ -563,6 +565,67 @@ func TestDecisionSpool_PartialWriteIsTruncated(t *testing.T) {
 	}
 	if sp.pending() != 2 {
 		t.Fatalf("pending %d, want 2", sp.pending())
+	}
+}
+
+// The spool's directory is this account's alone: a link or another account's directory is refused, and one of its
+// own that others can enter is closed to them. So is a file in it that is not this account's plain file.
+func TestDecisionSpool_DirectoryIsThisAccountsAlone(t *testing.T) {
+	run, tmp := uuid.New(), t.TempDir()
+	file := "decisions-" + run.String() + ".jsonl"
+	for name, prepare := range map[string]func(t *testing.T, dir string){
+		"link to a directory": func(t *testing.T, dir string) {
+			if err := os.Symlink(t.TempDir(), dir); err != nil {
+				t.Skip(err)
+			}
+		},
+		"another account's directory": func(t *testing.T, dir string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("no owning user")
+			}
+			if err := os.Mkdir(dir, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			spoolowner.ProcessUID = func() int { return os.Geteuid() + 1 }
+			t.Cleanup(func() { spoolowner.ProcessUID = os.Geteuid })
+		},
+		"link to a file": func(t *testing.T, dir string) {
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere"), filepath.Join(dir, file)); err != nil {
+				t.Skip(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(tmp, strings.ReplaceAll(name, " ", "-"))
+			prepare(t, dir)
+			if _, _, err := openDecisionSpool(dir, run); err == nil {
+				t.Fatal("the spool opened")
+			}
+		})
+	}
+	dir := filepath.Join(tmp, "own")
+	for _, mode := range []os.FileMode{0, 0o770} { // made by the open, and widened after it
+		if mode != 0 {
+			if err := os.Chmod(dir, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := openDecisionSpool(dir, run); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(dir); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700) {
+			t.Fatalf("directory after the open: %v, %v; want 0700", fi.Mode(), err)
+		}
+	}
+}
+
+// The largest file and a rewrite's copy of it fit the 64 MiB /tmp a proxy container has on Docker, with room to spare.
+func TestDecisionSpool_FileAndItsRewriteFitTheContainersTmp(t *testing.T) {
+	if 2*decisionSpoolMaxBytes > 60<<20 {
+		t.Fatalf("a %d byte spool and its copy leave no room in 64 MiB", decisionSpoolMaxBytes)
 	}
 }
 

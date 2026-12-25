@@ -140,11 +140,16 @@ func TestPodCorrelatorRunForPodReturnsParsedID(t *testing.T) {
 
 // The heartbeat carries the sensor's node, on the beat and in its target.
 func TestNodeHeartbeatCarriesNode(t *testing.T) {
-	ev := heartbeatFor("node-a", 1, 2, 3, nil)
+	sink := &eventSink{}
+	sink.skipped.Store(9)
+	ev := heartbeatFor("node-a", sink, 3)
 	if ev.Target != "node-a" || !strings.Contains(string(ev.Data), `"node":"node-a"`) {
 		t.Fatalf("beat = target %q data %s", ev.Target, ev.Data)
 	}
-	if ev := heartbeatFor("", 1, 2, 3, nil); ev.Target != "" || strings.Contains(string(ev.Data), `"node"`) {
+	if !strings.Contains(string(ev.Data), `"export_skipped_bytes":9`) {
+		t.Fatalf("beat data %s does not carry the skipped export bytes", ev.Data)
+	}
+	if ev := heartbeatFor("", sink, 3); ev.Target != "" || strings.Contains(string(ev.Data), `"node"`) {
 		t.Fatalf("compose beat changed: target %q data %s", ev.Target, ev.Data)
 	}
 }

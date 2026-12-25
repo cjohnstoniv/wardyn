@@ -262,7 +262,7 @@ func TestPG_RecordingRequired_HoldsARunWithNoPool(t *testing.T) {
 			{"required, runner records", fs, true, true, "", ""},
 			{"required, runner declines", fs, true, false, placement.ReasonRunnerRecordingOff, runnerpool.RunnerRecordingOffUnpooledMsg()},
 			{"required, no store", nil, true, true, placement.ReasonRecordingStoreOff, runnerpool.RecordingStoreOffMsg()},
-			{"required, runner facts unknown", fs, true, false, "", ""},
+			{"required, runner facts unknown", fs, true, false, placement.ReasonRunnerRecordingOff, recordingFactsUnreadMsg},
 		} {
 			e.srv.cfg.RecordingStore = tc.store
 			e.setRecords(id, tc.records)

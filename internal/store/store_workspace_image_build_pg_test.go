@@ -51,7 +51,7 @@ func TestPG_SetWorkspaceBuiltImage_WritesRefHashAndRecordTogether(t *testing.T) 
 	ws := imageBuildWorkspace(t, pg, "old:tag")
 	rec := sampleImageBuild()
 
-	applied, err := pg.SetWorkspaceBuiltImage(ctx, ws.ID, "old:tag", "new:tag", "hash-1", rec)
+	applied, err := pg.SetWorkspaceBuiltImage(ctx, ws.ID, "", "old:tag", "new:tag", "hash-1", rec)
 	if err != nil || !applied {
 		t.Fatalf("applied=%v err=%v, want applied", applied, err)
 	}
@@ -80,7 +80,7 @@ func TestPG_SetWorkspaceBuiltImage_StaleObservedRefChangesNothing(t *testing.T) 
 	ctx := context.Background()
 	ws := imageBuildWorkspace(t, pg, "current:tag")
 
-	applied, err := pg.SetWorkspaceBuiltImage(ctx, ws.ID, "stale:tag", "new:tag", "hash-2", sampleImageBuild())
+	applied, err := pg.SetWorkspaceBuiltImage(ctx, ws.ID, "", "stale:tag", "new:tag", "hash-2", sampleImageBuild())
 	if err != nil || applied {
 		t.Fatalf("applied=%v err=%v, want a clean refusal", applied, err)
 	}
@@ -91,7 +91,17 @@ func TestPG_SetWorkspaceBuiltImage_StaleObservedRefChangesNothing(t *testing.T) 
 	if got.ImageRef != "current:tag" || got.BuiltProfileHash != "" || got.ImageBuild != nil {
 		t.Errorf("row changed: ref=%q hash=%q record=%v", got.ImageRef, got.BuiltProfileHash, got.ImageBuild)
 	}
-	if applied, err := pg.SetWorkspaceBuiltImage(ctx, uuid.New(), "", "x", "y", nil); err != nil || applied {
+	// The same image_ref, but the workspace was handed over since the build read it.
+	if _, err := pg.SetWorkspaceOwner(ctx, ws.ID, "sub-member-b"); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := pg.SetWorkspaceBuiltImage(ctx, ws.ID, "", "current:tag", "new:tag", "hash-2", sampleImageBuild()); err != nil || applied {
+		t.Errorf("a build from before the handover: applied=%v err=%v, want false, nil", applied, err)
+	}
+	if applied, err := pg.SetWorkspaceBuiltImage(ctx, ws.ID, "sub-member-b", "current:tag", "new:tag", "hash-2", sampleImageBuild()); err != nil || !applied {
+		t.Errorf("the new owner's build: applied=%v err=%v, want applied", applied, err)
+	}
+	if applied, err := pg.SetWorkspaceBuiltImage(ctx, uuid.New(), "", "", "x", "y", nil); err != nil || applied {
 		t.Errorf("unknown id: applied=%v err=%v, want false, nil", applied, err)
 	}
 }
@@ -104,7 +114,7 @@ func TestPG_UpdateWorkspace_LeavesImageBuildAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := pg.SetWorkspaceBuiltImage(ctx, ws.ID, "", "new:tag", "h", sampleImageBuild()); err != nil || !applied {
+	if applied, err := pg.SetWorkspaceBuiltImage(ctx, ws.ID, "", "", "new:tag", "h", sampleImageBuild()); err != nil || !applied {
 		t.Fatalf("applied=%v err=%v", applied, err)
 	}
 	stale.Name += "-edited"

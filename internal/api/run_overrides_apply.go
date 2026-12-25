@@ -519,7 +519,8 @@ func (s *Server) boundOverrideAdds(ctx context.Context, r *http.Request, spec ty
 // and its approval and owner_only requirements, and drops one the probe dropped. An addition is the same kind and
 // scope as its bounded form (the member pipeline narrows no api_key scope; a scope it did narrow finds no match, so
 // the addition is dropped). Additions were appended after the policy's own grants, so each is found from the end, last
-// addition first, and a policy grant of the same kind and scope keeps its own terms.
+// addition first, and a policy grant of the same kind and scope keeps its own terms, unless the same request's
+// remove_secrets took the addition out again: the policy grant then takes the bounded form.
 func boundAddedGrants(grants, added, bounded []types.GrantSpec) []types.GrantSpec {
 	left := slices.Clone(bounded)
 	end := len(grants)

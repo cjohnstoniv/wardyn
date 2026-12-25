@@ -13,9 +13,10 @@ import type { AuditEvent } from "../../../lib/types";
 type Filter = { action?: string; actionPrefix?: string; newest?: boolean; limit?: number } | undefined;
 const answer = vi.hoisted(() => ({ fn: (_f: Filter): Promise<unknown[]> => Promise.resolve([]) }));
 const calls = vi.hoisted(() => ({ list: [] as Filter[] }));
+const run = vi.hoisted(() => ({ now: { state: "RUNNING" } }));
 vi.mock("../../../lib/api/runs", () => ({
   runs: {
-    getRun: (id: string) => Promise.resolve({ id, state: "RUNNING", task: "t", agent: "a" }),
+    getRun: (id: string) => Promise.resolve({ id, task: "t", agent: "a", ...run.now }),
     getGrants: () => Promise.resolve([]),
   },
 }));
@@ -65,6 +66,7 @@ const poll = async () => {
 
 beforeEach(() => {
   calls.list = [];
+  run.now = { state: "RUNNING" };
   vi.useFakeTimers({ shouldAdvanceTime: true });
 });
 afterEach(() => vi.useRealTimers());
@@ -97,6 +99,24 @@ describe("useRunDetail trail window", () => {
     // The poll after the recording row reads them.
     await poll();
     expect(count(isSessions)).toBe(3);
+  });
+
+  it("a session recording that lands with the run's end reaches the picker, and the polls stop", async () => {
+    const windows = [[row("b"), row("c")], [row("c"), row("d")], [row("d"), REC("e")]];
+    let listed: AuditEvent[] = [];
+    serve(windows, () => Promise.resolve(listed));
+    const { result } = hook();
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    await poll();
+    await poll();
+    run.now = { state: "COMPLETED" };
+    listed = [REC("e")];
+    await poll(); // the run is over and its trail shows the recording row
+    await waitFor(() => expect(result.current.run?.state).toBe("COMPLETED"));
+    expect(result.current.recordingAudit.map((e) => e.id)).toEqual(["e"]);
+    const reads = count(isWindow);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(count(isWindow)).toBe(reads);
   });
 
   it("a failed recording read is read again on the next poll", async () => {

@@ -8,10 +8,16 @@ package docker
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/container"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // TestProxyExtraHostsMapOnlyTheProxy: on a runner, the run's control-plane
@@ -158,5 +164,48 @@ func TestRelayHostsEntryRefusesAnUnusableTarget(t *testing.T) {
 	d.cfg.ControlPlaneRelay = func(*url.URL) (string, error) { return "", errors.New("no relay") }
 	if _, _, err := d.relayHostsEntry(cfg); err == nil || !strings.Contains(err.Error(), "no relay") {
 		t.Errorf("callback error lost: %v", err)
+	}
+}
+
+// TestRelayedURLsReadsTheRunningProxies: a restarted runner learns where its runs' proxies dial the organisation from
+// the proxies themselves, and from no other runner's.
+func TestRelayedURLsReadsTheRunningProxies(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	d := newTestDriver(f)
+	d.cfg.RunnerID, d.cfg.DecisionSink, d.cfg.Evidence = "r-1", newFakeSink(), &memEvidence{m: map[uuid.UUID][]byte{}}
+	d.cfg.ControlPlaneRelay = func(*url.URL) (string, error) { return "host-gateway", nil }
+	spec := testSpec()
+	spec.ProxyConfig.ControlPlaneURL = "https://wardynd.internal:8443"
+	if _, err := d.CreateSandbox(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	proxy, agent := proxyContainerName(spec.RunID), agentContainerName(spec.RunID)
+	mine := d.labels(spec.RunID, componentProxy, map[string]string{runner.LabelRunnerID: "r-1"})
+	other := maps.Clone(mine)
+	other[runner.LabelRunnerID] = "r-2"
+	for _, tc := range []struct {
+		name  string
+		items []container.Summary
+		want  int
+	}{
+		{"its own proxy, and one that ended since the list", []container.Summary{{ID: proxy, Labels: mine}, {ID: "gone", Labels: mine}}, 1},
+		{"another runner's proxy", []container.Summary{{ID: proxy, Labels: other}}, 0},
+		{"an agent", []container.Summary{{ID: agent, Labels: d.labels(spec.RunID, componentAgent, nil)}}, 0},
+	} {
+		f.listItems = tc.items
+		urls, err := d.RelayedURLs(context.Background())
+		if err != nil || len(urls) != tc.want || (tc.want == 1 && urls[0].Host != "wardynd.internal:8443") {
+			t.Errorf("%s: RelayedURLs = %v, %v; want %d", tc.name, urls, err, tc.want)
+		}
+	}
+	// Docker fails to answer for the first of two: the other one still comes back, beside the error.
+	f.listItems = []container.Summary{{ID: "busy", Labels: mine}, {ID: proxy, Labels: mine}}
+	f.inspectFailures = 1
+	if urls, err := d.RelayedURLs(context.Background()); err == nil || len(urls) != 1 {
+		t.Errorf("one unanswered inspect: RelayedURLs = %v, %v; want the other proxy's URL and an error", urls, err)
+	}
+	if f.lastListAll {
+		t.Error("the list asked for stopped proxies too")
 	}
 }

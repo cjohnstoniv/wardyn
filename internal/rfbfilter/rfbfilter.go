@@ -43,7 +43,8 @@ const (
 // input message from the desktop: keys and pointer moves are dropped, paste in is blocked
 // whatever PasteIn says, and any other control message ends the connection. Recorded says the
 // desktop's side is recorded, by a recorder that frames 32-bit pixels only and a replay that reads
-// one layout of them, so pixels in any other format are never asked for (recordedPixels).
+// one layout of them, so pixels in any other format are never asked for; without CopyOut, no size but 32
+// bits is (checkPixels).
 type Rules struct{ PasteIn, CopyOut, ViewOnly, Recorded bool }
 
 func (r Rules) allows(d Direction) bool {

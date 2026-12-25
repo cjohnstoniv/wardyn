@@ -443,6 +443,78 @@ func TestUpdateWorkspace_SourceChangeReclaimsSupersededImage(t *testing.T) {
 	}
 }
 
+// prewrappedRowStore is a workspaceStoreFake whose catalog also holds one ready prewrapped image.
+type prewrappedRowStore struct {
+	*workspaceStoreFake
+	row types.BaseImageEntry
+}
+
+func (s *prewrappedRowStore) GetBaseImageByRef(_ context.Context, kind, ref string) (types.BaseImageEntry, error) {
+	if kind == s.row.Kind && ref == s.row.Image {
+		return s.row, nil
+	}
+	return types.BaseImageEntry{}, store.ErrNotFound
+}
+
+// TestUpdateWorkspace_SamePrewrappedRowIsNoImageChange: a base written as "registry" that names a ready
+// prewrapped image is read back as "prewrapped". Saving it again is no image change; another image is one.
+func TestUpdateWorkspace_SamePrewrappedRowIsNoImageChange(t *testing.T) {
+	for name, tc := range map[string]struct{ image, wantRef string }{
+		"the same image": {prewrapRef, "wardyn/ws:abc"},
+		"another image":  {"registry.corp.example/base:1", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			row := types.BaseImageEntry{ID: uuid.New(), Kind: types.BaseImageKindPrewrapped, Image: prewrapRef,
+				Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady}}
+			id := uuid.New()
+			fake := &prewrappedRowStore{row: row, workspaceStoreFake: &workspaceStoreFake{ws: types.Workspace{
+				ID: id, Name: "w",
+				Sources:     []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeLocalDir, Path: "/home/u/src"}},
+				BaseImage:   &types.WorkspaceBaseImage{Kind: row.Kind, Image: row.Image},
+				BaseImageID: &row.ID,
+				Status:      types.WorkspaceScanned, ImageRef: "wardyn/ws:abc", BuiltProfileHash: "abc",
+			}}}
+			srv := testServer(t, baseTestConfig(h, fake))
+			w := do(t, srv, http.MethodPut, "/api/v1/workspaces/"+id.String(), adminToken,
+				`{"name":"w","kind":"local_dir","source":"/home/u/src","base_image":{"kind":"registry","image":"`+tc.image+`"}}`)
+			if w.Code != http.StatusOK {
+				t.Fatalf("code = %d, want 200; body=%s", w.Code, w.Body.String())
+			}
+			if got := fake.updated.ImageRef; got != tc.wantRef {
+				t.Errorf("image ref after the save = %q, want %q", got, tc.wantRef)
+			}
+		})
+	}
+}
+
+// TestUpdateWorkspace_AnImageThatBecamePrewrappedIsAnImageChange: a workspace attached to an ordinary row of an image
+// that has since become a ready prewrapped one attaches the prewrapped row at its next save, the same payload or not.
+// What was built on the ordinary row is dropped, as for any other image.
+func TestUpdateWorkspace_AnImageThatBecamePrewrappedIsAnImageChange(t *testing.T) {
+	h := newHarness(t)
+	id, ordinary := uuid.New(), uuid.New()
+	fake := &prewrappedRowStore{
+		row: types.BaseImageEntry{ID: uuid.New(), Kind: types.BaseImageKindPrewrapped, Image: prewrapRef,
+			Check: &types.BaseImageCheck{Status: types.BaseImageCheckReady}},
+		workspaceStoreFake: &workspaceStoreFake{ws: types.Workspace{
+			ID: id, Name: "w",
+			Sources:     []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeLocalDir, Path: "/home/u/src"}},
+			BaseImage:   &types.WorkspaceBaseImage{Kind: "registry", Image: prewrapRef},
+			BaseImageID: &ordinary,
+			Status:      types.WorkspaceScanned, ImageRef: "wardyn/ws:abc", BuiltProfileHash: "abc",
+		}}}
+	srv := testServer(t, baseTestConfig(h, fake))
+	w := do(t, srv, http.MethodPut, "/api/v1/workspaces/"+id.String(), adminToken,
+		`{"name":"w","kind":"local_dir","source":"/home/u/src","base_image":{"kind":"registry","image":"`+prewrapRef+`"}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	if got := fake.updated; got.ImageRef != "" || got.BuiltProfileHash != "" || got.BaseImageID == nil || *got.BaseImageID != fake.row.ID {
+		t.Errorf("saved image %q, hash %q, row %v; want the prewrapped row and nothing built", got.ImageRef, got.BuiltProfileHash, got.BaseImageID)
+	}
+}
+
 // TestDeleteWorkspace_ReclaimsBuiltImage is the other half: deleting a
 // workspace drops the only store pointer to its built image tag, so it must be
 // reclaimed at delete time or it leaks forever — nothing else will ever name

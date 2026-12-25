@@ -21,6 +21,8 @@ import (
 
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 // staleStage is how old a stage an earlier start left must be before a start removes it: a younger one may be
@@ -799,12 +801,10 @@ func (h *home) writeState(st State) {
 	fd, err := unix.Openat(h.wardyn, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o644)
 	if err == nil {
 		f := os.NewFile(uintptr(fd), tmp)
-		_, err = f.Write(append(b, '\n'))
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err == nil {
-			err = unix.Renameat(h.wardyn, tmp, h.wardyn, StateFile)
+		if _, err = f.Write(append(b, '\n')); err != nil {
+			_ = f.Close()
+		} else {
+			err = atomicfile.Commit(f, func() error { return unix.Renameat(h.wardyn, tmp, h.wardyn, StateFile) })
 		}
 		if err != nil {
 			_ = unix.Unlinkat(h.wardyn, tmp, 0)

@@ -5,9 +5,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -21,6 +23,9 @@ import (
 type UnitAuditReader interface {
 	// QueryAuditEventsForUnits is the unit feed narrowed by f, bounded by p.
 	QueryAuditEventsForUnits(ctx context.Context, units []uuid.UUID, f AuditFilter, p Page) ([]types.AuditEvent, error)
+	// RetainedRunUnit is the unit on the tombstone of a run the run-history retention sweep deleted, nil
+	// when there is no tombstone or it carries no unit.
+	RetainedRunUnit(ctx context.Context, runID uuid.UUID) (*uuid.UUID, error)
 }
 
 var _ UnitAuditReader = PG{}
@@ -32,6 +37,16 @@ func (s PG) QueryAuditEventsForUnits(ctx context.Context, units []uuid.UUID, f A
 	q, args := unitAuditQuery(units, f, f.Actor == "" && f.ActorAlt == "")
 	q, args = p.appendTo(q, args)
 	return collect(ctx, s.Pool, "query", "unit audit events", q, args, scanAuditEvent)
+}
+
+// RetainedRunUnit — see UnitAuditReader.
+func (s PG) RetainedRunUnit(ctx context.Context, runID uuid.UUID) (*uuid.UUID, error) {
+	var unit *uuid.UUID
+	err := s.Pool.QueryRow(ctx, `SELECT unit_id FROM run_history_tombstones WHERE run_id = $1`, runID).Scan(&unit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return unit, err
 }
 
 func unitAuditQuery(units []uuid.UUID, f AuditFilter, withGovernance bool) (string, []any) {

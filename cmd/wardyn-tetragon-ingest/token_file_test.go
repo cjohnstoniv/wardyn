@@ -113,7 +113,7 @@ func TestEventSink_RotatedFileIsReadAfterRejection(t *testing.T) {
 			return
 		}
 		accepted.Add(1)
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 

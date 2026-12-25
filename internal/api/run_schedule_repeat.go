@@ -111,7 +111,7 @@ type runScheduleStore interface {
 	ListRunSchedules(ctx context.Context, owner string, p store.Page) ([]store.RunSchedule, error)
 	ListRunSchedulesAfter(ctx context.Context, owner string, after uuid.UUID, limit int) ([]store.RunSchedule, error)
 	GetRunSchedule(ctx context.Context, id uuid.UUID) (store.RunSchedule, error)
-	PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (bool, error)
+	PauseRunSchedule(ctx context.Context, id uuid.UUID, reason string, at time.Time) (store.RunSchedule, bool, error)
 	ResumeRunSchedule(ctx context.Context, id uuid.UUID, authority json.RawMessage, authorityAt time.Time,
 		next func(cur store.RunSchedule) time.Time) (store.RunSchedule, bool, error)
 	DeleteRunSchedule(ctx context.Context, id uuid.UUID) (*store.RunSchedule, error)
@@ -369,7 +369,7 @@ func decodeRunScheduleBody(w http.ResponseWriter, r *http.Request) (runScheduleB
 	var in runScheduleBody
 	var fields map[string]json.RawMessage
 	rule, ok := scheduleRule{}, false
-	if types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &in, true) == nil && json.Unmarshal(in.Request, &fields) == nil && fields != nil {
+	if types.DecodeOneJSON(cappedBody(w, r, maxJSONBody), &in, true) == nil && json.Unmarshal(in.Request, &fields) == nil && fields != nil {
 		_, hasStart := fields["start_at"]
 		_, hasZone := fields["start_time_zone"]
 		if inputs := strings.TrimSpace(string(fields["inputs"])); inputs != "" && inputs != "null" && inputs != "[]" {
@@ -554,14 +554,13 @@ func (s *Server) handlePauseRunSchedule(w http.ResponseWriter, r *http.Request) 
 	if sc.Owner != caller {
 		reason = schedulePausedByAdmin
 	}
-	now := s.cfg.Now()
-	paused, err := st.PauseRunSchedule(ctx, sc.ID, reason, now)
+	row, paused, err := st.PauseRunSchedule(ctx, sc.ID, reason, s.cfg.Now())
 	if err != nil {
 		writeServerError(w, r, "pause run schedule", err)
 		return
 	}
 	if paused {
-		sc.PausedAt, sc.PausedReason = &now, reason
+		sc = row // as written: a booking committed since the read above is on it
 		s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), "run.schedule.pause",
 			sc.ID.String(), "success", mustJSON(map[string]any{"reason": reason})))
 	} else if sc, ok = runScheduleAfterNoChange(w, r, st, sc.ID); !ok {

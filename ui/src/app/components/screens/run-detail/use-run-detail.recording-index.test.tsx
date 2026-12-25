@@ -25,7 +25,8 @@ vi.mock("../../../lib/api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/api/audit")>()),
   audit: { listAudit: (_id: string, f?: Filter) => answer.fn(f) },
 }));
-vi.mock("../../../lib/api/recordings", () => ({ recordings: { getRecording: () => Promise.resolve(null) } }));
+const getRecording = vi.hoisted(() => vi.fn((_run: string, _key: string) => Promise.resolve(null)));
+vi.mock("../../../lib/api/recordings", () => ({ recordings: { getRecording } }));
 vi.mock("../../../lib/api/health", () => ({ health: { health: () => Promise.resolve({}) } }));
 
 import { LIST_LIMIT } from "../../../lib/api/core";
@@ -52,6 +53,7 @@ function hook(id = "run-1") {
 
 beforeEach(() => {
   answer.fn = () => Promise.resolve([]);
+  getRecording.mockClear();
 });
 
 describe("useRunDetail recording index", () => {
@@ -122,6 +124,45 @@ describe("useRunDetail recording index", () => {
     await waitFor(() => expect(result.current.run?.id).toBe("run-2"));
     expect(result.current.recordingAudit).toEqual([]);
     expect(result.current.recordingIndex).toBe("failed");
+  });
+});
+
+describe("useRunDetail with a screen recording picked", () => {
+  it("never loads it as a terminal cast, and Overview loads the run's own", async () => {
+    answer.fn = (f) => Promise.resolve(isDesktop(f) ? [DESKTOP] : isSessions(f) ? [CAST] : []);
+    const { result } = hook();
+    await waitFor(() => expect(desktopKeys(result.current.recordingAudit)).toEqual(["run-1~desktop-a"]));
+    act(() => {
+      result.current.setTab("recording");
+      result.current.setRecKey("run-1~desktop-a");
+      result.current.setRecState("idle");
+    });
+    getRecording.mockClear();
+    act(() => result.current.setTab("overview"));
+    await waitFor(() => expect(getRecording).toHaveBeenCalledWith("run-1", "run-1"));
+    expect(getRecording.mock.calls.map(([, key]) => key)).not.toContain("run-1~desktop-a");
+  });
+
+  it("does not take a slow read of the terminal session picked before it for the run's own", async () => {
+    answer.fn = (f) => Promise.resolve(isDesktop(f) ? [DESKTOP] : isSessions(f) ? [CAST] : []);
+    const { result } = hook();
+    await waitFor(() => expect(desktopKeys(result.current.recordingAudit)).toEqual(["run-1~desktop-a"]));
+    let land = (_: null) => {};
+    getRecording.mockImplementationOnce(() => new Promise<null>((resolve) => { land = resolve; }));
+    const pick = (key: string) =>
+      act(() => {
+        result.current.setTab("recording");
+        result.current.setRecKey(key);
+        result.current.setRecState("idle");
+      });
+    pick("run-1~console-1");
+    await waitFor(() => expect(getRecording).toHaveBeenCalledWith("run-1", "run-1~console-1"));
+    pick("run-1~desktop-a");
+    await act(async () => land(null));
+    expect(result.current.recState).toBe("idle");
+    getRecording.mockClear();
+    act(() => result.current.setTab("overview"));
+    await waitFor(() => expect(getRecording).toHaveBeenCalledWith("run-1", "run-1"));
   });
 });
 

@@ -110,8 +110,9 @@ func TestSetupStatus_RegisteredRunnersHARow(t *testing.T) {
 		want    *SetupCheck
 	}{
 		{"runners on, no peer address", &types.RunnerSettings{Enabled: true}, nil, nil, "ca", &warn},
-		{"runners on, peer address", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{}, "ca", &info},
-		{"runners on, peer address, no internal CA", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{}, "", &warn},
+		{"runners on, peer address", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{URL: "https://10.0.0.5:8443"}, "ca", &info},
+		{"runners on, a malformed peer address boot dropped", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{}, "ca", &warn},
+		{"runners on, peer address, no internal CA", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{URL: "https://10.0.0.5:8443"}, "", &warn},
 		{"runners on, no peer address, no internal CA", &types.RunnerSettings{Enabled: true}, nil, nil, "", &warn},
 		{"runners off", &types.RunnerSettings{}, nil, &remote.PeerConfig{}, "ca", nil},
 		{"runners unset", nil, nil, nil, "", nil},

@@ -69,6 +69,9 @@ type RunOutputChunkRange struct {
 	Found     bool
 	Unaligned bool // a chunk of this run since the capture began has no capture_gen or start_off
 	Recovered bool // a recovery's chunk is among the run's chunks, of any capture (RunOutputChunkReplacer)
+	// Preceded is whether a chunk of the capture older than the first segment is still kept. Only the oldest
+	// chunks are ever trimmed, so bytes missing before the segment were then dropped, not trimmed.
+	Preceded bool
 }
 
 // RunOutputCaptureStore is the durable capture generation of a run's live output, which orders captures across
@@ -357,7 +360,7 @@ func (s PG) ReadRunOutputChunksFrom(ctx context.Context, runID uuid.UUID, gen, f
 						OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before
 				FROM run_output_chunks
 				WHERE run_id = $1 AND capture_gen = $2 AND start_off IS NOT NULL AND start_off + octet_length(bytes_masked) > $3)
-			SELECT w.start_off + w.skip, substring(c.bytes_masked FROM w.skip::int + 1 FOR ($4::bigint - w.before)::int)
+			SELECT w.seq, w.start_off + w.skip, substring(c.bytes_masked FROM w.skip::int + 1 FOR ($4::bigint - w.before)::int)
 			FROM w JOIN run_output_chunks c ON c.run_id = $1 AND c.seq = w.seq
 			WHERE w.before < $4 ORDER BY w.seq`, runID, gen, from, limit)
 		if err != nil {
@@ -366,13 +369,16 @@ func (s PG) ReadRunOutputChunksFrom(ctx context.Context, runID uuid.UUID, gen, f
 		defer rows.Close()
 		budget := limit
 		for rows.Next() {
-			var start int64
+			var seq, start int64
 			var b []byte
-			if err := rows.Scan(&start, &b); err != nil {
+			if err := rows.Scan(&seq, &start, &b); err != nil {
 				return err
 			}
 			if budget <= 0 {
 				break
+			}
+			if len(out.Segments) == 0 {
+				out.Preceded = seq > firstGen
 			}
 			if len(b) > budget {
 				b = b[:budget]

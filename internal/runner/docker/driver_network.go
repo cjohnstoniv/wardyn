@@ -174,6 +174,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (sb
 	}
 	seedDone()
 	agentHost.Mounts = append(agentHost.Mounts, agentMounts...)
+	recordBindSources(agentLabels, agentMounts)
 	if d.cfg.TrustedCAFile != "" {
 		agentHost.Mounts = append(agentHost.Mounts, mount.Mount{Type: mount.TypeBind, Source: d.cfg.TrustedCAFile, Target: runner.TrustedCAMountPath, ReadOnly: true})
 	}
@@ -250,7 +251,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (sb
 	}
 
 	agentStartDone := steps.step("agent_start")
-	if err := d.deliverManagedFilesAndStart(ctx, agentResp.ID, spec.ManagedFiles); err != nil {
+	if err := d.deliverManagedFilesAndStart(ctx, agentResp.ID, spec.ManagedFiles, agentLabels, agentMounts); err != nil {
 		return fail(err)
 	}
 	agentStartDone()
@@ -497,14 +498,8 @@ func (d *Driver) StopSandbox(ctx context.Context, ref string) error {
 // A wipe that failed is answered, once the end itself has succeeded, as runner.ErrAWSCacheWipeFailed.
 func (d *Driver) EndSandbox(ctx context.Context, ref string) (endErr error) {
 	wipeErr := d.wipeAWSCaches(ctx, ref)
-	if v := d.vmFor(ctx, ref); v != nil {
-		d.vmPowerdown(ctx, v, ref)
-		// A sidecar that would not go, or a macOS VM helper still running, is answered, not only logged: the
-		// end is retried until it converges.
-		defer func() {
-			endErr = endAnswer(endErr, errors.Join(d.removeVMSidecars(ctx, v.runID), d.macVMStopUnconfirmed(v.runID)))
-		}()
-	}
+	left := d.endVMGuest(ctx, ref)
+	defer func() { endErr = endAnswer(endErr, left()) }()
 	timeout := int(stopTimeout.Seconds())
 	if _, err := d.cli.ContainerStop(ctx, ref, client.ContainerStopOptions{Timeout: &timeout}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("docker: stop agent: %w", err)

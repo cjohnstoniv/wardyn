@@ -12,6 +12,7 @@ import { MemoryRouter } from "react-router-dom";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { CorpNetworkStep } from "./corp-network-step";
 import { baseStatus } from "../../../lib/test-fixtures";
+import { heldGate } from "../../../../test/held-gate";
 import { health } from "../../../lib/api/health";
 
 vi.mock("../../../lib/api/health", () => ({ health: { testProxy: vi.fn(), testRedirect: vi.fn() } }));
@@ -28,7 +29,7 @@ function renderEgress(save = vi.fn().mockResolvedValue(undefined)) {
           siteConfig={{ egress_redirects: REDIRECTS }}
           reloadSiteConfig={vi.fn().mockResolvedValue(undefined)}
           saveSiteConfig={save}
-          gate={{ probeRunning: false, customDraft: "", redirectProbes: {} }}
+          gate={heldGate()}
           onGateChange={vi.fn()}
           tab="egress"
         />

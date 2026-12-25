@@ -2840,7 +2840,7 @@ func (s *authzStore) ClaimWorkspaceActiveRun(context.Context, uuid.UUID, uuid.UU
 func (s *authzStore) ClearWorkspaceActiveRun(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 	return false, nil
 }
-func (s *authzStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, *types.ImageBuild) (bool, error) {
+func (s *authzStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, string, *types.ImageBuild) (bool, error) {
 	return false, store.ErrNotFound
 }
 func (s *authzStore) SetWorkspaceImportState(context.Context, uuid.UUID, types.WorkspaceStatus, *uuid.UUID, *uuid.UUID) (types.Workspace, bool, error) {

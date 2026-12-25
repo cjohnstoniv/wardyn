@@ -19,6 +19,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/contentscan"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/internal/yamlstrict"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -40,7 +41,6 @@ const (
 
 var (
 	templateURLUserRE   = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@`)
-	templateYAMLOctalRE = regexp.MustCompile(`^[-+]?0[0-9_xXoObB]`)
 	templateMetadataKey = []string{"id", "template_id", "owner", "owner_id", "group", "group_id", "scope", "revision", "version", "visibility", "writable", "created_at", "updated_at", "created_by", "updated_by"}
 	templateRunStateKey = []string{
 		"run_id", "run", "status", "state", "phase", "generation", "execution_generation", "execution", "handle", "claim", "claimed_by", "runner_key", "lease", "epoch",
@@ -150,10 +150,11 @@ func checkYAMLNode(n *yaml.Node, depth int) error {
 		return errors.New("YAML merge keys are not accepted")
 	case n.Kind == yaml.ScalarNode && n.ShortTag() == "!!timestamp":
 		return fmt.Errorf("%q reads as a timestamp: quote it to make it text", n.Value)
-	case n.Kind == yaml.ScalarNode && n.ShortTag() == "!!int" && templateYAMLOctalRE.MatchString(n.Value) && n.Value != "0":
-		return fmt.Errorf("the number %q is ambiguous between YAML versions: write it in decimal", n.Value)
 	case n.Tag != "" && !strings.HasPrefix(n.Tag, "!!"):
 		return fmt.Errorf("the YAML tag %s is not accepted", n.Tag)
+	}
+	if err := yamlstrict.CheckInt(n); err != nil {
+		return err
 	}
 	for _, c := range n.Content {
 		if err := checkYAMLNode(c, depth+1); err != nil {

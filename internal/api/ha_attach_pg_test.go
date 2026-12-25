@@ -229,10 +229,10 @@ func TestHALivePG_ARunEventEmittedOnAReachesAStreamOnB(t *testing.T) {
 	run := l.run()
 	haWait(t, 10*time.Second, "B to hear A's event", func() bool {
 		a.srv.runEvents.emit(run.ID, client.RunEvent{Type: client.RunEventProvisioning})
-		evs, _, _ := b.srv.runEvents.since(run.ID, 0)
+		evs, _, _, _ := b.srv.runEvents.since(run.ID, 0)
 		return len(evs) > 0
 	})
-	evs, _, _ := b.srv.runEvents.since(run.ID, 0)
+	evs, _, _, _ := b.srv.runEvents.since(run.ID, 0)
 	if evs[0].Type != client.RunEventProvisioning {
 		t.Fatalf("B's ring = %+v, want A's provisioning event", evs)
 	}

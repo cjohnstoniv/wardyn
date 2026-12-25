@@ -499,6 +499,13 @@ describe("roleCanReach — pure", () => {
     expect(roleCanReach("/account", "user")).toBe(true);
   });
 
+  it("a member reaches Compose, their workloads and their previews", () => {
+    expect(roleCanReach("/compose", "user")).toBe(true);
+    expect(roleCanReach("/workloads", "user")).toBe(true);
+    expect(roleCanReach("/previews/run-1/3000", "user")).toBe(true);
+    expect(roleCanReach("/admin/workloads", "user")).toBe(false);
+  });
+
   // #2607: Getting started and the first-run landing are in a member's own nav; without them a member
   // renewing or re-signing in on /setup was told the page was no longer theirs.
   it("a member reaches Getting started and the first-run landing", () => {

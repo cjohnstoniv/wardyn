@@ -54,9 +54,9 @@ run_case() {
     # `compose ps -q --status running wardynd` is the ONLY thing _capture_hint
     # branches on; every other compose call is inert here.
     if [ "${running}" = 1 ]; then
-      compose() { case "$*" in *"--status running"*) echo "deadbeefcafe" ;; *) : ;; esac; }
+      compose() { case "$*" in *"--status running"*) echo "deadbeefcafe" ;; config) echo "name: compose" ;; esac; }
     else
-      compose() { :; }
+      compose() { case "$*" in config) echo "name: compose" ;; esac; }
     fi
     cmd_up() { :; }
     REPO_ROOT="${WORK}/fake-repo"

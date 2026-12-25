@@ -197,7 +197,7 @@ func (s *Server) projectDecidableRow(r *http.Request, rd decidableRead, ap types
 	// cannot be read decides once at most (deciderForDecide).
 	unreadable := v.kind != "" && (err != nil || terr != nil || runUnread && tree != nil)
 	row.RulesUnreadable = unreadable // deciderForDecide's fallback: the narrowest rule for a security caller
-	if v.kind == types.DeciderKindEgressDomain && operator && unreadable {
+	if operator && unreadable {
 		v.unreadable = true
 	}
 	row.SecondHuman = v.secondHuman() || unreadable // the rules that cannot be read are read as asking for a second person
@@ -210,8 +210,8 @@ func (s *Server) projectDecidableRow(r *http.Request, rd decidableRead, ap types
 		if v.effectiveMaxScope() != "" || hostCallExact(ap) {
 			scopeCap = widest
 		}
-	} else if v.rule != nil {
-		scopeCap = v.rule.MaxScope
+	} else if v.effectiveMaxScope() != "" {
+		scopeCap, _ = decisionScope(ap, v) // no scope leaves a decision sent without one, which every such kind takes
 	}
 	if runUnread && unreadable && operator && !isAdminTokenCaller(r) {
 		// A second person cannot be verified without the run, so decide refuses a security caller (503), the
@@ -256,11 +256,13 @@ func (s *Server) mayDecide(r *http.Request, ap types.ApprovalRequest, run types.
 	return s.secondHumanAllows(r, ap, run)
 }
 
-// decisionScope is the widest scope a decision on an egress request may take, and whether any scope is open at all:
+// decisionScope is the widest scope a decision on a request may take, and whether any scope is open at all:
 // the scopes its kind takes, cut by the cap that governs it (deciderVerdict.effectiveMaxScope). A plain egress
 // request takes once, until and run; a host hold from a proxy that accepts once takes once and run; one from an
 // older proxy takes run; one approved by its exact bytes takes once (hostCallDecisionRule). Under a cap below run
-// an older proxy's hold is open to no decision, approve or deny. It is the one rule the projection, the Waiting on
+// an older proxy's hold is open to no decision, approve or deny. An Azure DevOps escalation takes once and run, an
+// MCP call, a kubectl write and a download once. A credential takes run, or its single mint, named once here though
+// it is sent with no scope. A held push takes none. It is the one rule the projection, the Waiting on
 // you list and the attention view share.
 func decisionScope(ap types.ApprovalRequest, v deciderVerdict) (types.ApprovalScope, bool) {
 	var supported []types.ApprovalScope
@@ -271,6 +273,11 @@ func decisionScope(ap types.ApprovalRequest, v deciderVerdict) (types.ApprovalSc
 		supported = []types.ApprovalScope{types.ScopeOnce, types.ScopeRun}
 	case isHostCallRow(ap):
 		supported = []types.ApprovalScope{types.ScopeRun}
+	case ap.Kind == types.ApprovalPushContent:
+	case isMCPCallRow(ap), isKubeCallRow(ap), ap.Kind == types.ApprovalFileDownload:
+		supported = []types.ApprovalScope{types.ScopeOnce}
+	case ap.Kind != types.ApprovalEgressDomain: // an Azure DevOps escalation or a credential
+		supported = []types.ApprovalScope{types.ScopeOnce, types.ScopeRun}
 	default:
 		supported = []types.ApprovalScope{types.ScopeOnce, types.ScopeUntil, types.ScopeRun}
 	}

@@ -102,7 +102,8 @@ function rtFrom(x: RtLimits): RtValues {
   Object.assign(o, { cpuD: cpu.d, cpuC: cpu.c, memD: mem.d, memC: mem.c, diskD: disk.d, diskC: disk.c });
   const dur = (d: RunnerPoolDuration | undefined, pre: "life" | "idle") => {
     if (!d) return;
-    const [dn, du] = toDu(d.default_sec || 3600);
+    // An idle stop that never stops by default shows 0. A lifetime's 0 is "Runs default to No end", over an hour to start from.
+    const [dn, du]: [string, Unit] = pre === "idle" && !d.default_sec ? ["0", "hours"] : toDu(d.default_sec || 3600);
     const [mn, mu] = toDu(d.max_sec || 86400);
     Object.assign(o, { [`${pre}Dn`]: dn, [`${pre}Du`]: du, [`${pre}Mn`]: mn, [`${pre}Mu`]: mu, [`${pre}Unl`]: !!d.unlimited });
   };
@@ -139,6 +140,9 @@ const num = (x: string) => (blank(x) ? NaN : Number(x));
 const RT_TITLE: Record<RtKey, string> = { bg: POOL_DRAWER.BACKGROUND, it: POOL_DRAWER.INTERACTIVE };
 const RES_WORD = { cpu: RES.CPU, mem: RES.MEMORY.toLowerCase(), disk: RES.DISK.toLowerCase() } as const;
 
+/** An idle stop whose default is 0 under Never: a run that asks for nothing never stops on idle. */
+export const idleNever = (x: RtValues) => x.idleUnl && num(x.idleDn) === 0;
+
 /** A duration pair left wholly empty is unset; the pool's runners set it. */
 const durEmpty = (x: RtValues, pre: "life" | "idle", noEnd: boolean) => blank(x[`${pre}Dn`]) && blank(x[`${pre}Mn`]) && !x[`${pre}Unl`] && !noEnd;
 
@@ -169,10 +173,10 @@ export function validate(v: FormValues, loaded?: RunnerPoolLimits): FormErrors {
     const dur = (pre: "life" | "idle", what: string, never: string) => {
       const noEnd = k === "bg" && pre === "life" && x.lifeUnl && x.lifeNoEnd;
       if (durEmpty(x, pre, noEnd)) return;
-      const { dsec, msec, keepD } = durSecs(x, pre, noEnd, from);
+      const { dsec, msec } = durSecs(x, pre, noEnd, from);
       const unl = x[`${pre}Unl`];
       const key = `${k}.${pre === "life" ? "life" : "idle"}`;
-      if (!noEnd && !keepD && !(dsec >= 1)) e[key] = POOL_FORM.ERR_DUR_DEFAULT(title, what);
+      if (!noEnd && !(pre === "idle" && idleNever(x)) && !(dsec >= 1)) e[key] = POOL_FORM.ERR_DUR_DEFAULT(title, what);
       // A Maximum error is also filed under `${key}.max` so the form marks that input, not the Default.
       else if (!unl && !(msec >= 1)) e[key] = e[`${key}.max`] = POOL_FORM.ERR_DUR_MAX(title, what, never);
       else if (!unl && dsec > msec) e[key] = e[`${key}.max`] = POOL_FORM.ERR_DUR_ORDER(title, what, formatDuration(Math.round(dsec) * 1000, "words"), formatDuration(Math.round(msec) * 1000, "words"));
@@ -189,24 +193,18 @@ const amount = (d: string, c: string, per: number): RunnerPoolAmount | undefined
 
 /**
  * A duration's seconds as a save will send them. The form shows a duration exactly, in seconds, minutes, hours
- * or days, and an unset default as 1 hour, so each of the default and the maximum the person did not touch goes
- * back as it was read from `from` (an idle stop that never stops by default stays default 0) and only a field
- * they changed converts from what they typed.
+ * or days, so each of the default and the maximum the person did not touch goes back as it was read from `from`
+ * and only a field they changed converts from what they typed.
  */
 function durSecs(x: RtValues, pre: "life" | "idle", noEnd: boolean, from?: RtLimits) {
   const src = pre === "life" ? from?.lifetime : from?.idle;
   const o = from && rtFrom(from);
   const same = (a: "Dn" | "Mn", b: "Du" | "Mu") => !!o && x[`${pre}${a}`] === o[`${pre}${a}`] && x[`${pre}${b}`] === o[`${pre}${b}`];
-  const unl = x[`${pre}Unl`];
-  const keepD = !!src && same("Dn", "Du") && (src.default_sec > 0 || unl) && (pre !== "life" || x.lifeNoEnd === o?.lifeNoEnd);
+  const keepD = !!src && same("Dn", "Du") && src.default_sec > 0 && (pre !== "life" || x.lifeNoEnd === o?.lifeNoEnd);
   const typed = (n: "Dn" | "Mn", u: "Du" | "Mu") => Math.round(num(x[`${pre}${n}`]) * SECS[x[`${pre}${u}`]]);
   const dsec = keepD ? src.default_sec : noEnd ? 0 : typed("Dn", "Du");
   const keepM = same("Mn", "Mu") && !!src?.max_sec;
-  return {
-    keepD,
-    dsec,
-    msec: (keepM && src?.max_sec) || typed("Mn", "Mu"),
-  };
+  return { dsec, msec: (keepM && src?.max_sec) || typed("Mn", "Mu") };
 }
 
 function duration(x: RtValues, pre: "life" | "idle", noEnd: boolean, from?: RtLimits): RunnerPoolDuration | undefined {

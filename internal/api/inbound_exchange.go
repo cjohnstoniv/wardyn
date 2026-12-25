@@ -192,7 +192,7 @@ func (s *Server) inboundExchangeDoor(w http.ResponseWriter, r *http.Request, pee
 		writeErrorReason(w, http.StatusNotFound, reasonInboundFederationOff, inboundFederationOffMsg)
 		return nil, req, false
 	}
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxInboundExchangeBody), &req, true); err != nil {
+	if err := types.DecodeOneJSON(cappedBody(w, r, maxInboundExchangeBody), &req, true); err != nil {
 		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "invalid request body: "+err.Error())
 		return nil, req, false
 	}

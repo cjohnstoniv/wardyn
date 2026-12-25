@@ -15,8 +15,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 // The strings that mark a file in the agent's home as Wardyn's placeholder, never a person's own
@@ -273,11 +277,30 @@ func (m MacScrub) scrubHome(s *scrubbing) {
 		s.fail(rel, err)
 	}
 	m.scrubGit(home, s)
-	recorded := m.recordedMCPTables(s)
-	n, err := m.rewrite(home, ".codex/config.toml", func(sec []string) bool { return wardynMCPTable(sec, recorded) })
-	s.add(ScrubMCPTables, n)
-	s.fail(".codex/config.toml", err)
-	if err == nil || errors.Is(err, fs.ErrNotExist) {
+	m.scrubMCPTables(home, s)
+}
+
+// scrubMCPTables drops the Codex CLI's config tables prep wrote and those a run's Init recorded, a recorded name's
+// subtables also when its own table is not there. The record goes only once both files were read and the config is
+// without them, so a failure leaves the next scrub the names.
+func (m MacScrub) scrubMCPTables(home *os.Root, s *scrubbing) {
+	names, recordErr := os.ReadFile(m.mcpRecord())
+	s.fail(MacMCPTableRecord, recordErr)
+	b, err := readHomeFile(home, codexConfig)
+	if err == nil && b != nil {
+		gone := goneMCPTables(string(b), nil)
+		for _, key := range strings.Fields(string(names)) {
+			gone[key] = true
+		}
+		var n int
+		n, err = m.rewriteFrom(home, codexConfig, b, func(sec []string) bool {
+			key, _ := mcpTableKey(sec[0])
+			return gone[key]
+		})
+		s.add(ScrubMCPTables, n)
+	}
+	s.fail(codexConfig, err)
+	if recordErr == nil && (b != nil && err == nil || errors.Is(err, fs.ErrNotExist)) {
 		s.fail(MacMCPTableRecord, os.Remove(m.mcpRecord()))
 	}
 }
@@ -305,7 +328,10 @@ func wardynPlaceholder(b []byte) bool {
 	return false
 }
 
-const awsConfig = ".aws/config"
+const (
+	awsConfig   = ".aws/config"
+	codexConfig = ".codex/config.toml"
+)
 
 // scrubAWSConfig removes Wardyn's [profile wardyn] and [sso-session wardyn] sections from
 // ~/.aws/config and keeps every other section byte for byte; the file goes only when nothing but
@@ -412,6 +438,11 @@ func (m MacScrub) rewrite(home *os.Root, rel string, drop func(section []string)
 	if err != nil || b == nil {
 		return 0, err
 	}
+	return m.rewriteFrom(home, rel, b, drop)
+}
+
+// rewriteFrom is rewrite on b, the file's content as the caller read it.
+func (m MacScrub) rewriteFrom(home *os.Root, rel string, b []byte, drop func(section []string) bool) (int, error) {
 	conf, n := dropSections(string(b), drop)
 	if n == 0 {
 		return 0, nil
@@ -434,11 +465,10 @@ func (m MacScrub) rewrite(home *os.Root, rel string, drop func(section []string)
 	if err == nil {
 		err = f.Chmod(fi.Mode().Perm())
 	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = home.Rename(tmp, rel)
+	if err != nil {
+		_ = f.Close()
+	} else {
+		err = atomicfile.Commit(f, func() error { return home.Rename(tmp, rel) })
 	}
 	if err != nil {
 		_ = home.Remove(tmp)
@@ -536,22 +566,23 @@ func brokerRoute(header string) bool {
 	return ok && ok2 && (strings.Contains(url, "/wardyn/gh/") || strings.Contains(url, "/wardyn/git/"))
 }
 
-// wardynMCPTable is a Codex [mcp_servers.<name>] table prep wrote: one whose url is a run proxy's MCP
-// broker, or one a run's Init recorded.
-func wardynMCPTable(sec []string, recorded map[string]bool) bool {
-	m := mcpTable.FindStringSubmatch(strings.Join(strings.Fields(sec[0]), ""))
-	if m == nil {
-		return false
-	}
-	if recorded[m[1]] {
-		return true
-	}
-	for _, l := range sec[1:] {
-		if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "url" && strings.Contains(v, "/wardyn/mcp/") {
-			return true
+// brokerMCPURL is a table's url line whose value is a run proxy's MCP broker: <proxy>/wardyn/mcp/<token>/<key>,
+// whole. The same text in a comment, a query or a longer path is not one. A line may end in its line ending.
+var brokerMCPURL = regexp.MustCompile(`^\s*url\s*=\s*["']https?://[^/"'?#]+/wardyn/mcp/[^/"'?#]+/[^/"'?#]+["']\s*(#.*)?\s*$`)
+
+// goneMCPTables is the keys of the [mcp_servers.<key>] tables in conf that prep wrote and listed does not name:
+// each whose url is a run proxy's MCP broker. Their subtables go with them: a subtable alone is a server with no url
+// or command.
+func goneMCPTables(conf string, listed map[string]bool) map[string]bool {
+	gone := map[string]bool{}
+	dropSections(conf, func(sec []string) bool {
+		key, own := mcpTableKey(sec[0])
+		if own && !listed[key] && slices.ContainsFunc(sec[1:], brokerMCPURL.MatchString) {
+			gone[key] = true
 		}
-	}
-	return false
+		return false
+	})
+	return gone
 }
 
 // RecordMCPTables adds to MacMCPTableRecord the Codex MCP table names a run's env carries: its
@@ -564,8 +595,8 @@ func (m MacScrub) RecordMCPTables(envs ...map[string]string) error {
 			names = append(names, e[1])
 		}
 		for _, l := range strings.Split(env["WARDYN_MCP_STDIO_TOML"], "\n") {
-			if t := mcpTable.FindStringSubmatch(strings.TrimSpace(l)); t != nil {
-				names = append(names, t[1])
+			if key, own := mcpTableKey(l); own {
+				names = append(names, key)
 			}
 		}
 	}
@@ -584,14 +615,4 @@ func (m MacScrub) RecordMCPTables(envs ...map[string]string) error {
 		err = cerr
 	}
 	return err
-}
-
-func (m MacScrub) recordedMCPTables(s *scrubbing) map[string]bool {
-	b, err := os.ReadFile(m.mcpRecord())
-	s.fail(MacMCPTableRecord, err)
-	out := map[string]bool{}
-	for _, n := range strings.Fields(string(b)) {
-		out[n] = true
-	}
-	return out
 }

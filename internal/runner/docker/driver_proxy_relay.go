@@ -8,6 +8,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // relayHostsEntry names the run's control-plane hostname and the address the runner's relay
@@ -44,6 +47,54 @@ func (d *Driver) relayHostsEntry(cfgJSON []byte) (name, target string, err error
 		return "", "", fmt.Errorf("docker: relay: %w", err)
 	}
 	return u.Hostname(), target, nil
+}
+
+// RelayedURLs is the control-plane URL of each proxy of this runner's runs that is running now, read from the
+// environment the proxy was started with. A runner that restarted asks for them, since each of those proxies still
+// dials the relay at its URL's port. The ones it could read come back beside an error too, so one proxy docker does
+// not answer for costs the others nothing.
+func (d *Driver) RelayedURLs(ctx context.Context) ([]*url.URL, error) {
+	lister, ok := d.cli.(containerListerAPI)
+	if !ok {
+		return nil, nil
+	}
+	res, err := lister.ContainerList(ctx, client.ContainerListOptions{Filters: client.Filters{}.Add("label", labelManaged+"=true")})
+	if err != nil {
+		return nil, fmt.Errorf("docker: relay: list the running proxies: %w", err)
+	}
+	var urls []*url.URL
+	var errs []error
+	for _, c := range res.Items {
+		if comp := c.Labels[labelComponent]; comp != componentProxy && comp != componentMCPProxy {
+			continue
+		}
+		if c.Labels[runner.LabelRunnerID] != d.cfg.RunnerID || d.otherDeployment(c.Labels) {
+			continue
+		}
+		insp, err := d.cli.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
+		if isNotFound(err) {
+			continue // it ended since the list
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("docker: relay: inspect the running proxy %s: %w", c.ID, err))
+			continue
+		}
+		if insp.Container.Config == nil {
+			continue
+		}
+		for _, kv := range insp.Container.Config.Env {
+			if v, ok := strings.CutPrefix(kv, controlPlaneURLEnv+"="); ok {
+				u, err := url.Parse(v)
+				if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+					continue
+				}
+				if _, err := netip.ParseAddr(u.Hostname()); err != nil { // as relayHostsEntry: an address is not relayed
+					urls = append(urls, u)
+				}
+			}
+		}
+	}
+	return urls, errors.Join(errs...)
 }
 
 // checkRelayOutsideRunSubnet refuses a relay target inside the run's own bridge subnet. Docker may give a

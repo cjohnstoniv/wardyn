@@ -415,7 +415,8 @@ func (e *env) kubelet(t *testing.T) string {
 // casePodIPReuse: after a normal stop the next proxy on the node may receive the freed IP and still
 // starts (the refusal was released at witness save); a run still pending keeps its refusal, so a
 // proxy that receives a pending run's IP is replaced twice, each replacement receiving the same only
-// address, and then refused with relay_ip_fenced. In each half the IP under
+// address, and then refused with relay_ip_fenced. Once the pool has other addresses again, a proxy that
+// drew the pending run's IP is replaced and its run starts on another one. In each part the IP under
 // test is the only address the runs pool can hand out, so the next proxy must receive it.
 func casePodIPReuse(t *testing.T, e *env) {
 	if e.stoppedIP == "" {
@@ -482,7 +483,33 @@ func casePodIPReuse(t *testing.T, e *env) {
 		t.Fatalf("the fenced draw was not replaced twice before the refusal: %v (retired draws: %d)", err, len(got.Redrawn))
 	}
 	note(t, "the next proxy received the pending run's IP %s and was refused: %v", ip, err)
-	e.waitRunGone(t, next, goneWait) // the pending run stays fenced: its address is reserved when the case ends (kase)
+	e.waitRunGone(t, next, goneWait)
+
+	// The same first draw, but from then on that IP is the only address the pool may not hand out.
+	release = e.onlyIP(t, ip)
+	again := uuid.New()
+	e.cleanupRun(t, again)
+	done = make(chan error, 1)
+	go func() { _, err := e.main.CreateSandbox(bg, e.spec(again)); done <- err }()
+	drew := false
+	if err := poll(bg, createWait, func(ctx context.Context) (bool, error) {
+		p, err := e.admin.CoreV1().Pods(e.runsNS).Get(ctx, proxyName(again), metav1.GetOptions{})
+		drew = (err == nil && p.Status.PodIP == ip) || len(e.evidence(t, again).Redrawn) > 0
+		return drew || len(done) > 0, nil
+	}); err != nil || !drew {
+		t.Fatalf("no proxy of the next run was seen with the pending run's IP %s: %v", ip, err)
+	}
+	reserveIPs(t, k6OnlyIP, []string{ip})
+	if err := <-done; err != nil {
+		t.Fatalf("the run whose first proxy drew the pending run's IP %s did not start: %v", ip, err)
+	}
+	ev := e.evidence(t, again)
+	if p := ev.Pods[proxyComponent]; len(ev.Redrawn) == 0 || p == nil || p.PodIP == "" || p.PodIP == ip {
+		t.Fatalf("the run started without replacing the fenced draw %s: %+v", ip, ev)
+	}
+	note(t, "a run whose proxy drew the pending run's IP %s was given another, %s, and started", ip, ev.Pods[proxyComponent].PodIP)
+	e.stopRun(t, again)
+	release() // the pending run stays fenced: its address is reserved when the case ends (kase)
 }
 
 // k6OnlyIP names the case's IP reservation; k6FencedIP the one that keeps every still-fenced run's address.

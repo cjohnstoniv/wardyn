@@ -311,7 +311,7 @@ jobs:
           # The OpenSSH and curl interop tests fail, not skip, where their tool is missing or too old: the ubuntu-26.04
           # image lists openssh-client 10.2 (mlkem768x25519-sha256 since 9.9) and curl 8.18.
           WARDYN_REQUIRE_INTEROP: '1'
-      # Each v0.10.* or v0.11.* tag merge on a train head has the two version tests run at the merge itself, in a
+      # Each v0.N.P tag merge on a train head has the two version tests run at the merge itself, in a
       # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
       # each exact test, matched as a fixed string: test2json writes an event's fields in the order Time,
       # Action, Package, Test, Elapsed and Time is optional, so `"Action":"pass","Package":"<pkg>","Test":"<name>"`
@@ -365,7 +365,7 @@ jobs:
             done
             echo "version tests passed at the tag merge $M ($T)"
           done <<<"$rows"
-          [ "$n" -gt 0 ] || echo "no v0.10.* or v0.11.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
+          [ "$n" -gt 0 ] || echo "no v0.N.P tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
       # No continue-on-error, unlike the other report uploads: `build` unions
       # these profiles, so a leg whose profile did not upload has not done its job.
       # overwrite: a "Re-run failed jobs" attempt re-uploads under the same name.
@@ -402,9 +402,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: store
-            suite: pg-store
-            run: make test-report-pg-store PG_REPORT=pg-store
+          - shard: store-1
+            suite: pg-store-1
+            run: make test-report-pg-store PG_PART=1/2 PG_REPORT=pg-store-1
+            superuser: "1"
+          - shard: store-2
+            suite: pg-store-2
+            run: make test-report-pg-store PG_PART=2/2 PG_REPORT=pg-store-2
             superuser: "1"
           # The `race` job above strips the DSN (Makefile: `WARDYN_TEST_PG= go test
           # -race ./...`), so the WARDYN_TEST_PG-gated tests are SKIPPED there — and

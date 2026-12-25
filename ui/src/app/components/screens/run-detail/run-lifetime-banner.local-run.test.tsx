@@ -90,7 +90,7 @@ describe("RunLifetimeBanner: a local run (RS4)", () => {
       ...o,
     });
   const LOST_AT = new Date(NOW - 60_000).toISOString();
-  const lost = (o: Partial<RunDetail> = {}) => local({ lost_reason: "outage", lost_at: LOST_AT, ...o });
+  const lost = (o: Partial<RunDetail> = {}) => local({ lost_reason: "outage", lost_at: LOST_AT, ends_at: new Date(NOW + 3600_000).toISOString(), ...o });
   const lateRow = (lostAt: string) => ({ id: "a1", action: "run.containment.reassert", data: { containment: "late", lost_at: lostAt } });
 
   it("RS4a: a running run on an offline computer says it goes on there, with no buttons", () => {
@@ -152,6 +152,13 @@ describe("RunLifetimeBanner: a local run (RS4)", () => {
     expect(screen.getByRole("button", { name: "Revive" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "End run" })).toBeInTheDocument();
     expect(listAuditMock).toHaveBeenCalledWith(expect.any(String), { action: "run.containment.reassert" });
+  });
+
+  it("a run with no end offers no Extend", async () => {
+    renderBanner(lost({ ends_at: undefined }));
+    await screen.findByTestId("run-lifetime-local-stopped");
+    expect(screen.getByRole("button", { name: "Revive" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Extend" })).toBeNull();
   });
 
   it("a Kubernetes runner run its owner may copy from says so and offers no Revive", async () => {

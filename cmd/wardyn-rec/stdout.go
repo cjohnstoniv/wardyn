@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,17 @@ func takeStdoutAsk() bool {
 	asked := os.Getenv(types.RecorderStdoutEnv) == "1"
 	_ = os.Unsetenv(types.RecorderStdoutEnv)
 	return asked
+}
+
+// takeSealAsk is the seal of the stdout copy, a space and a random word, when the launcher asked for one
+// (types.RecorderSealEnv), else "". It removes the request from this process's environment, as takeStdoutAsk does.
+func takeSealAsk() string {
+	asked := os.Getenv(types.RecorderSealEnv) == "1"
+	_ = os.Unsetenv(types.RecorderSealEnv)
+	if !asked {
+		return ""
+	}
+	return " " + rand.Text()
 }
 
 // takeTerminalAsk reports whether the launcher asked for the terminal copy to be framed (types.RecorderTerminalEnv), and
@@ -66,9 +78,9 @@ func writeMarkerLine(line string) bool {
 // last types.RecorderStdoutEndLine when the whole cast was copied. Every write to w is made by the copy's own goroutine, so
 // a w that blocks stalls neither this call (past stdoutMarkerWait) nor finish (past stdoutJoinWait): the end line is then
 // missing, which a reader takes as incomplete. A cast that does not decode ends the copy without the end line too.
-// finish, called once asciinema has exited, copies what is left and returns.
-func startStdoutCopy(cast string, w io.Writer) (finish func()) {
-	return startFollowCopy(cast, w, nil, func(w io.Writer, r io.Reader) error {
+// Both marker lines end with seal (takeSealAsk). finish, called once asciinema has exited, copies what is left and returns.
+func startStdoutCopy(cast string, w io.Writer, seal string) (finish func()) {
+	return startFollowCopy(cast, w, seal, nil, func(w io.Writer, r io.Reader) error {
 		return recording.CopyOutput(context.Background(), w, r)
 	})
 }
@@ -78,8 +90,8 @@ func startStdoutCopy(cast string, w io.Writer) (finish func()) {
 // recording to the log nor its delivery. finish, called once the agent has exited, copies what is left and returns.
 // A cut set before finish is called says the log lacks output (recordToLog gave up on a process that held the agent's
 // output open): the closing line is then not written, so the output reads incomplete.
-func startLogCopy(log string, w io.Writer, cut *atomic.Bool) (finish func()) {
-	return startFollowCopy(log, w, cut, func(w io.Writer, r io.Reader) error {
+func startLogCopy(log string, w io.Writer, seal string, cut *atomic.Bool) (finish func()) {
+	return startFollowCopy(log, w, seal, cut, func(w io.Writer, r io.Reader) error {
 		_, err := io.Copy(w, r)
 		return err
 	})
@@ -88,12 +100,12 @@ func startLogCopy(log string, w io.Writer, cut *atomic.Bool) (finish func()) {
 // startFollowCopy runs the copy startStdoutCopy and startLogCopy describe, with copyOut moving path's content to w. A
 // non-nil cut that is set when the copy has read to the end of path withholds the closing line. The caller's waits say
 // on stderr when they give up, best effort (warnBestEffort): a stderr backed up with the stdout cannot hold the caller.
-func startFollowCopy(path string, w io.Writer, cut *atomic.Bool, copyOut func(io.Writer, io.Reader) error) (finish func()) {
+func startFollowCopy(path string, w io.Writer, seal string, cut *atomic.Bool, copyOut func(io.Writer, io.Reader) error) (finish func()) {
 	stop, done, marked := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	poll := stdoutPoll // read here, not in the copy's goroutine, which can outlive a test that set it
 	go func() {
 		defer close(done)
-		_, err := fmt.Fprintln(w, types.RecorderStdoutLine)
+		_, err := fmt.Fprintln(w, types.RecorderStdoutLine+seal)
 		close(marked)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "wardyn-rec: writing the recorded output's first line to stdout failed:", err)
@@ -108,7 +120,7 @@ func startFollowCopy(path string, w io.Writer, cut *atomic.Bool, copyOut func(io
 		if cut != nil && cut.Load() {
 			return
 		}
-		if _, err := fmt.Fprintln(w, types.RecorderStdoutEndLine); err != nil {
+		if _, err := fmt.Fprintln(w, types.RecorderStdoutEndLine+seal); err != nil {
 			fmt.Fprintln(os.Stderr, "wardyn-rec: writing the recorded output's last line to stdout failed:", err)
 		}
 	}()

@@ -35,7 +35,8 @@ func MacOSStartDetail(reason string) string { return MacOSStartComponent + ": " 
 
 // MacOSDiskShortMessage is MacOSDiskShort's detail, in whole GB (GiB, as every macOS disk figure the
 // console shows): what the run reserves, the floor every admission keeps included, and what this Mac
-// has free beyond the other VMs' reservations.
+// has free beyond the other VMs' reservations. The first is rounded up and the second down, so a refusal never
+// reads as enough.
 func MacOSDiskShortMessage(reservedBytes, freeBytes int64) string {
-	return fmt.Sprintf("%s: %d GB reserved, %d GB free", MacOSStartDetail(MacOSDiskShort), reservedBytes>>30, max(freeBytes, 0)>>30)
+	return fmt.Sprintf("%s: %d GB reserved, %d GB free", MacOSStartDetail(MacOSDiskShort), (reservedBytes+1<<30-1)>>30, max(freeBytes, 0)>>30)
 }

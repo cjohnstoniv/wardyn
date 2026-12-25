@@ -40,6 +40,7 @@ const (
 	localWindowKindMsg            = "Only a Linux VM run opens in a window on your computer."
 	localWindowNotYourComputerMsg = "Wardyn opens a window only onto a run on a runner you registered on your own computer. Watch its desktop from the run page instead."
 	localWindowRecordingMsg       = "This run's recording level is Screen and actions, and a window on your computer isn't recorded, so Wardyn won't open one. Watch its desktop from the run page instead."
+	localWindowWatermarkMsg       = "This install requires the desktop watermark, and a window on your computer doesn't draw it, so Wardyn won't open one. Watch its desktop from the run page instead."
 	localWindowOfflineMsg         = "This run's runner isn't connected to this server, so Wardyn can't open a window onto it."
 	localWindowRunnerTooOldMsg    = "This run's runner can't open a window on your computer: it is older than this server, or it was started with --local-attach=off."
 	localWindowPausedMsg          = "This run is paused. You can open its window once it is running again."
@@ -215,8 +216,8 @@ type localWindowAsk struct {
 // (an unreadable site config is a server error); (2) a Linux VM run; (3) running (or starting: row 10 names it), not kept;
 // (4) not background-only: the door contract keeps a background run's desktop closed; (5) the caller's own runner, strictly
 // (macWindowOwnRunner): no delegate, service identity or operator's run; (6) the run's profile allows an interactive
-// desktop (runs.desktop_window); (7) the run's recording level is not Screen and actions; (9) not paused; (10) not still
-// being prepared. Rows 8 and 11 are this replica's own state and come after, in localWindowHere. These rows read the store
+// desktop (runs.desktop_window); (7) the run's recording level is not Screen and actions, and the site does not require the
+// desktop watermark; (9) not paused; (10) not still being prepared. Rows 8 and 11 are this replica's own state and come after, in localWindowHere. These rows read the store
 // and write nothing, so GET /runs/{id} asks them too (localWindowViewFor).
 func (s *Server) localWindowCheck(ctx context.Context, run types.AgentRun, a macWindowAuthority) (types.Runner, *runRefusal) {
 	sc, err := s.cfg.Store.GetSiteConfig(ctx)
@@ -250,6 +251,9 @@ func (s *Server) localWindowCheck(ctx context.Context, run types.AgentRun, a mac
 	}
 	if run.RecordingLevel == types.RecordingScreenActions {
 		return rn, runError(http.StatusForbidden, reasonLocalWindowRecording, localWindowRecordingMsg)
+	}
+	if sc.DesktopWatermark != nil && sc.DesktopWatermark.Required {
+		return rn, runError(http.StatusForbidden, reasonLocalWindowWatermark, localWindowWatermarkMsg)
 	}
 	if run.PausedAt != nil {
 		return rn, runError(http.StatusConflict, reasonLocalWindowPaused, localWindowPausedMsg)
@@ -622,7 +626,7 @@ func (s *Server) handleLocalWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body localWindowBody
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, 4096), &body, false); err != nil && !errors.Is(err, io.EOF) {
+	if err := types.DecodeOneJSON(cappedBody(w, r, 4096), &body, false); err != nil && !errors.Is(err, io.EOF) {
 		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "invalid request body")
 		return
 	}

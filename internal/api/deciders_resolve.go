@@ -355,8 +355,8 @@ func (s *Server) writeDecidersUnreadable(w http.ResponseWriter, r *http.Request,
 
 // deciderForDecide is decide's read of the rule and the caller's basis, for every caller past the member gate,
 // and the rule's max_scope over scope (capScopeToRule). A security caller whose run or rules cannot be read
-// still decides, under the narrowest rule (deciderVerdict.unreadable); anyone else is refused (503). It loads
-// the run into run when it reads one.
+// still decides, under the narrowest rule (deciderVerdict.unreadable); anyone else is refused (503). An approve
+// still needs the run itself (refuseIfRunEnded). It loads the run into run when it reads one.
 func (s *Server) deciderForDecide(w http.ResponseWriter, r *http.Request, id uuid.UUID, ap types.ApprovalRequest, run *types.AgentRun, haveRun *bool, scope types.ApprovalScope) (deciderVerdict, types.ApprovalScope, bool) {
 	ctx := r.Context()
 	if deciderKindOf(ap) == "" {
@@ -405,7 +405,8 @@ func scopeRank(sc types.ApprovalScope) int {
 	return 0
 }
 
-// capScopeToRule is the rule's max_scope over a decision's scope, for every decider. Under a rule the cap is
+// capScopeToRule is the rule's max_scope over a decision's scope, for every decider and either verb: a deny under
+// a cap of once refuses that request alone, and the next try asks again. Under a rule the cap is
 // at most run, so always (which persists the host onto the workspace beyond the run) is always refused. While
 // the rules cannot be read (v.unreadable) the cap is once. A decision sent with no scope keeps the kind's
 // default unless an egress default (the run) reaches past the cap, when it is decided once: an egress_domain

@@ -50,6 +50,9 @@ func TestRecordRunnerDeviceCertFrom_PG(t *testing.T) {
 	st := store.NewPG(throwawayPGPool(t))
 	ctx := context.Background()
 	rn, session := claimedPGRunner(t, st, "device-cert-owner")
+	if _, err := st.PutSiteConfig(ctx, types.SiteConfig{Runners: &types.RunnerSettings{Enabled: true, MDMDeviceCAPEM: "ca"}}); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	chains := [][][]byte{{{1, 2, 3}, {4, 5}}, {{6}}}
 	if changed, err := st.RecordRunnerDeviceCertFrom(ctx, rn.ID, session, chains, now); err != nil || !changed {
@@ -89,6 +92,49 @@ func TestRecordRunnerDeviceCertFrom_PG(t *testing.T) {
 	}
 	if _, err := st.RecordRunnerDeviceCertFrom(ctx, other.ID, session, chains, now); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("an unclaimed runner: %v, want ErrNotFound", err)
+	}
+}
+
+// A write that clears the MDM device CA and is not committed yet holds a report's record back, and once it
+// commits the record stores nothing: the CA is read inside the recording transaction, not before it.
+func TestRecordRunnerDeviceCertFrom_WaitsForAClearedCA_PG(t *testing.T) {
+	pool := throwawayPGPool(t)
+	st := store.NewPG(pool)
+	ctx := context.Background()
+	rn, session := claimedPGRunner(t, st, "device-cert-optout-owner")
+	if _, err := st.PutSiteConfig(ctx, types.SiteConfig{Runners: &types.RunnerSettings{Enabled: true, MDMDeviceCAPEM: "ca"}}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := store.PutSiteConfigQ(ctx, tx, types.SiteConfig{Runners: &types.RunnerSettings{Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		changed bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		changed, err := st.RecordRunnerDeviceCertFrom(ctx, rn.ID, session, [][][]byte{{{1, 2, 3}}}, time.Now().UTC())
+		done <- result{changed, err}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("the record did not wait for the settings write: %+v", r)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; r.err != nil || r.changed {
+		t.Fatalf("after the CA was cleared: %+v, want nothing written", r)
+	}
+	if got, err := st.GetRunner(ctx, rn.ID); err != nil || got.DeviceCert != nil {
+		t.Fatalf("stored %+v, %v; want no chain", got.DeviceCert, err)
 	}
 }
 

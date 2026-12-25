@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -262,7 +263,7 @@ func (s *Server) handleAssistantPostEvent(w http.ResponseWriter, r *http.Request
 // assistantRunPayloadOK refuses a payload that is not a JSON object (an explicit null included; an omitted one is
 // the empty object), a state payload that names a turn (the run cannot write a reset of its own), and any payload
 // with records: only the server writes the records a session began with, and the audit row's prompt digest is
-// taken from them.
+// taken from them. The names match in any letter case, as the readers' json.Unmarshal matches them.
 func assistantRunPayloadOK(ev assistantRunEvent) bool {
 	if len(ev.Payload) == 0 {
 		return true
@@ -271,9 +272,12 @@ func assistantRunPayloadOK(ev assistantRunEvent) bool {
 	if json.Unmarshal(ev.Payload, &obj) != nil || obj == nil {
 		return false
 	}
-	_, named := obj["turn"]
-	_, records := obj["records"]
-	return !records && !(ev.Kind == types.AssistantEventState && named)
+	for k := range obj {
+		if strings.EqualFold(k, "records") || (ev.Kind == types.AssistantEventState && strings.EqualFold(k, "turn")) {
+			return false
+		}
+	}
+	return true
 }
 
 // assistantAfterRunEvent does what a posted event owes: a ready state moves the session on; a turn_end writes the

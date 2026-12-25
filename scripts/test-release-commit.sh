@@ -26,7 +26,7 @@ export GIT_COMMITTER_NAME=Release-Test GIT_COMMITTER_EMAIL=release-test@example.
 
 FILES=(internal/version/version.go deploy/helm/wardyn/Chart.yaml deploy/helm/wardyn-runnerd/Chart.yaml ui/package.json README.md install.sh
   docs/ci/github-actions.yml docs/ci/azure-pipelines.yml threatmodel/THREAT-MODEL.md
-  deploy/helm/wardyn/values.yaml docs/DESKTOP.md CHANGELOG.md ROADMAP.md
+  deploy/helm/wardyn/values.yaml docs/DESKTOP.md scripts/lib/common.sh CHANGELOG.md ROADMAP.md
   internal/db/migrations_documented_test.go)
 
 fail=0

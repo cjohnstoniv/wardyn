@@ -75,7 +75,7 @@ func (d *Driver) ProbeVM(ctx context.Context, c VMConfig) (VMConfig, error) {
 	if err := os.MkdirAll(c.StateDir, 0o700); err != nil {
 		return c, err
 	}
-	dir, err := os.MkdirTemp(c.StateDir, "probe-")
+	dir, err := os.MkdirTemp(c.StateDir, vmProbeDirPrefix)
 	if err != nil {
 		return c, err
 	}
@@ -109,7 +109,7 @@ func (d *Driver) probeVirtiofsd(ctx context.Context, c VMConfig) error {
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: "wardyn-vmprobe-" + uuid.NewString()[:8],
 		Config: &container.Config{Image: c.QEMUImage, User: c.user(), Cmd: []string{qemu.VirtiofsdArgs(0, false, c.UID, c.GID)[0], "--version"}, // the binary every share runs
-			Labels: map[string]string{labelManaged: "true", labelComponent: "vmprobe"}},
+			Labels: d.probeLabels()},
 		HostConfig: host,
 	})
 	if err != nil {
@@ -160,7 +160,7 @@ func (d *Driver) probeQEMU(ctx context.Context, c VMConfig, dir string) (qemu.Pr
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: "wardyn-vmprobe-" + uuid.NewString()[:8],
 		Config: &container.Config{Image: c.QEMUImage, User: c.user(), Cmd: qemu.ProbeArgs(c.CPUModel),
-			Labels: map[string]string{labelManaged: "true", labelComponent: "vmprobe"}},
+			Labels: d.probeLabels()},
 		HostConfig: host,
 	})
 	if err != nil {

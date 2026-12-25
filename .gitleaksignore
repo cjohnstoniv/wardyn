@@ -230,3 +230,7 @@ bf835de765fa4231d2e0f08bf3ae19d13047351a:docs/EXPORT.md:generic-api-key:51
 bbf9995803673c2f45dd4b6689cef16237156138:.gitleaksignore:generic-api-key:225
 # Desktop install test: a made-up admin token, the hex digits counted up twice, not a credential.
 08db5ead976f1ae1b7943ba7c8a5c6be1f96f1d4:scripts/test-desktop-install.sh:generic-api-key:49
+# Setup and up tests: made-up age keys that spell out words (1ALREADYHERE, 1MINE), not keys.
+e35fc5cb2421d38b6bdd885d32b3d5f7043e9bae:scripts/test-setup-launch.sh:generic-api-key:117
+e35fc5cb2421d38b6bdd885d32b3d5f7043e9bae:scripts/test-up-policy.sh:generic-api-key:267
+e35fc5cb2421d38b6bdd885d32b3d5f7043e9bae:scripts/test-up-policy.sh:generic-api-key:290

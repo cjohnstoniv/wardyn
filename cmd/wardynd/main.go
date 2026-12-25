@@ -231,11 +231,11 @@ func run() error {
 	denials := &audit.DenialCoalescer{}
 	maskScopes := &maskScope{}
 	sealSrc := newAuditSealSource(sealModeOf(f)) // validated by validateBootPosture above
-	maskedRec, fan, auditSpool, auditDrainRec, err := buildAuditChain(rootCtx, *f.auditSinks, *f.auditSpool, *f.auditSource, pool, maskReg, sealSrc, serveChain{scope: maskScopes, denials: denials})
+	maskedRec, fan, auditSpool, auditDrainRec, err := buildAuditChain(rootCtx, *f.auditSinks, *f.auditSpool, *f.auditSource, pool, maskReg, sealSrc, serveChain{scope: maskScopes, denials: denials, strict: *f.auditStrict})
 	if err != nil {
 		return err
 	}
-	if err := startApprovalNotify(rootCtx, *f.approvalNotify, pool, maskedRec, maskReg, *f.approvalExpiryAfter,
+	if err := startApprovalNotify(rootCtx, *f.approvalNotify, pool, maskedRec, maskReg, sweptApprovalExpiry(*f.approvalExpiryInterval, *f.approvalExpiryAfter),
 		notifyDeadAudit(pool, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc, siemSink(fan))); err != nil {
 		return err
 	}
@@ -406,7 +406,7 @@ func run() error {
 	st := store.NewPG(pool)
 	st.SIEM = siem
 	st.ModelUsageOff = modelUsageOff
-	orgFederation, err := checkPostureAndBootHybrid(bootCtx, rootCtx, f, lm.enabled, feats.authn != nil, bootKeys, st, maskedRec)
+	orgFederation, err := checkPostureAndBootHybrid(bootCtx, rootCtx, f, lm.enabled, feats.authn, roleMappingsFor(pool), bootKeys, st, maskedRec)
 	if err != nil {
 		return err
 	}

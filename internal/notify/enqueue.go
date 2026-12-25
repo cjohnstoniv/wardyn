@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,7 +126,7 @@ queued AS (
 	INSERT INTO approval_notifications (id, approval_id, tier, channel, due_at, next_attempt_at)
 	SELECT gen_random_uuid(), ins.id, p.tier, p.channel,
 	       ins.requested_at + p.after_s * interval '1 second', ins.requested_at + p.after_s * interval '1 second'
-	  FROM ins, unnest($%d::smallint[], $%d::text[], $%d::int[]) AS p(tier, channel, after_s)
+	  FROM ins, unnest($%d::smallint[], $%d::text[], $%d::float8[]) AS p(tier, channel, after_s)
 	 WHERE (SELECT count(*) FROM approval_notifications b JOIN approvals a ON a.id = b.approval_id
 	         WHERE a.run_id = ins.run_id AND a.kind IN (%s) AND b.tier = 0 AND b.created_at > now() - interval '1 hour') <= %d
 	RETURNING 1
@@ -155,10 +154,9 @@ func (e Enqueue) Tail(firstArg int) string {
 func (e Enqueue) Args() []any {
 	tiers := make([]int16, len(e.planned))
 	chans := make([]string, len(e.planned))
-	afters := make([]int32, len(e.planned))
+	afters := make([]float64, len(e.planned)) // fractional seconds: two tiers under a second apart stay apart
 	for i, p := range e.planned {
-		// The column is an int: a delay past int32 seconds clamps to "effectively never" instead of wrapping.
-		tiers[i], chans[i], afters[i] = p.Tier, p.Channel, int32(min(p.After.Seconds(), math.MaxInt32))
+		tiers[i], chans[i], afters[i] = p.Tier, p.Channel, p.After.Seconds()
 	}
 	return []any{tiers, chans, afters}
 }

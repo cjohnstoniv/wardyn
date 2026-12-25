@@ -11,6 +11,7 @@
 - Three limits apply to `max`, and each can set it to 0:
   - Apple's cap: 2 less the macOS VMs the ledger already holds.
   - The Mac's memory budget: its memory, minus what Docker reports, minus 4 GiB for macOS. Each VM costs its guest memory plus about 1 GiB of host overhead.
+    - `macos-vm status`, `prepare` and `drive open` subtract Docker's memory as the runner does, and say so when Docker reports none.
   - The Mac's free disk, less what running VMs have reserved and a floor, divided by one run's disk reservation.
 - The runner's declared totals (`--total-memory`, `--total-cpu`) do not enter `max`. They bound what the organisation lets the runner's runs hold, so a run they hold back waits. A total cannot pass the memory Docker reports, and a per-run limit cannot pass its total.
 - To run two VMs, lower Docker's memory allowance in its settings. On a 32 GiB Mac, Docker at 20 GiB leaves a budget of 8 GiB, enough for one guest; at 12 GiB it leaves 16, as in the first row below.
@@ -43,7 +44,11 @@
 ## Disk
 
 - Preparing needs about 81 GiB free (the 25 GiB restore image, the 50 GiB base disk, 1 GiB extra and the 5 GiB floor). Starting a VM reserves its disk's logical size plus 1 GiB (51 GiB), and needs that much free plus a 5 GiB floor. A second VM therefore needs about 107 GiB free when it starts.
-- The reservation bounds each VM's growth on the live volume, because a clone's private blocks cannot pass the disk's logical size.
+- **Disk drives.** A run with a writable [disk drive](macos-vm-use.md#drives) also reserves what the drive can still grow by: its size, less what its image already takes up.
+  - With a new 64 GiB drive, a run reserves 115 GiB and needs 120 GiB free. A start with less is refused, with the GB reserved and the GB free.
+  - `max` counts VMs with no drive, so such a run can be refused while the Mac still offers room.
+  - `wardyn-runnerd drive open` reserves only its VM's 51 GiB, so a short Mac can still copy files off a drive.
+- The reservation bounds each run's growth on the live volume: a clone's private blocks cannot pass the disk's logical size, and a drive's image cannot pass the drive's.
 - **What it does not bound.** Space held by the Mac's own APFS snapshots, such as Time Machine's hourly local snapshots, is outside the reservation.
   - While a snapshot keeps a clone's earlier blocks, rewriting them uses new space, and a deleted run's blocks stay allocated until the snapshot goes.
   - So with local snapshots, macOS VMs can use more disk than they reserved. Each start reads the live free space, so space a snapshot holds counts against the next VM.
@@ -57,6 +62,7 @@
 - With FileVault on, automatic login is off. After a restart, the Mac offers no macOS VMs until someone logs in.
 - A logout ends that login's runner and its VMs with the session. A restart ends every VM, and the runs end as sandbox lost.
 - A package upgrade does not stop a running VM. The new runner adopts it, or ends it cleanly with a reason if it cannot speak the helper's protocol.
+- **Turning macOS VMs off.** This, or a failed start-up check, refuses new VMs only: the restarted runner still reports and ends the VMs it started before. While it can't read the ledger, no end is reported as done; it is asked again. A run whose own files can't be read stays unknown, never stopped, until its VM is known gone.
 
 ## The shared ledger
 
@@ -103,7 +109,8 @@
   - If a person never logs in again, their small ledger files and their run directories stay.
   - An admin removes them as root: the files under `/Users/Shared/Wardyn/macos-vm-admission`, that person's `/Users/Shared/Wardyn/sock/u<uid>/`, and `runs/` under `~/Library/Application Support/Wardyn/macos-vm.noindex/` in that person's home.
   - A root cleanup service is not in this release.
-- **Files only their owner clears.** A file that does not parse is damage, since the ledger's own writes never leave one. It counts as a live VM, after a restart too, until it is removed. So does a leaked slot that an earlier release recorded, since nothing proves its boot ended.
+- **Files only their owner clears.** A file that does not parse is damage, since the ledger's own writes never leave one. It counts as a live VM the size of the next one, after a restart too, until it is removed.
+  - The run it belongs to isn't reported as ended meanwhile. So does a leaked slot that an earlier release recorded, since nothing proves its boot ended.
   - First check that no macOS VM or helper of that user runs: `ps -U <user> -o pid,comm | grep -E 'Virtualization|wardyn-macvm'` prints nothing. Quit Docker Desktop first, since its Linux VM is a Virtualization process too.
   - Only then does the file's owner, or root, delete it from `/Users/Shared/Wardyn/macos-vm-admission`.
 - **A leaked slot.** Apple's framework can hold a VM slot after a VM ended. The runner then lowers `max` by one and reports that the Mac needs a restart. A restart is the only recovery reported.

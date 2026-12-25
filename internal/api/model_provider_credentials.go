@@ -115,13 +115,10 @@ const keyDoorSaveUnavailable = "Wardyn couldn't reach the service that stores cr
 // ownSecret reads name from owner's OWN namespace and never the operator's.
 // Store.For(owner).Get FALLS BACK to the operator's row by contract, so the
 // obvious one-liner would serve an admin's credential to a person who stored
-// none; List-then-Get is what refuses that. No owner, or a read inside the
+// none. The List answers absent without opening a value, and the Get runs under
+// secretstore.GrantRead(ctx, true), which takes the fallback away. No owner, or a read inside the
 // no-credential member preview, is absent. found=false with a nil error is
 // "not stored"; any other store failure is returned, never read as absent.
-//
-// Ceiling: a row deleted between the List and the Get reads the operator's
-// row of that name. For a wardyn-provider-* name there is none to read — every
-// write door refuses those names in the operator namespace.
 func (s *Server) ownSecret(ctx context.Context, owner, name string) ([]byte, bool, error) {
 	if s.cfg.Secrets == nil || owner == "" || previewHidesOwnCredential(ctx) {
 		return nil, false, nil
@@ -134,7 +131,8 @@ func (s *Server) ownSecret(ctx context.Context, owner, name string) ([]byte, boo
 	if !slices.Contains(own, name) {
 		return nil, false, nil
 	}
-	raw, err := st.Get(ctx, name)
+	readCtx, _ := secretstore.GrantRead(ctx, true) // own row only, even when it is deleted after the List
+	raw, err := st.Get(readCtx, name)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return nil, false, nil
 	}
@@ -263,7 +261,7 @@ func (s *Server) handlePutProviderCredential(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body putSecretRequest
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &body, false); err != nil {
+	if err := types.DecodeOneJSON(cappedBody(w, r, maxJSONBody), &body, false); err != nil {
 		writeErrorReason(w, http.StatusBadRequest, reasonModelProviderCredentialBodyInvalid, mpcBody)
 		return
 	}

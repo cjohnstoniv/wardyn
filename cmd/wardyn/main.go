@@ -252,8 +252,8 @@ type sessionState struct {
 }
 
 // resolve loads the stored sign-in for serverURL: the item is looked up by that URL alone, so it is only
-// ever sent to the organisation it was made for. A renewal cut short by ctx still leaves the item it read
-// and its session as the command's, so a later request renews it.
+// ever sent to the organisation it was made for. A renewal ctx ends before it is sent still leaves the item it
+// read and its session as the command's, so a later request renews it.
 func (st *sessionState) resolve(ctx context.Context, serverURL string) {
 	st.once.Do(func() {
 		origin, err := cliprofile.Normalize(serverURL)
@@ -284,8 +284,9 @@ func (st *sessionState) reset() {
 // stays ended. origin is the sign-in's organisation, "" when none was stored as the command started. A
 // renewal keeps the session the command started with (pin): once that session is signed out or replaced,
 // err is a *sessionRefusal wrapping errSessionChanged for this and every later request, and the
-// replacement's token is never used. A store that cannot be read refuses this request only. A renewal cut
-// short by ctx returns ctx's error for this request only, so it is not sent, and nothing is stored or latched.
+// replacement's token is never used. A store that cannot be read refuses this request only. A context that ends
+// during a renewal returns ctx's error for this request only, so it is not sent and nothing is latched: a wait
+// for the lock stops there, while a refresh already sent runs to its answer and is stored.
 func (st *sessionState) bearer(ctx context.Context) (token, origin string, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -305,7 +306,7 @@ func (st *sessionState) bearer(ctx context.Context) (token, origin string, err e
 		st.refused = &sessionRefusal{err}
 		return "", st.s.origin, st.refused
 	case err != nil && ctx.Err() != nil:
-		// The request's own context ended while it waited for the renewal lock or for the refresh: refuse it
+		// The request's own context ended while it waited for the renewal lock, or before a refresh that failed: refuse it
 		// rather than send it with no bearer, and keep the state so a later request tries the renewal again.
 		return "", st.s.origin, ctx.Err()
 	case err != nil && (s.kind == "" || s.item.SessionID != st.pin):

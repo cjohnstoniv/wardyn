@@ -79,7 +79,7 @@ function key lists its arguments, and its string shows each one as `{name}`.
 | `F_ROUTE_OUT(gate)` | `{gate} → outside` |
 | `F_ROUTE_UNIT` | `org exit → outside (route not shown)` |
 | `F_USED_BY` | `Roads in` |
-| `F_USED_BY_ROAD(building, weight)` | `{building} ×{weight}` |
+| `F_USED_BY_ROAD(building, weight)` | `{building} ({weight} allowed)` |
 | `F_USED_BY_NONE` | `none` |
 | `F_LIVE` | `Live` |
 | `F_HOLDS` | `Holds` |

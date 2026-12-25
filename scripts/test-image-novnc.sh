@@ -14,7 +14,9 @@
 #   L2. no variable: it listens on 6080, and still nothing on 5900; a value that is
 #       not a port (abc, 0, 65536) exits 2 and starts nothing;
 #   L4. a TCP connect to 5900 is refused, the unix socket answers the RFB
-#       banner, and a WebSocket through the declared port reaches it.
+#       banner, and a WebSocket through the declared port reaches it;
+#   L5. a viewer whose pixel format says depth 24 at 8 bits per pixel gets whole screens
+#       and the server lives (CVE-2026-157866, patched in the Dockerfile).
 #
 # Usage: scripts/test-image-novnc.sh   (exit 0 = PASS, non-zero = FAIL)
 #   IMAGE (default wardyn/agent-novnc:local), DOCKER_HOST (default the
@@ -112,6 +114,63 @@ PY
 )
 [ "$WS" = "101 RFB 1B58" ] || fail "L4: a WebSocket on 7000 answered '$WS', want '101 RFB 1B58' (the LISTEN set with x11vnc running is only 7000)"
 pass "L4: 5900 and 6080 refuse; the unix socket answers RFB 003.008; noVNC serves its page on 7000"
+
+# L5: three full screens in Tight encoding at 8 bits per pixel, depth 24. Unpatched, the encoder overflows its heap.
+TIGHT=$(docker exec -i -u 1000:1000 wardyn-novnc-gate-l1-$$ timeout 40 python3 - <<'PY' 2>&1 || true
+import os, socket, struct
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(10)
+s.connect(f"/tmp/wardyn-novnc-{os.getuid()}/vnc.sock")
+def rd(n):
+    b = b""
+    while len(b) < n:
+        d = s.recv(n - len(b))
+        if not d:
+            raise SystemExit("closed")
+        b += d
+    return b
+rd(12); s.sendall(b"RFB 003.008\n"); rd(rd(1)[0]); s.sendall(b"\x01"); rd(4); s.sendall(b"\x01")
+w, h = struct.unpack(">HH", rd(4)); rd(16); rd(struct.unpack(">I", rd(4))[0])
+s.sendall(struct.pack(">BxxxBBBBHHHBBBxxx", 0, 8, 24, 0, 1, 255, 255, 255, 16, 8, 0) + struct.pack(">BxHi", 2, 1, 7))
+def length():
+    v = 0
+    for i in range(3):
+        b = rd(1)[0]
+        v |= (b & (0x7F if i < 2 else 0xFF)) << (7 * i)
+        if not b & 0x80:
+            break
+    return v
+rects = 0
+for _ in range(3):
+    s.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
+    kind, n = struct.unpack(">BxH", rd(4))
+    if kind != 0:
+        raise SystemExit(f"message {kind}")
+    for _ in range(n):
+        _, _, rw, rh, enc = struct.unpack(">HHHHi", rd(12))
+        if enc == -224:  # LastRect
+            break
+        if enc != 7:
+            raise SystemExit(f"encoding {enc}")
+        rects += 1
+        c = rd(1)[0] >> 4
+        if c == 8:  # one colour
+            rd(1)
+            continue
+        size = rw * rh
+        if c == 9:  # JPEG
+            rd(length())
+            continue
+        if c & 4 and rd(1)[0] == 1:  # palette
+            colours = rd(1)[0] + 1
+            rd(colours)
+            size = (rw + 7) // 8 * rh if colours == 2 else size
+        rd(size if size < 12 else length())
+print("ok" if rects >= 3 else f"{rects} rects")
+PY
+)
+[ "$TIGHT" = ok ] || fail "L5: an 8 bpp, depth 24 viewer got '$TIGHT', want three whole screens (libvncserver1 without the CVE-2026-157866 patches?)"
+pass "L5: an 8 bpp, depth 24 viewer gets whole screens"
 
 # L2: no variable keeps 6080, with nothing on 5900.
 start wardyn-novnc-gate-l2-$$

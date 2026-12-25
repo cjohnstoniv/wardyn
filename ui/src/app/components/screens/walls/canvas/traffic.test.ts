@@ -40,10 +40,11 @@ const body = (): RunWalls => ({
   counters: { ...counters, tool_rule: 0, control: 0, config: 0, late: 0 },
 });
 
-const beat = (samples: { id: string; class: string; host?: string }[], allowed = 0): WallsFrame => ({
+// A beat with allowed traffic samples it on `host`, as the stream does.
+const beat = (samples: { id: string; class: string; host?: string }[], allowed = 0, host = "api.github.com"): WallsFrame => ({
   t: aheadByHours(-2),
   window_ms: 1000,
-  runs: [{ run_id: RUN, counters: { ...counters, allowed }, hosts: [], samples }],
+  runs: [{ run_id: RUN, counters: { ...counters, allowed }, hosts: [], samples: allowed ? [...samples, { id: "ok", class: "allowed", host }] : samples }],
 });
 
 const refused = (n: number): Impact => ({ id: `r${n}`, class: "refused", tone: "danger", anchor: "door", label: C.REFUSED, idn: false, at: Date.now() });
@@ -202,7 +203,7 @@ const comets = (g: Object3D): InstancedMesh[] => g.children.filter((o): o is Ins
 const arrowsOf = (g: Object3D): InstancedMesh[] => g.children.filter((o): o is InstancedMesh => o instanceof InstancedMesh && o.userData.kind === "arrows");
 const livePaths = (n: number) => {
   const many = { ...body(), paths: Array.from({ length: n }, (_, i) => ({ entry: `h${i}.example`, kind: "host" as const })) };
-  return applyFrame(buildRunModel(many), beat([], 1), Date.now()).scene;
+  return applyFrame(buildRunModel(many), beat([], 1, "h0.example"), Date.now()).scene;
 };
 const unitScene = (): RunScene =>
   buildUnitRunModel(
@@ -333,6 +334,52 @@ describe("walls comets", () => {
       expect(m.frustumCulled, m.name).toBe(false);
       expect(m.material, m.name).toBe(materialFor(m.userData.tone, "glow"));
     }
+  });
+
+  it("#4452: a comet runs only on a path a sample showed allowed traffic on, and a refusals-only beat keeps them", () => {
+    const quietExit = { path: "quiet.example", route: "direct" as const, gate: "direct", hairpin: false };
+    const two = { ...body(), paths: [...body().paths, { entry: "quiet.example", kind: "host" as const }], exits: [...body().exits!, quietExit] };
+    const t0 = Date.now();
+    const busy = applyFrame(buildRunModel(two), beat([], 1000), t0).scene;
+    expect(sceneLayout(busy).lines.filter((l) => l.comets)).toHaveLength(2);
+    expect(busy.live!.sampled).toContain("path:api.github.com");
+    expect(busy.live!.sampled).not.toContain("path:quiet.example");
+    const flooded = applyFrame(busy, beat([{ id: "r", class: "refused", host: "quiet.example" }], 0), t0).scene;
+    expect(flooded.live!.sampled).toEqual(busy.live!.sampled);
+    // Traffic with no allowed sample yet moves nothing.
+    const none = { ...busy, live: { ...busy.live!, sampled: [] } };
+    const traffic = createTraffic();
+    traffic.update(none, t0, true);
+    expect(traffic.update(none, t0 + 1000, true)).toBe(false);
+    expect(traffic.budget).toBe(COMET_BUDGET);
+  });
+
+  it("a sample finds its line by host and port, however the entry is spelled, and an allowed host with no line moves nothing", () => {
+    const entries = ["Files.Example.org:443", "web.example:80", "api.example.:8443", `${"long-label.".repeat(8)}example`, "[2001:db8::1]:8443", "2001:db8::1:8443", "[2001:DB8:0:0::2]:8443", "[::ffff:192.0.2.7]:8443"];
+    const spelled = {
+      ...body(),
+      paths: [...body().paths, ...entries.map((entry) => ({ entry, kind: "host" as const }))],
+      exits: [...body().exits!, ...entries.map((path) => ({ path, route: "direct" as const, gate: "direct", hairpin: false }))],
+    };
+    const t0 = Date.now();
+    const on = (host: string, port: number, from = buildRunModel(spelled)) => {
+      const frame = beat([]);
+      frame.runs[0].samples = [{ id: `${host}:${port}`, class: "allowed", host, port }];
+      return applyFrame(from, frame, t0).scene;
+    };
+    const first = on("api.github.com", 443);
+    expect(first.live!.sampled).toContain("path:api.github.com");
+    expect(on("files.example.org", 443, first).live!.sampled).toEqual(["exit:Files.Example.org:443", "path:Files.Example.org:443"]);
+    expect(on("web.example", 80, first).live!.sampled).toEqual(["exit:web.example:80", "path:web.example:80"]);
+    expect(on("api.example", 8443, first).live!.sampled).toEqual(["exit:api.example.:8443", "path:api.example.:8443"]);
+    expect(on("api.example", 443, first).live!.sampled).toEqual([]);
+    expect(on(entries[3], 443, first).live!.sampled).toHaveLength(2);
+    expect(on("new.example", 443, first).live!.sampled).toEqual([]);
+    // Port 8443 of one address, and another address that ends in 8443, on the default port.
+    expect(on("2001:db8::1", 8443, first).live!.sampled).toEqual(["exit:[2001:db8::1]:8443", "path:[2001:db8::1]:8443"]);
+    expect(on("2001:db8::1:8443", 443, first).live!.sampled).toEqual(["exit:2001:db8::1:8443", "path:2001:db8::1:8443"]);
+    expect(on("2001:db8::2", 8443, first).live!.sampled).toHaveLength(2);
+    expect(on("192.0.2.7", 8443, first).live!.sampled).toHaveLength(2);
   });
 
   it("walls comets 5: the unit view has no danger or warning mesh, in the traffic or the paths", () => {

@@ -540,8 +540,13 @@ func (b *keyBudget) hit() bool {
 }
 
 // addNeed appends a raw (unvalidated) SecretNeed, respecting the collection
-// bound. Returns false when the per-scan bound is hit.
+// bound. A name seen again with the same kind takes no more room; it is required
+// if any sighting is. Returns false when the per-scan bound is hit.
 func addNeed(facts *ScanFacts, name, kind string, optional bool) bool {
+	if i := slices.IndexFunc(facts.SecretRequirements, func(n SecretNeed) bool { return n.Name == name && n.Kind == kind }); i >= 0 {
+		facts.SecretRequirements[i].Optional = facts.SecretRequirements[i].Optional && optional
+		return true
+	}
 	if len(facts.SecretRequirements) >= maxSecretNeeds*collectSlack {
 		return false
 	}

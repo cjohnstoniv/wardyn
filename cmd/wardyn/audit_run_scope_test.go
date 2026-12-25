@@ -101,3 +101,31 @@ func TestAuditEmptyTrailOnARealRunStillSucceeds(t *testing.T) {
 		}
 	}
 }
+
+// TestAuditOfADeletedRunShowsItsHistory: the server still answers a deleted run's trail, so a 404 on the run alone
+// must not hide it. A live tail has nothing to follow and keeps the refusal.
+func TestAuditOfADeletedRunShowsItsHistory(t *testing.T) {
+	id := uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/audit" {
+			_, _ = w.Write([]byte(`[{"id":"` + uuid.NewString() + `","action":"run.complete","outcome":"success"}]`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"run not found"}`))
+	}))
+	t.Cleanup(srv.Close)
+	for _, args := range [][]string{
+		{"audit", id.String()},
+		{"audit", id.String(), "--json"},
+		{"run", "logs", id.String(), "--follow=false"},
+	} {
+		if err := runAuditCmd(t, srv.URL, args...); err != nil {
+			t.Errorf("%v: refused although the history was served: %v", args, err)
+		}
+	}
+	if err := runAuditCmd(t, srv.URL, "run", "logs", id.String()); exitCodeFor(err) != 3 {
+		t.Errorf("following a deleted run answered %v, want not found", err)
+	}
+}

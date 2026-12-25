@@ -49,6 +49,7 @@
   - To turn control on, run `wardyn-runnerd macos-vm edit-base`, turn on Screen Sharing with "VNC viewers may control screen with password" in the guest, then close the window. On a macOS 26 base the desktop stays view only even so ([#3901](https://github.com/cjohnstoniv/wardyn/issues/3901)).
 - **Newer macOS.** Wardyn does not tell you that Apple has a newer image, but `status` shows when the base was prepared and this Mac's macOS beside it. To move to a newer one, run `wardyn-runnerd macos-vm prepare --new-image` with the per-run flags; a plain `prepare` keeps a ready base and says there is nothing to prepare.
   - The new base is built beside the old one, which runs keep using until the new one is ready. Then the old one is replaced and deleted.
+  - Meanwhile `status` shows the ready base and, on its own line, how far the new one is. If the new one failed, that line says why.
   - A re-prepare holds one of the two slots while it runs.
 - **Stopping stage 2.** Stopping a stage-2 boot, preparing's or a tools update's, through its control socket ends it at any point, even partway through an install.
   - Calls in flight to the guest are cancelled, the VM is stopped and its socket folder is removed. The stop returns only after that.
@@ -110,9 +111,7 @@
    - A certificate that still reads `not_trusted` is listed in the Terminal where you started `edit-base`, with its name, subject, SHA-256 and the exact trust command.
      - Click Trust the list's CAs in the window. It opens Terminal in the guest with one such command per certificate not yet trusted. Each asks for the code, then macOS shows a dialog: enter `wardyn-admin` and the code.
      - Check each subject and SHA-256 and confirm macOS's prompt. One already trusted or listed twice is not asked for. With nothing to trust the button does nothing and says so.
-   - **Rosetta is off unless you press Install Rosetta**, for Intel-only tools. It runs Apple's installer in the guest through the prep proxy ([The prep proxy](#the-prep-proxy)).
-     - A TLS-inspecting proxy must exempt Apple's hosts (Apple support article 101555).
-     - From macOS 26.4, an Intel app's first launch shows an end-of-Rosetta notice. macOS 27 is the last release with full Rosetta.
+   - **Rosetta cannot be installed in this window yet.** Install Rosetta runs Apple's installer in the guest, but the window's only network lets nothing out ([the prep proxy](#the-prep-proxy) serves stage 2, not this window), so it answers "Rosetta was not installed". Intel-only tools do not run in the base.
    - **FileVault stays off.** The window and the recheck warn when it reads on. Turn it off in System Settings > Privacy & Security. The base is kept either way.
 5. Leave Remote Login off and add no accounts. When you are done, close the window: the guest shuts down with no dialog. If macOS still asks, click Shut Down. The window closes once the guest has shut down.
 

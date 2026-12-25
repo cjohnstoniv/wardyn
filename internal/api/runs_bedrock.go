@@ -179,11 +179,9 @@ type bedrockAuth struct {
 	// a resolve mid-run compares against the region this run was authored with
 	// rather than whatever the provider says later.
 	ssoRegion string
-	// ssoProxyInject is PHASE B: the captured SSO access token is injected by the
-	// proxy on portal.sso instead of being written into the sandbox
-	// (WARDYN_AWS_SSO_PROXY_INJECT). Read ONCE at dispatch and carried, so a
-	// running sandbox never changes lane under the operator's flip. False =
-	// unchanged, byte for byte.
+	// ssoProxyInject: the captured SSO access token is injected by the proxy on
+	// portal.sso instead of being written into the sandbox. Always true on a
+	// server that booted (Config.AWSSSOProxyInject); only tests build it false.
 	ssoProxyInject bool
 	// sigv4Hosts are the hosts the proxy re-signs for this lane (WARDYN_AWS_SIGV4_AT_PROXY);
 	// nil when it does not, which is every lane while the switch is off.
@@ -376,10 +374,10 @@ func awsSSOLoginConfigFileContents(startURL, region string) string {
 // aws-sdk-js-v3 refreshes within 5 minutes of expiry, which awsSSORefreshSkew (10 min) keeps a fresh run out of; botocore does
 // not throw on their absence (checked against botocore 1.43.93) and raises only once the token has EXPIRED, so an outlived run fails
 // visibly at its first model call. A blob with NO refresh token keeps today's bytes exactly.
-// proxyInjected is PHASE B (WARDYN_AWS_SSO_PROXY_INJECT): when true the real access token never reaches the sandbox. The file carries
-// the inert awsSSOPlaceholderToken and an expiry far enough out that the SDK never refreshes; the proxy sets the real token as
-// x-amz-sso_bearer_token on that one portal host. The start URL and region stay (neither is a credential); with the switch off the
-// bytes are unchanged, byte for byte.
+// proxyInjected is true on every server that booted (Config.AWSSSOProxyInject): the real access token never reaches the sandbox. The
+// file carries the inert awsSSOPlaceholderToken and an expiry far enough out that the SDK never refreshes; the proxy sets the real
+// token as x-amz-sso_bearer_token on that one portal host. The start URL and region stay (neither is a credential). False is the
+// retired off mode, which only tests build.
 func awsSSOCacheFileContents(b awsSSOBlob, proxyInjected bool) string {
 	accessToken, expiresAt := b.AccessToken, b.ExpiresAt.UTC()
 	if proxyInjected {
@@ -420,7 +418,7 @@ func awsSSOCacheFileContents(b awsSSOBlob, proxyInjected bool) string {
 }
 
 // awsSSOCacheSecrets lists the secrets awsSSOCacheFileContents writes into the
-// sandbox for b when the proxy lane is off: the access token, and the client
+// sandbox for b in the retired off mode: the access token, and the client
 // secret where the registration fields are not withheld.
 func awsSSOCacheSecrets(b awsSSOBlob) [][]byte {
 	out := [][]byte{[]byte(b.AccessToken)}
@@ -502,13 +500,10 @@ func (s *Server) stageAWSSSOFiles(env map[string]string, config string, blob aws
 func (s *Server) bedrockSSOAuth(ctx context.Context, runID uuid.UUID, blob awsSSOBlob, sso awsSSOScope, env map[string]string, hosts []string,
 	gw *proxy.AWSSigV4Gateway,
 ) bedrockAuth {
-	// Phase B: with WARDYN_AWS_SSO_PROXY_INJECT on, the cache file
-	// carries an inert placeholder and the real access token is injected
-	// on the wire at portal.sso by the proxy. The switch is read ONCE,
-	// here, at dispatch: a run already dispatched keeps the lane it was
-	// authored with (its placeholder cache, its grant and its MITM entry)
-	// until it ends, so flipping the switch is a change to NEW dispatches
-	// and never a change under a running sandbox.
+	// The cache file carries an inert placeholder, and the proxy injects the
+	// real access token on the wire at portal.sso. There is no switch back:
+	// wardynd refuses to boot with WARDYN_AWS_SSO_PROXY_INJECT off, so false
+	// here is the retired mode, which only tests build.
 	proxyInjected := s.cfg.AWSSSOProxyInject
 	// Recorded before anything is staged, and an error is carried on the
 	// result: the dispatch that built it refuses the run rather than start it

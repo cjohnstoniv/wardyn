@@ -20,7 +20,7 @@ The equivalent API body (POST `/api/v1/runs`):
 ```
 
 - **Unlike `--repo`, `--devcontainer-repo` takes a full clone URL verbatim — it does NOT expand a bare `<org>/<repo>` slug.**
-  - `req.DevcontainerRepo` reaches `BuildDevcontainer` unmodified ([`internal/api/runs_create.go`](../internal/api/runs_create.go)), and `validateBuildInput` ([`internal/envbuild/builder.go`](../internal/envbuild/builder.go)) then rejects anything that does not start with `https://` or `git://` (see "[Build sandbox](#build-sandbox-untrusted-build-code)" below).
+  - `req.DevcontainerRepo` reaches `BuildDevcontainer` unmodified ([`internal/api/runs_create.go`](../internal/api/runs_create.go)), and `validateBuildInput` ([`internal/envbuild/builder.go`](../internal/envbuild/builder.go)) then rejects anything that does not start with `https://` (see "[Build sandbox](#build-sandbox-untrusted-build-code)" below).
   - So a bare slug like `org/env-repo` fails at build time with "RepoURL scheme not allowed", not a silent fallback.
   - This is a real gap from `--repo`'s own slug-expansion (`repoCloneURL`); pass the full URL until it closes.
 - `--devcontainer-repo` is mutually exclusive with `--image` (BYOI), which the server enforces with a 400.
@@ -57,11 +57,14 @@ no envbuilder stage at all.
 
 - CacheRepo is one field on a long-lived Builder, shared by every build the process runs.
 - Stage 1 does not push to that bare repo (which resolves to the shared `:latest`).
-- Each call to Build/BuildFromDevcontainerFiles mints a random per-build tag (`Builder.newPushRef`) and tells envbuilder to push there instead (`ENVBUILDER_CACHE_REPO=<CacheRepo>:<tag>`), and stage 2 pulls that SAME exact tag back (`Builder.pushedBaseRef`).
-- Two workspaces building at once therefore never resolve each other's push.
-- Without this, a workspace-B push landing between workspace A's envbuilder push and finalize pull would get silently pulled and permanently tagged as workspace A's image.
-  - (confinement bypass; finalizeImage's fetch-fresh pull has no re-validation step to catch the swap).
-- No serialization is needed — each build's destination is unambiguous by construction — so this preserves full build concurrency.
+- Each call to Build/BuildFromDevcontainerFiles mints a random per-build tag (`Builder.newPushRef`) and tells envbuilder to push there instead (`ENVBUILDER_CACHE_REPO=<CacheRepo>:<tag>`).
+- Two workspaces building at once therefore never overwrite each other's push, and no serialization is needed.
+
+**The image is pulled back by digest, not by tag.**
+
+- Every build that can push to the registry can also move any tag in it, so a tag does not prove what a build pushed.
+- Stage 2 reads the digest from the build container's own log (`Pushed <repository>@sha256:…`, `Builder.pushedDigest`) and pulls exactly that image.
+- A log that names no digest fails the build. Keep the default envbuilder image and a Docker log driver that `docker logs` can read; the `none` driver does not work.
 
 ## Reusing a per-run build
 
@@ -72,6 +75,7 @@ A run that names an image (`--image`) has no workspace to keep its image on. It 
 | Image wrap | the base image's ID (inspected every run), the wrap recipe and every file in the runner-tools directory | the same creator wraps a base with the same ID again |
 
 - The image is tagged `wardyn-byoi/reuse:<key>` and labelled with its key. Wardyn reuses it only while the server that built it keeps running. After a restart the first run for each base wraps again, and an image found under a reuse tag that this server did not build is built over, not used.
+- Wardyn refuses to pull `wardyn-byoi/`, `wardyn-devcontainer/` and `wardyn-workspace/`, its own local tags (`dockerutil.PullImage`). An image published under one of those names on Docker Hub is never used, so nobody has to hold them.
 - Reuse is per creator, the run's `created_by`. Runs started with the admin token share one creator, and so do the runs of one service identity; another creator's run builds its own copy.
 - A wrap still inspects its base and refuses an ONBUILD trigger on every run. When image admission is on, it still checks the base when the run is created.
 - A devcontainer repository build (`--devcontainer-repo`) is not reused: it builds on every run, under the run's own tag.
@@ -152,7 +156,7 @@ wardyn workspace build <workspace-id> --refresh
 - **Local-only base.** A base that exists only on this host has no registry copy to pull, so its refresh always fails; build without a refresh to wrap the local image.
 - **Build, then swap.** The new image builds under its own tag. The workspace row moves to it only if it still names the image the requester saw (a compare-and-swap in `commitBuiltImage`).
 - **Swap applied.** The old image is removed (`removeStaleImage`). One that a container uses, or that a run launch on this server selected and has not yet started from, is kept until removed by hand.
-- **Swap lost.** Another build replaced the image first. The refresh removes its own tag and reports `failed`, with Detail `superseded: another build replaced this workspace's image while the refresh ran` (`supersededDetail`). A plain build from the build button that loses the swap does the same.
+- **Swap lost.** Another build replaced the image first, or the workspace changed owner. The refresh removes its own tag and reports `failed`, with Detail `superseded: another build replaced this workspace's image, or it changed owner, while the refresh ran` (`supersededDetail`). A plain build from the build button that loses the swap does the same.
 - **Swap lost at a run's launch.** The run uses the image its launch built, so that image keeps its tag; remove it by hand once the run has ended.
 - **Build failure.** The kept image and its record stay, and `GET …/build` reports `failed`.
 - **Swap write failed.** The refresh reports `failed` and the new image keeps its tag: the write may have landed, so the workspace may name it.
@@ -244,17 +248,18 @@ Builder applies, by default:
   - Residual: the check is a substring match, so a daemon that words a discard differently fails open; swap ("Memory limited without swap.") is not checked.
   - An optional StorageOpt "size" cap (WARDYN_ENVBUILD_MAX_CONTEXT_MB) bounds the build's writable layer where the storage driver supports per-container quotas.
 - Input validation:
-  - a git-URL scheme allowlist (only https:// and git://; file://, ssh://, scp-like, and ext::/<helper>:: transports are rejected). `git://` is neither encrypted nor authenticated, so anyone on the network path can replace what a clone over it returns: use `https://`.
+  - a git-URL scheme allowlist (only https://; git://, file://, ssh://, scp-like, and ext::/<helper>:: transports are rejected). `git://` is refused because it is neither encrypted nor authenticated: anyone on the network path could replace what the build runs.
   - length bounds on all inputs, and the refusal of any named ref or devcontainer path, which the pinned builder honours neither of.
 
 ## Residual (NOT fully closed)
 
 In the envbuilder-as-container model the untrusted RUN/feature/onCreate steps
-still execute inside the build container's namespaces. Two gaps remain:
+still execute inside the build container's namespaces. Three gaps remain:
 
 - Network: envbuilder needs the network to clone, to pull base images, and to PUSH the built image to the cache registry.
   - So a *functional* build requires opting BuildNetwork into a network — at which point the RUN steps share that same network.
   - Isolating RUN-step egress from the clone/pull/push traffic requires a BuildKit-style builder that applies --network=none to RUN only (future).
+- Registry: the compose registry has no authentication, so a build can read every image still in it, and can delete or overwrite another build's tag. An overwritten tag is not used; a deleted image fails that other build.
 - The build context is the repo envbuilder clones itself, so it cannot be measured or symlink-resolved on the host before the build.
   - The size bound is enforced at runtime via StorageOpt rather than pre-clone.
 
@@ -268,7 +273,7 @@ still execute inside the build container's namespaces. Two gaps remain:
   - See "Concurrent builds get their own push ref" above.
   - If a registry ever fails to expose the final push at the exact ref Wardyn told envbuilder to use, WARDYN_ENVBUILD_PUSHED_REF overrides the REPOSITORY ADDRESS the finalize stage pulls from
   - (e.g. a host-loopback path to a registry the build container reaches by service name — the compose stack's own use).
-  - The per-build tag is still appended on top of that override, so it never reintroduces one shared ref across builds.
+  - The pushed digest is still appended on top of that override.
   - See Builder.pushedBaseRef.
   - After each build wardynd deletes that per-build tag from the registry, at CacheRepo's address or the override's (best effort: a registry that needs credentials keeps it).
   - Deleting a tag frees no disk. Reclaim it with the registry's own collector, while no build runs: `docker compose exec registry registry garbage-collect --delete-untagged /etc/distribution/config.yml`.

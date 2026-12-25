@@ -14,7 +14,8 @@ import (
 
 // features.machine_snapshots: snapshots, forks and warm pools of Linux VM sandboxes. This file holds the key's
 // validate and its readers. It registers nothing: the key registers once snapshots work end to end, and until then
-// it reads off and cannot be turned on or set.
+// it reads off and cannot be turned on or set. Before it registers, eraseMachineSnapshotsOf must delete a person's
+// layers on their runners; today it only fails the erasure while one is left.
 
 // The bounds of the key's settings. A zero max_per_person or idle_days reads the default.
 const (

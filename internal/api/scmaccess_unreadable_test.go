@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/adoscope"
 )
 
 // A read the git_credential gate needs that FAILS is a daemon fault: 503
@@ -124,6 +126,8 @@ func TestADOCaptureScopes(t *testing.T) {
 	}{
 		{"vso.work offline_access vso.code", []string{"vso.code", "vso.work"}},
 		{"vso.code\topenid", []string{"vso.code"}},
+		{adoscope.ResourceID + "/vso.code https://app.vssps.visualstudio.com/vso.work", []string{"vso.code", "vso.work"}},
+		{"https://example.com/vso.code", nil},
 		{"offline_access openid", nil},
 		{"", nil},
 	}

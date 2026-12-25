@@ -140,8 +140,8 @@ func TestRunSchedules_DueSkipsPaused_PG(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if ok, err := pg.PauseRunSchedule(ctx, paused.ID, "by_owner", now); err != nil || !ok {
-		t.Fatalf("pause = %v %v", ok, err)
+	if row, ok, err := pg.PauseRunSchedule(ctx, paused.ID, "by_owner", now); err != nil || !ok || row.ID != paused.ID || row.PausedAt == nil || row.PausedReason != "by_owner" {
+		t.Fatalf("pause = %+v %v %v, want the paused row", row, ok, err)
 	}
 	got, err := pg.DueRunSchedules(ctx, now, time.Time{}, uuid.Nil, 50)
 	if err != nil {
@@ -230,7 +230,7 @@ func TestRunSchedules_DueWithFreshTakesNewRowsBehindTheKey_PG(t *testing.T) {
 	ahead := row("sub-ahead", now.Add(90*time.Second), now.Add(-time.Hour))
 	row("sub-late", now.Add(time.Hour), now) // fresh, but not due
 	paused := row("sub-paused", now.Add(20*time.Second), now)
-	if _, err := pg.PauseRunSchedule(ctx, paused.ID, "by_owner", now); err != nil {
+	if _, _, err := pg.PauseRunSchedule(ctx, paused.ID, "by_owner", now); err != nil {
 		t.Fatal(err)
 	}
 	got, err := pg.DueRunSchedulesWithFresh(ctx, now.Add(2*time.Minute), key.NextAt, key.ID, since, 50)
@@ -272,7 +272,7 @@ func TestRunSchedules_RecordIsFencedOnTheAuthorityRead_PG(t *testing.T) {
 		return got // its authority time as stored
 	}
 	pause := func(sc store.RunSchedule, reason string, at time.Time) {
-		if ok, err := pg.PauseRunSchedule(ctx, sc.ID, reason, at); err != nil || !ok {
+		if _, ok, err := pg.PauseRunSchedule(ctx, sc.ID, reason, at); err != nil || !ok {
 			t.Fatalf("pause %s: %v, %v", sc.Owner, ok, err)
 		}
 	}
@@ -377,7 +377,7 @@ func TestRunSchedules_OwedRecordTakesItsNextFromTheLockedRow_PG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := pg.PauseRunSchedule(ctx, sc.ID, "by_owner", slot); err != nil || !ok {
+	if _, ok, err := pg.PauseRunSchedule(ctx, sc.ID, "by_owner", slot); err != nil || !ok {
 		t.Fatalf("pause: %v, %v", ok, err)
 	}
 	resumedAt := time.Now().UTC().Truncate(time.Microsecond)
@@ -466,7 +466,7 @@ func TestRunSchedules_PausedHoldsListOnlyHeldPausedRows_PG(t *testing.T) {
 			t.Fatalf("advance: %v %v", ok, err)
 		}
 		if tc.paused {
-			if ok, err := pg.PauseRunSchedule(ctx, sc.ID, "by_owner", at); err != nil || !ok {
+			if _, ok, err := pg.PauseRunSchedule(ctx, sc.ID, "by_owner", at); err != nil || !ok {
 				t.Fatalf("pause: %v %v", ok, err)
 			}
 		}

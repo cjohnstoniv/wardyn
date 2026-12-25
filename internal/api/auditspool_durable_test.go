@@ -69,7 +69,6 @@ func TestAuditSpoolLineCountSemantics(t *testing.T) {
 		{"a blank line inside counts", "a\n \nb\n", 0, 3},
 		{"from the cursor", "aa\nbb\ncc\n", 3, 2},
 		{"cursor at the end", "aa\nbb\n", 6, 0},
-		{"cursor past the end counts the file", "aa\nbb\n", 99, 2},
 		{"newline run across a buffer edge", x(spoolCopyChunk-1) + nl(3), 0, 1},
 		{"line ends on a buffer edge", x(spoolCopyChunk-1) + "\n" + "b\n", 0, 2},
 		{"newlines only past a buffer", nl(spoolCopyChunk + 7), 0, 0},
@@ -77,17 +76,29 @@ func TestAuditSpoolLineCountSemantics(t *testing.T) {
 		{"content after a buffer of newlines", nl(spoolCopyChunk+7) + "a", 0, spoolCopyChunk + 8},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "spool.jsonl")
-			if err := os.WriteFile(path, []byte(c.body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if got := countSpoolLinesFrom(path, c.from); got != c.want {
-				t.Errorf("countSpoolLinesFrom(%d) = %d, want %d", c.from, got, c.want)
+			if got, err := countSpoolLinesIn(strings.NewReader(c.body[c.from:])); err != nil || got != c.want {
+				t.Errorf("countSpoolLinesIn from %d = %d, want %d", c.from, got, c.want)
 			}
 		})
 	}
-	if got := countSpoolLines(filepath.Join(t.TempDir(), "missing")); got != 0 {
-		t.Errorf("countSpoolLines(missing) = %d, want 0", got)
+}
+
+// The lines bytes add to a spool: every split of a body, inside a line and between lines, sums to its lines.
+func TestSpoolLinesAdded(t *testing.T) {
+	x := strings.Repeat("x", spoolCopyChunk)
+	for body, want := range map[string]int64{"a\n": 1, "a\nbb\n": 2, "a\nbb": 2, "a\n\nb\n": 3, x + "\n" + x + "\nb": 3} {
+		f := strings.NewReader(body)
+		size := int64(len(body))
+		for _, at := range []int64{1, 2, 3, spoolCopyChunk, spoolCopyChunk + 1, spoolCopyChunk + 2, size - 1} {
+			if at < 1 || at >= size {
+				continue
+			}
+			head, herr := spoolLinesAdded(f, 0, at)
+			tail, terr := spoolLinesAdded(f, at, size)
+			if herr != nil || terr != nil || head+tail != want {
+				t.Errorf("%d bytes split at %d: %d + %d lines (%v, %v), want %d in all", size, at, head, tail, herr, terr, want)
+			}
+		}
 	}
 }
 

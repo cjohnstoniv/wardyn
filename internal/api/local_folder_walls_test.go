@@ -310,6 +310,19 @@ func TestLocalFolderWalls_UnreadRefusesSync(t *testing.T) {
 	}
 }
 
+// TestSyncDeny_RefusesAPatternItCannotRead: a wall pattern that would match nothing, or the wrong names, is refused
+// at boot and at a policy write, and git's negated class is not.
+func TestSyncDeny_RefusesAPatternItCannotRead(t *testing.T) {
+	for pattern, ok := range map[string]bool{"secrets/[!p]*": true, "secrets/[p*": false, "[[:digit:]]*": false} {
+		if _, err := ParseSyncDeny("*.pem," + pattern); (err == nil) != ok {
+			t.Errorf("WARDYN_SYNC_DENY with %q = %v, want ok %v", pattern, err, ok)
+		}
+		if err := validateLocalFolders(&types.LocalFolderRules{Deny: []string{pattern}}); (err == nil) != ok {
+			t.Errorf("local_folders.deny with %q = %v, want ok %v", pattern, err, ok)
+		}
+	}
+}
+
 // TestLocalFolderWalls_DenyUnionOver64Refused: a policy over 64 patterns is refused at write, a union with the
 // deployment's over 64 is refused by the check and at serve time (the sync view serves WARDYN_SYNC_DENY alone and the
 // channel refuses); nothing is truncated.

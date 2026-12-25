@@ -49,6 +49,18 @@ describe("resolveDoor — which door an entrance opens", () => {
     expect(resolveDoor(baseStatus(), { provider: "bedrock-prod" }, "user")).toBeNull();
   });
 
+  it("#540: a refusal naming a Codex provider opens that provider's door, never the AWS one", () => {
+    const status = providerStatus([
+      { provider: bedrock, defaultFor: ["claude-code"] },
+      { provider: gateway, defaultFor: ["codex-cli"] },
+    ]);
+    const door = resolveDoor(status, { provider: gateway.id }, "user");
+    expect(door?.provider.id).toBe(gateway.id);
+    expect(door).not.toMatchObject({ login: "aws" });
+    // A provider this person was not offered opens nothing, rather than falling back to a sign-in.
+    expect(resolveDoor(status, { provider: "not-listed" }, "user")).toBeNull();
+  });
+
   it("keys a login request to the claude-code default of that sign-in kind, else the first", () => {
     const other = { ...bedrock, id: "bedrock-dev", name: "Bedrock (dev)" };
     const status = providerStatus([

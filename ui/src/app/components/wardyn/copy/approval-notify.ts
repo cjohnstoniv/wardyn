@@ -26,7 +26,7 @@ export const APPROVAL_NOTIFY = {
     TEST: "Test",
   },
   TYPE: { webhook: "Webhook", teams: "Teams", slack: "Slack", smtp: "Email" } as Record<string, string>,
-  NEVER: "Never",
+  NEVER: "None in 30 days",
   NONE: "None",
   AUDIT_ACTION: "approval.notify.failed",
   AUDIT_NOTE: ["Each failed delivery is in the audit trail as ", ". The approval still waits in the console."],

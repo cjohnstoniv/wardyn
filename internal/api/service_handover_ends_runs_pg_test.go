@@ -46,8 +46,9 @@ func (e svcGovEnv) wantEnded(t *testing.T, run, bystander types.AgentRun, what, 
 func TestPG_SponsorHandoverEndsTheIdentitysRuns(t *testing.T) {
 	e := newSvcGovEnv(t)
 	run, bystander := e.handoverRuns(t)
+	moved := e.h.srv.sponsorMoves.next()
 
-	// A PATCH that names the current sponsor moves nothing and ends nothing.
+	// A PATCH that names the current sponsor moves nothing, ends nothing and re-checks no open session.
 	for _, body := range []string{`{"sponsor":"` + svcSponsor + `"}`, `{"sponsor":"` + svcSponsor + `","description":"d"}`} {
 		if w := e.patch(t, e.sec, svcName, body); w.Code != http.StatusOK {
 			t.Fatalf("PATCH %s = %d %s, want 200", body, w.Code, w.Body.String())
@@ -59,9 +60,15 @@ func TestPG_SponsorHandoverEndsTheIdentitysRuns(t *testing.T) {
 	if got := e.killReasons(t, run.ID); len(got) != 0 {
 		t.Fatalf("run.kill rows after a no-op sponsor PATCH = %v, want none", got)
 	}
+	if woken(moved) {
+		t.Error("a no-op sponsor PATCH re-checked the open sessions")
+	}
 
 	if w := e.patch(t, e.sec, svcName, `{"sponsor":"`+svcSponsor2+`"}`); w.Code != http.StatusOK {
 		t.Fatalf("hand-over = %d %s, want 200", w.Code, w.Body.String())
+	}
+	if !woken(moved) {
+		t.Error("the hand-over re-checked no open session")
 	}
 	e.wantEnded(t, run, bystander, "the hand-over", killReasonServiceSponsorChanged)
 }

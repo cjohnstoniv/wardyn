@@ -179,14 +179,10 @@ func mcpProxySelectors(sels []Selector) []Selector {
 	return out
 }
 
-// componentSelector is the selector of sels that names the component, the zero Selector when none does.
-func componentSelector(sels []Selector) Selector {
-	for _, s := range sels {
-		if s.Value == selComponent || s.Value == selMCPComponent {
-			return s
-		}
-	}
-	return Selector{}
+// sameSelectors reports whether a and b hold the same selectors in any order. The server keeps none twice, and
+// neither does a run's list (checkRunSelectors).
+func sameSelectors(a, b []Selector) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(s Selector) bool { return !slices.Contains(b, s) })
 }
 
 // runSelectors is sels with {run_id} filled in for one run.

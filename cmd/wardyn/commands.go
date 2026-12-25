@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -811,6 +812,12 @@ func (t *logTail) poll(fetch logFetch) ([]types.AuditEvent, error) {
 	return fresh, nil
 }
 
+// runMissing says whether the server answered a run read with 404.
+func runMissing(err error) bool {
+	var apiErr *sdk.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
+}
+
 // logLine renders one audit event as a single human-readable log line.
 func logLine(e types.AuditEvent) string {
 	line := fmt.Sprintf("%s %-24s %s", e.Time.Format(time.RFC3339), e.Action, e.Outcome)
@@ -855,9 +862,11 @@ only at the end.`,
 			// GetRun FIRST, in BOTH modes: an unknown/typo'd id 404s here and an
 			// unauthorized caller 401/403s, while the audit endpoint happily
 			// answers 200 [] for either — without this check, --follow=false
-			// would print nothing and exit 0 for a run that does not exist.
-			if _, err := c.GetRun(cmd.Context(), id); err != nil {
-				return err
+			// would print nothing and exit 0 for a run that does not exist. One
+			// read of a deleted run shows the history it left, if there is any.
+			_, runErr := c.GetRun(cmd.Context(), id)
+			if runErr != nil && (follow || !runMissing(runErr)) {
+				return runErr
 			}
 			if follow {
 				if err := checkFollowServer(cmd.Context(), c); err != nil {
@@ -885,6 +894,9 @@ only at the end.`,
 				}
 				fresh := len(newEvents)
 				if !follow {
+					if fresh == 0 {
+						return runErr
+					}
 					return nil
 				}
 				run, err := c.GetRun(cmd.Context(), id)

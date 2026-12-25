@@ -60,8 +60,11 @@ func TestTrustedProxyChainRule(t *testing.T) {
 		{"IPv6 multicast hop", "10.0.0.5:1", []string{"ff02::1"}, v4, ""},
 		{"broadcast hop", "10.0.0.5:1", []string{"255.255.255.255"}, v4, ""},
 		{"link-local hop is a client on the gateway's segment", "10.0.0.5:1", []string{"169.254.1.2"}, v4, "169.254.1.2"},
-		{"too many hops", "10.0.0.1:4000", []string{strings.Repeat("198.51.100.7,", maxForwardedHops) + "198.51.100.7"}, v4, ""},
-		{"too many bytes", "10.0.0.1:4000", []string{"198.51.100.7," + strings.Repeat(" ", maxForwardedBytes) + "198.51.100.8"}, v4, ""},
+		{"too many hops before the client", "10.0.0.1:4000", []string{"198.51.100.7" + strings.Repeat(",10.0.0.5", maxForwardedHops)}, v4, ""},
+		{"the client as the last hop walked", "10.0.0.1:4000", []string{"198.51.100.7" + strings.Repeat(",10.0.0.5", maxForwardedHops-1)}, v4, "198.51.100.7"},
+		{"too many bytes before the client", "10.0.0.1:4000", []string{"198.51.100.7," + strings.Repeat(" ", maxForwardedBytes) + "10.0.0.5"}, v4, ""},
+		{"hops the client wrote are not counted", "10.0.0.1:4000", []string{strings.Repeat("203.0.113.9,", maxForwardedHops) + "198.51.100.7, 10.0.0.5"}, v4, "198.51.100.7"},
+		{"bytes the client wrote are not counted", "10.0.0.1:4000", []string{strings.Repeat("x", maxForwardedBytes) + ",198.51.100.7"}, v4, "198.51.100.7"},
 	} {
 		got, ok := forwardedClient(c.peer, c.xff, c.trusted)
 		if got != c.want || ok != (c.want != "") {

@@ -142,7 +142,7 @@ func (s *Server) scimAuth(next http.Handler) http.Handler {
 
 // readSCIMBody reads the request body under scimMaxBody; a failure writes the SCIM error and is false.
 func readSCIMBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, scimMaxBody))
+	raw, err := io.ReadAll(cappedBody(w, r, scimMaxBody))
 	if err == nil {
 		return raw, true
 	}

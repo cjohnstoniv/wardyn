@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -565,7 +566,7 @@ func (s *Server) commitBuiltImage(ctx context.Context, primary types.Workspace, 
 		s.removeStaleImage(ctx, observed, rec.Image.Ref)
 		return false, nil
 	}
-	applied, err := s.cfg.Store.SetWorkspaceBuiltImage(ctx, primary.ID, observed, rec.Image.Ref, rec.CacheKey, rec)
+	applied, err := s.cfg.Store.SetWorkspaceBuiltImage(ctx, primary.ID, primary.OwnedBy, observed, rec.Image.Ref, rec.CacheKey, rec)
 	switch {
 	case err != nil:
 		extra["cache_warn"] = auditStep(ctx, auditStepRecordImage, err, slog.String("workspace_id", primary.ID.String()))
@@ -601,7 +602,8 @@ func repoOwnDevcontainerURL(ws types.Workspace, p workspacescan.WorkspaceProfile
 // workspaceRunImage is the image a verify/record run executes in: the
 // workspace's BUILT devcontainer image (built now if needed), falling back to
 // the convention agent image when no builder is configured. Its error is a run
-// that could not be read before the build (errRunUnreadBeforeBuild): the caller
+// that could not be read before the build (errRunUnreadBeforeBuild) or an image
+// that must not be substituted (imageResolveResult.BaseErr): the caller
 // aborts the launch, so the run is failed rather than dispatched on a
 // substituted image. arches are a prewrapped image's checked architectures,
 // nil for any other image.
@@ -623,6 +625,8 @@ func (s *Server) workspaceRunImage(ctx context.Context, runID uuid.UUID, ws type
 	}
 	if res := s.resolveWorkspaceImageWith(buildCtx, runID, ws, nil, s.announceImageBuild(ctx, runID), imageResolveOpts{}); res.OK {
 		return res.Image, res.ImageArches, nil
+	} else if res.BaseErr != nil {
+		return "", nil, fmt.Errorf("the run's sandbox image could not be built: %w", res.BaseErr)
 	}
 	return agentImage("claude-code", s.cfg.AgentImages), nil, nil
 }

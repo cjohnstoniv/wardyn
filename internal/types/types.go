@@ -675,8 +675,9 @@ type ApprovalRequest struct {
 	// governs the row.
 	Deciders []string `json:"deciders,omitempty"`
 	// MaxScope is the widest scope a decision on this row may take, as POST /approvals/{id}/approve would cap it:
-	// the rule's own max_scope, else run on an egress row (a decision on one host never reaches the workspace's
-	// allowlist through a rule's decider), else once while the rules cannot be read. SecondHuman is that rule's
+	// the widest scope the row's kind takes under the rule's own max_scope, or run where the rule sets none (a
+	// decision never reaches the workspace's allowlist through a rule's decider), or once while the rules cannot be
+	// read. Empty on a held push, which takes no scope. SecondHuman is that rule's
 	// second_human. Both are projected beside Deciders and never stored. A deployment's four-eyes switch can
 	// require a second person where the rule does not.
 	MaxScope    ApprovalScope `json:"max_scope,omitempty"`

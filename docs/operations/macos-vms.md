@@ -150,6 +150,7 @@ A run's VM is deleted when the run ends. With `macos_vm.allow_kept_machines` on 
 - After a failed fetch the control plane retries after 1 minute, doubling to 10 minutes. The refusal names the cause: `timeout`, `network`, `status`, `size`, `redirect`, `parse`, `signature`, `unsupported`, `expired`, `not yet valid` or `older`. While it waits to retry, the refusal names the cause of the last fetch.
 - Each URL has its own list, back-off and cause. A Mac whose issuer has no list in force is refused with the cause of the first list that could not be used.
 - The macOS runner presents the device identities your MDM installed in the System keychain while a CA is set: when it connects and every 6 hours. A Mac that connects while no CA is set never reads the keychain. This has not yet been tried on a real Mac.
+  - It presents up to 8 identities and does not know which one your CA issued, so another in that keychain, such as a VPN or Wi-Fi one, is signed with and sent too. It leaves out CA certificates, self-signed ones and ones not for client authentication, which Wardyn never accepts.
 - A Mac qualifies while the age of its last accepted report is at least 0 and under 12 hours. It is refused at exactly 12 hours. A report time ahead of the control plane's clock is refused until that clock reaches it.
 - Every placement checks this again. The refusal reads "Wardyn has no current device certificate report for this Mac." The Mac recovers with its next report from the helper, which repeats every 6 hours.
 - Setting a CA where none was set, or clearing it, ends each connected Mac runner's session once, at the next successful recheck (normally within about 5 seconds). The runner reconnects with the new setting, and its sandboxes keep running for now; a terminal open to one of them is disconnected.
@@ -162,7 +163,7 @@ A run's VM is deleted when the run ends. With `macos_vm.allow_kept_machines` on 
 - While the check cannot be made, such as when the CRL cannot be read, the renewal is retried and no token is given.
 - Limits: the device proves it holds the key when it reports, not at each run.
 - The proof shows that a runner key was on a Mac holding the MDM identity when it reported. Root on a managed Mac that copies another runner's key there can present for that runner.
-- Rolling back to an earlier release and then writing site config there clears the MDM device CA; set it again after upgrading again.
+- Rolling back to an earlier release and then writing site config there clears each runner setting that release does not know: the MDM device CA, its CRL URLs, `mdm_device_cert_required`, `mdm_device_cert_match` and `machine_kind_denials`. After upgrading again, set them again and check `GET /api/v1/runners/settings`.
 
 #### On a managed fleet
 

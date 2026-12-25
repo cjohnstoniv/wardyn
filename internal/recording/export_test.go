@@ -79,6 +79,13 @@ func SetReplayWriteTimeout(d time.Duration) (restore func()) {
 	return func() { replayWriteTimeout = old }
 }
 
+// SetReplayMinRate sets the slowest a client may take a replay and returns a restore func.
+func SetReplayMinRate(bytesPerSecond int) (restore func()) {
+	old := replayMinRate
+	replayMinRate = bytesPerSecond
+	return func() { replayMinRate = old }
+}
+
 // ReplacedCastTx is replacedCastTx, for the PG tests.
 var ReplacedCastTx = replacedCastTx
 

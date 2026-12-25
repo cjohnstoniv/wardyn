@@ -562,7 +562,7 @@ const maxJSONBody = 1 << 20 // 1 MiB
 func decodeStrictMsg(w http.ResponseWriter, r *http.Request, dst any) string {
 	// The typed decode keeps the last of a key written twice, also in another letter case, so
 	// `"denied_domains":["x"],"Denied_Domains":[]` would save as the empty list.
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), dst, true); err != nil {
+	if err := types.DecodeOneJSON(cappedBody(w, r, maxJSONBody), dst, true); err != nil {
 		return "invalid JSON body: " + err.Error()
 	}
 	return ""
@@ -618,13 +618,17 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 // readCappedBody reads the request body under capBytes, writing a labeled 413
-// (over cap) or 400 (read error) and returning ok=false on failure.
+// (over cap), 408 (too slow) or 400 (read error) and returning ok=false on failure.
 func readCappedBody(w http.ResponseWriter, r *http.Request, capBytes int64, noun string) ([]byte, bool) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, capBytes))
+	raw, err := io.ReadAll(cappedBody(w, r, capBytes))
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeErrorReason(w, http.StatusRequestEntityTooLarge, reasonRequestBodyTooLarge, noun+" exceeds size limit")
+			return nil, false
+		}
+		if errors.Is(err, errBodyTimeout) {
+			writeErrorReason(w, http.StatusRequestTimeout, reasonRequestBodyTimeout, noun+": "+err.Error())
 			return nil, false
 		}
 		writeErrorReason(w, http.StatusBadRequest, reasonRequestBodyUnreadable, "read "+noun+": "+err.Error())
@@ -697,6 +701,11 @@ func redactWorkspaceForRead(ws types.Workspace, tier workspaceReadTier) types.Wo
 		if ws.Sources[i].Type == types.WorkspaceSourceTypeLocalDir {
 			ws.Sources[i].Path = ""
 		}
+		ws.Sources[i].Overrides = redactOverridesForRead(ws.Sources[i].Overrides, tier)
+	}
+	ws.Attachments = slices.Clone(ws.Attachments)
+	for i := range ws.Attachments {
+		ws.Attachments[i].Overrides = redactOverridesForRead(ws.Attachments[i].Overrides, tier)
 	}
 	// The derived single-source mirror carries the SAME datum as Sources[0].Path
 	// for a local_dir workspace (deriveWorkspaceMirrors), so leaving it would
@@ -771,22 +780,23 @@ func redactRequirementsForRead(reqs map[string]types.WorkspaceRequirement, tier 
 	if len(reqs) == 0 {
 		return reqs
 	}
-	out := make(map[string]types.WorkspaceRequirement, len(reqs))
-	for k, v := range reqs {
-		typ, _, ok := types.SplitRequirementKey(k)
-		if ok {
-			switch typ {
-			case "secret", "write":
-				continue
-			case "egress":
-				if tier == workspaceReadMember {
-					continue
-				}
-			}
-		}
-		out[k] = v
-	}
+	out := maps.Clone(reqs)
+	maps.DeleteFunc(out, func(k string, _ types.WorkspaceRequirement) bool { return requirementKeyHidden(k, tier) })
 	return out
+}
+
+// redactOverridesForRead is redactRequirementsForRead for an attachment's overrides, which are keyed by
+// the same requirement keys.
+func redactOverridesForRead(overrides map[string]string, tier workspaceReadTier) map[string]string {
+	out := maps.Clone(overrides)
+	maps.DeleteFunc(out, func(k, _ string) bool { return requirementKeyHidden(k, tier) })
+	return out
+}
+
+// requirementKeyHidden reports whether a non-full tier is not shown requirement key k.
+func requirementKeyHidden(k string, tier workspaceReadTier) bool {
+	typ, _, _ := types.SplitRequirementKey(k)
+	return typ == "secret" || typ == "write" || typ == "egress" && tier == workspaceReadMember
 }
 
 // nonNilStrings returns s, or an empty slice for nil, so it marshals as [].

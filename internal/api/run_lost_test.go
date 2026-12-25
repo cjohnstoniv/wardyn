@@ -83,15 +83,15 @@ func (s *lostStore) MarkRunLost(_ context.Context, _ uuid.UUID, reason types.Los
 	return true, nil
 }
 
-func (s *lostStore) ClaimStaleRunWatchers(ctx context.Context, _ string, _ time.Duration, _ []uuid.UUID) ([]types.AgentRun, error) {
+func (s *lostStore) ClaimStaleRunWatchers(ctx context.Context, _ string, _ time.Duration, _ []uuid.UUID) ([]types.AgentRun, time.Time, error) {
 	run, _ := s.GetRun(ctx, s.run.ID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.claimed || run.LostAt != nil || run.State.IsTerminal() {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
 	s.claimed = true
-	return []types.AgentRun{run}, nil
+	return []types.AgentRun{run}, time.Now(), nil
 }
 
 func (s *lostStore) HeartbeatRunWatcher(context.Context, uuid.UUID, string) error { return nil }

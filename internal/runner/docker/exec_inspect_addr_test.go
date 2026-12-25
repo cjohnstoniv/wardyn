@@ -114,6 +114,44 @@ func TestExecInspectRaw_AddressesTheClientDaemon(t *testing.T) {
 	}
 }
 
+// Both reads carry the client's own headers, so a daemon behind a proxy that asks for one answers the second as it did
+// the first.
+func TestExecInspectRaw_SendsTheClientsHeaders(t *testing.T) {
+	var mu sync.Mutex
+	var seen []http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/_ping") {
+			w.Header().Set("Api-Version", "1.44")
+			return
+		}
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ID":"x","Running":false,"ExitCode":0,"Pid":7}`)
+	}))
+	defer srv.Close()
+	cli, err := client.New(client.WithHost("tcp://"+strings.TrimPrefix(srv.URL, "http://")),
+		client.WithHTTPHeaders(map[string]string{"X-Synthetic": "yes"}), client.WithHTTPRequestHook(noteSentHeaders))
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	defer cli.Close()
+	if _, err := newEngineClient(cli).ExecInspectRaw(context.Background(), "x"); err != nil {
+		t.Fatalf("ExecInspectRaw: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("the daemon saw %d exec inspects, want the client's and the raw one", len(seen))
+	}
+	for i, h := range seen {
+		if h.Get("X-Synthetic") != "yes" || h.Get("User-Agent") != seen[0].Get("User-Agent") {
+			t.Errorf("request %d headers = %v, want the client's own", i+1, h)
+		}
+	}
+}
+
 // TestEngineClient_RawTransportReleasesIdleConnections pins the idle bound.
 // Without it wardynd — long-lived, polling execs on every tick — holds a
 // socket per poll forever, the leak the SDK's own default transport sets this

@@ -182,21 +182,13 @@ func (d *Driver) exec(ctx context.Context, ref string, argv []string, out io.Wri
 	if d.cfg.Record {
 		// Recover the run id and the run's own recording choice from the
 		// container labels so wardyn-rec names the recording deterministically.
-		// An inspect that fails again on one retry refuses the exec rather than
-		// guess the choice either way.
-		runID, record := uuid.Nil, true
-		insp, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+		labels, err := d.agentLabels(ctx, ref)
 		if err != nil {
-			insp, err = d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+			return "", fmt.Errorf("docker: exec: %w", err)
 		}
-		if err != nil {
-			return "", fmt.Errorf("docker: exec: %w: %v", runner.ErrRecordingChoiceUnknown, err)
-		}
-		if insp.Container.Config != nil {
-			record = d.recordsLabels(insp.Container.Config.Labels)
-			if id, perr := parseRunID(insp.Container.Config.Labels[labelRun]); perr == nil {
-				runID = id
-			}
+		runID, record := uuid.Nil, d.recordsLabels(labels)
+		if id, perr := parseRunID(labels[labelRun]); perr == nil {
+			runID = id
 		}
 		if record {
 			cmd, framed = d.recordCmd(runID, defaultCastDir, argv), true
@@ -320,12 +312,17 @@ func (d *Driver) runAsMainProcess(ctx context.Context, ref string, p *pendingAge
 	// The choice is kept on the container either way, for RecoverOutput after a restart (mainProcFramed).
 	p.cfg.Labels = withFrameLabel(p.cfg.Labels, framed)
 	p.cfg.Cmd = cmd
-	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:           p.cfg,
-		HostConfig:       p.host,
-		NetworkingConfig: p.netcfg,
-		Name:             ref,
-	})
+	// This container is created and started here, not where its mounts were checked (CreateSandbox).
+	err := checkBindSources(p.cfg.Labels, p.host.Mounts)
+	var created client.ContainerCreateResult
+	if err == nil {
+		created, err = d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+			Config:           p.cfg,
+			HostConfig:       p.host,
+			NetworkingConfig: p.netcfg,
+			Name:             ref,
+		})
+	}
 	if err != nil {
 		d.mu.Lock()
 		delete(d.creating, ref)
@@ -509,12 +506,25 @@ func newEngineClient(cli *client.Client) engineClient {
 	}}}
 }
 
+// sentHeadersKey keys the *http.Header a caller leaves in a request's context for noteSentHeaders to fill.
+type sentHeadersKey struct{}
+
+// noteSentHeaders is the client's request hook that hands ExecInspectRaw the headers the client sent, its custom ones
+// included, which the client does not otherwise say.
+func noteSentHeaders(req *http.Request) error {
+	if h, ok := req.Context().Value(sentHeadersKey{}).(*http.Header); ok {
+		*h = req.Header.Clone()
+	}
+	return nil
+}
+
 // ExecInspectRaw asks through the client first, which negotiates the API
 // version and classifies errors, and settles the one answer the client makes
 // ambiguous (not running, exit code 0: exited cleanly, or null flattened) with
-// a second read of the same endpoint that keeps the null.
+// a second read of the same endpoint, with the same headers, that keeps the null.
 func (c engineClient) ExecInspectRaw(ctx context.Context, execID string) (execInspect, error) {
-	res, err := c.Client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
+	var sent http.Header
+	res, err := c.Client.ExecInspect(context.WithValue(ctx, sentHeadersKey{}, &sent), execID, client.ExecInspectOptions{})
 	if err != nil {
 		return execInspect{}, err
 	}
@@ -539,6 +549,9 @@ func (c engineClient) ExecInspectRaw(ctx context.Context, execID string) (execIn
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path.Join(u.Path, p), nil)
 	if err != nil {
 		return execInspect{}, fmt.Errorf("docker: exec inspect: %w", err)
+	}
+	if sent != nil {
+		req.Header = sent
 	}
 	// buildRequest's tail, minus the scheme. addr and the socket-transport
 	// Host override are reachable from the host string; the scheme is not:
@@ -606,8 +619,12 @@ func (d *Driver) waitMainProcess(ctx context.Context, ref string) (int, error) {
 }
 
 func (d *Driver) Status(ctx context.Context, ref string) (runner.Status, error) {
-	if v := d.vmFor(ctx, ref); v != nil && v.mac {
+	v, lerr := d.vmLookup(ctx, ref)
+	if v != nil && v.mac {
 		return d.macVMStatus(ctx, v)
+	}
+	if errors.Is(lerr, errMacVMUnresolved) { // no container answers for it: unknown, never "container not found"
+		return runner.Status{Message: lerr.Error()}, nil
 	}
 	res, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
 	if err != nil {
@@ -641,6 +658,9 @@ func (d *Driver) AgentStatus(ctx context.Context, ref, agentExecID string) (runn
 	v, lerr := d.vmLookup(ctx, ref)
 	if v != nil {
 		return d.vmAgentStatus(ctx, v, ref, agentExecID)
+	}
+	if errors.Is(lerr, errMacVMUnresolved) {
+		return runner.Status{Message: lerr.Error()}, nil
 	}
 	if errors.Is(lerr, errVMUnreachable) && agentExecID != "" && agentExecID != mainProcessExecID {
 		// A Linux VM kept while Linux VM sandboxes are off: its guest cannot be asked, and the exec id

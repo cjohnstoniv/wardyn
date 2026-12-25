@@ -108,8 +108,8 @@ bad() { echo "FAIL: $*" >&2; fail=1; }
 ok()  { echo "ok: $*"; }
 
 # ── 1. nightly notification coverage ─────────────────────────────────────────
-# e2e-live is the ONE deliberate exemption (known-fail, tracked in #965 and
-# #1181 — see nightly.yml's own comment). notify-new-lanes cannot need itself.
+# e2e-live joins once a nightly shows it green; until then it and every job with a date below are in
+# notify-unwatched-lanes' needs, which opens an issue for a red one. No notify job can need itself.
 # migration-merge-check is exempt too: it is red from its first run
 # and will stay red for as long as the lead renumbers migrations at merge
 # time (a live dry run found 0069 claimed by several open PRs) — its own red
@@ -124,8 +124,6 @@ ok()  { echo "ok: $*"; }
 # first time it actually meets a hosted runner's docker/compose. Add it back to
 # notify-new-lanes' needs: once it has gone green on a real nightly (same
 # posture PR #1245 used for daemon-proxy-secret-kind).
-# kind-acceptance-walks (#3110): kind-components-walk and kind-run-output-walk had no caller
-# until this job. Same promotion rule; its date is below.
 # kind-survival-walk (#700), hybrid-walk (#701), kind-upgrade-walk (#690), k6-kind-conformance
 # and kind-acceptance-walks were exempt here until each had gone green on a real scheduled run
 # (39782025578) and green-by-tree.sh could watch a matrix job's legs (#3439). They are in
@@ -156,15 +154,15 @@ NIGHTLY=.github/workflows/nightly.yml
 # released-agent-base-run, cp-outage-kind (47671935003), kind-server-outage-walk (its ~112-minute walk is green on four hosted
 # runs and fits train-suites' 180-minute wait).
 # outage-recover-docker-weekly: the 70-minute docker outage walk, on Sundays and dispatches like cp-outage-weekly; same promotion rule, date below.
-# kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; green on both legs on a dispatched hosted run (49180985720), not yet on a scheduled one, so same promotion rule, date below.
-NOTIFY_EXEMPT="e2e-live notify-new-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images"
+# kind-readonly-root-operator-images: builds agent-claude-code and agent-full from the release recipe and runs them read-only on kind; green on both legs on a dispatched hosted run (49180985720), not yet on a scheduled one, so same promotion rule, date below; so is windows-tests, the Windows-only Go tests, never run before.
+NOTIFY_EXEMPT="e2e-live notify-new-lanes notify-unwatched-lanes migration-merge-check test-e2e-concurrent ci-mode-dogfood-model-fake published-image-scan notify-published-image-scan k6-rerun-rate cp-outage-compose cp-outage-weekly kind-outage-recover-walk outage-recover-docker-weekly kind-readonly-root-operator-images windows-tests"
 # A job waiting on the promotion rule above carries a date here, job=YYYY-MM-DD, at most 14 days out
 # (the e2e quarantine's rule, #3219). Past it this guard fails until the job joins notify-new-lanes.needs
 # and release.yml's watched= (green-by-tree.sh matches a matrix job's "name (leg)" rows, #3439), or the
 # date is renewed in a reviewed change. Empty while no job is waiting.
 # Renewed 2026-12-23: the outage walks were red on the main before 0.12.0-rc.5; the first scheduled run of their
 # corrected scripts is 2026-12-24's.
-NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2027-01-06 cp-outage-weekly=2027-01-06 kind-outage-recover-walk=2027-01-06 outage-recover-docker-weekly=2027-01-06 kind-readonly-root-operator-images=2027-01-06"
+NOTIFY_EXEMPT_UNTIL="cp-outage-compose=2027-01-06 cp-outage-weekly=2027-01-06 kind-outage-recover-walk=2027-01-06 outage-recover-docker-weekly=2027-01-06 kind-readonly-root-operator-images=2027-01-06 windows-tests=2027-01-06"
 # notify_exempt_until_problems "<job=date ...>" "<exempt jobs>" <today>: one line per bad entry.
 notify_exempt_until_problems() {
     local pair job until max
@@ -182,14 +180,20 @@ notify_exempt_until_problems() {
     done
 }
 jobs="$(awk '/^jobs:/{j=1;next} j && /^  [a-z0-9-]+:$/{gsub(/[ :]/,"");print}' "$NIGHTLY" | tr '\n' ' ')"
-needs="$(awk '/^  notify-new-lanes:$/{n=1;next} n && /^    needs:/{print;exit}' "$NIGHTLY")"
-[ -n "$needs" ] || bad "$NIGHTLY: notify-new-lanes has no needs: line"
+# notify_needs <notify job>: its one-line needs list, each name between spaces.
+notify_needs() { awk -v j="  $1:" '$0==j{n=1;next} n && /^    needs:/{gsub(/needs:|[][,]/," ");print;exit}' "$NIGHTLY"; }
+needs="$(notify_needs notify-new-lanes) "
+[ "$needs" != " " ] || bad "$NIGHTLY: notify-new-lanes has no needs: line"
 for job in $jobs; do
     case " $NOTIFY_EXEMPT " in *" $job "*) continue ;; esac
     case "$needs" in
-        *"$job"*) ;;
+        *" $job "*) ;;
         *) bad "$NIGHTLY: job '$job' is not in notify-new-lanes' needs: — it fails silently. Add it, or add it to NOTIFY_EXEMPT here with the reason." ;;
     esac
+done
+# A lane that is only waiting to be watched must not fail silently meanwhile: it has the other notifier.
+for job in e2e-live $(sed 's/=[^ ]*//g' <<<"$NOTIFY_EXEMPT_UNTIL"); do
+    [[ "$needs$(notify_needs notify-unwatched-lanes) " == *" $job "* ]] || bad "$NIGHTLY: job '$job' is in neither notify-new-lanes' nor notify-unwatched-lanes' needs: — it fails silently"
 done
 # …and the exemption list must not rot into a licence for a job that is gone.
 for job in $NOTIFY_EXEMPT; do
@@ -632,6 +636,9 @@ else
         printf '%s\n' "$published" | grep -x "$n" >/dev/null \
             || { bad "$NIGHTLY: staged image '$n' is not in $REL's publish set — a local-only or vendor-CLI image must never be pushed to staging"; stage_fail=1; }
     done
+    scanned="$(yq -r '.jobs["published-image-scan"].strategy.matrix.name[]' "$NIGHTLY" | sort -u)"
+    [ "$scanned" = "$published" ] \
+        || { bad "$NIGHTLY: published-image-scan scans [$(echo $scanned)], not $REL's publish set [$(echo $published)] — a published image left out gets no signal for a CVE disclosed after the release"; stage_fail=1; }
     for pair in "images buildx-smoke" "agent-images agent-images"; do
         read -r rel_job ngt_job <<<"$pair"
         for n in $(yq -r ".jobs[\"$rel_job\"].strategy.matrix.include[].name" "$REL"); do
@@ -664,10 +671,10 @@ else
             done
             ctx_del=""
             { [ "$ngt_job" = buildx-smoke ] || [ "$ngt_job" = agent-images ] || [ "$ngt_job" = proxy-image ]; } && ctx_del='| with(select(.["build-contexts"] == strenv(WANT_CTX)); del(.["build-contexts"]))'
-            rel_with="$(yq -o=json -I=0 ".jobs[\"$rel_job\"] | $bps | .with | del(.push) | del(.tags) | del(.labels) | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$rel")"
+            rel_with="$(yq -o=json -I=0 ".jobs[\"$rel_job\"] | $bps | .with | del(.push) | del(.outputs) | del(.tags) | del(.labels) | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$rel")"
             ngt_with="$(yq -o=json -I=0 ".jobs[\"$ngt_job\"] | $bps | .with | del(.push) | del(.tags) | del(.labels) $ctx_del | .[\"build-args\"] |= (. // \"\" | sub(\"\\n+\$\"; \"\")) | sort_keys(.)" "$ngt")"
             [ "$rel_with" = "$ngt_with" ] \
-                || echo "$ngt: $ngt_job's build step differs from $rel's $rel_job (push, tags and labels aside) — release: $rel_with vs nightly: $ngt_with. A staged digest must be built exactly as release.yml builds it: same platforms and provenance, no target or cache, and no build context but buildx-smoke's gomodcache seed."
+                || echo "$ngt: $ngt_job's build step differs from $rel's $rel_job (push, outputs, tags and labels aside) — release: $rel_with vs nightly: $ngt_with. A staged digest must be built exactly as release.yml builds it: same platforms and provenance, no target or cache, and no build context but buildx-smoke's gomodcache seed."
         done
     }
     while IFS= read -r line; do
@@ -739,7 +746,7 @@ else
     promote_copy="$(yq -r '.jobs.promote.steps[] | select(.name | test("^Promote, sign and attest each image")) | .run' "$REL" | nocomment)"
     printf '%s' "$promote_copy" | grep -E '^[[:space:]]*cosign copy --force ' >/dev/null \
         && printf '%s' "$promote_copy" | grep -F 'test "$got" = "$DIGEST"' >/dev/null \
-        || { bad "$REL: the promote job's copy step must run cosign copy --force (cosign copy refuses to move a tag that already holds a different digest, as a re-run of the job finds on its versioned tags; see the comment above the step) and then check the tag's digest equals \$DIGEST"; stage_fail=1; }
+        || { bad "$REL: the promote job's copy step must run cosign copy --force (a re-run copies again; see the comment above the step) and then check the copy's digest equals \$DIGEST"; stage_fail=1; }
     for pat in '^[[:space:]]*cosign sign --yes ' '^[[:space:]]*cosign attest --yes --type cyclonedx ' '^[[:space:]]*syft "registry:' 'refusing to attest it' 'set -euo pipefail; promote_one'; do
         printf '%s' "$promote_copy" | grep -E -- "$pat" >/dev/null \
             || { bad "$REL: the promote job's loop no longer has a command matching '$pat' — a promoted image would lose its signature, SBOM attestation, or its per-image failure isolation"; stage_fail=1; }

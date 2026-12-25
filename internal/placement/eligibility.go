@@ -61,6 +61,9 @@ type LocalPlan struct {
 	// Posture is the candidate runner's stored, self-reported posture; nil when
 	// it never reported one.
 	Posture *types.RunnerPosture
+	// PostureLater is set only at create, before a runner is chosen: a laptop runner's posture is then judged at
+	// dispatch, on the runner the run got. An org_cluster runner never reports one, so it is judged here all the same.
+	PostureLater bool
 	// Trust is the candidate runner's stored trust class, which Delivery is read
 	// at (DeliveryPolicy.ForTrust); "" (unknown) refuses every class but via_org.
 	Trust types.RunnerTrustClass
@@ -365,8 +368,9 @@ func ViaOrgADOAdmits(origin CredentialOrigin, p LocalPlan, path string) *Refusal
 func postureRefusal(class string, cp ClassPolicy, p LocalPlan, path string) *Refusal {
 	switch unmet := PostureUnmetAll(cp.RequirePosture, p.Posture); {
 	case len(unmet) == 0:
+	case p.PostureLater && p.Posture == nil && p.Trust != types.RunnerTrustOrgCluster:
 	case p.Posture == nil:
-		return refuse(ReasonRunnerPostureUnmet, path, "posture: no reported posture to judge. At launch no runner is chosen yet. A runner that reports no posture fails every posture requirement, so a delivery policy with require_posture refuses (requires "+cp.RequirePosture.requires()+")")
+		return refuse(ReasonRunnerPostureUnmet, path, "posture: no reported posture to judge. A runner that reports no posture fails every posture requirement, so a delivery policy with require_posture refuses (requires "+cp.RequirePosture.requires()+")")
 	default:
 		return refuse(ReasonRunnerPostureUnmet, path, strings.Join(unmet, ", ")+": the runner's reported posture does not meet "+class+"'s requirement (requires "+cp.RequirePosture.requires()+")")
 	}

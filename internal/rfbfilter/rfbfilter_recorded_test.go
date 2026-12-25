@@ -35,7 +35,8 @@ func serverInitOf(f []byte) []byte {
 // A recorded desktop's recorder frames 32-bit pixels only, and its replay reads them in one layout
 // (Rules.Recorded): the browser may not set another format, nor ask for pixels while the desktop's own
 // format is another, and either ends the connection before anything reaches the desktop. Every field of
-// the format counts. Unrecorded, other formats are followed as before.
+// the format counts. Unrecorded, any layout is followed, and any size where the clipboard may be copied
+// out: where it may not, the size stays 32 bits, so no rectangle is ever framed at another one's size.
 func TestRecordedRelayKeepsPixelsInThePlaybackFormat(t *testing.T) {
 	request := []byte{3, 1, 0, 0, 0, 0, 7, 128, 4, 56}
 	continuous := []byte{150, 1, 0, 0, 0, 0, 7, 128, 4, 56}
@@ -59,9 +60,13 @@ func TestRecordedRelayKeepsPixelsInThePlaybackFormat(t *testing.T) {
 		// The 20 bytes noVNC and the console's viewer send, written out here and not built from playbackPixels.
 		"recorded, noVNC's SetPixelFormat as sent":     {Rules{Recorded: true}, serverInit(), cat([]byte{0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0}, request), true},
 		"recorded, continuous in the playback format":  {Rules{Recorded: true}, serverInitOf(playbackPixels), continuous, true},
-		"unrecorded, the browser sets 8 bits":          {Rules{}, serverInit(), cat(setPixelFormat(8), request), true},
+		"unrecorded, the browser sets 8 bits":          {Rules{CopyOut: true}, serverInit(), cat(setPixelFormat(8), request), true},
+		"copy out blocked, the browser sets 8 bits":    {Rules{}, serverInit(), setPixelFormat(8), false},
+		"copy out blocked, the desktop's own 16 bits":  {Rules{}, serverInitAt(16), request, false},
+		"copy out blocked, continuous at its 16 bits":  {Rules{}, serverInitAt(16), continuous, false},
+		"copy out blocked, 16 bits set to 32":          {Rules{}, serverInitAt(16), cat(setPixelFormat(32), request), true},
 		"unrecorded, the browser sets red at shift 16": {Rules{}, serverInitOf(playbackPixels), cat(setPixelFormatOf(redAt16), request), true},
-		"unrecorded, the desktop's own 16 bits":        {Rules{}, serverInitAt(16), request, true},
+		"unrecorded, the desktop's own 16 bits":        {Rules{CopyOut: true}, serverInitAt(16), request, true},
 	}
 	// One field off the playback format at a time, each refused when recorded. A maximum is two bytes, so
 	// each of its bytes is changed alone: 511 and 254.

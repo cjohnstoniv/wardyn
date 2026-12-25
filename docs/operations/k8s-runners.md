@@ -122,7 +122,7 @@
 | `sink.port` | The decision sink port on the same Service (`8444`) |
 | `clusterDomain` | The cluster DNS suffix (`cluster.local`) |
 | `apiServer.ports`, `apiServer.peers` | The apiserver egress rule: ports `443` and `6443`, and raw NetworkPolicy peers |
-| `egress.orgCIDRs`, `egress.extra`, `egress.hardDenyCIDRs` | The organisation egress rule, extra raw egress rules, and extra CIDRs every proxy denies |
+| `egress.orgCIDRs`, `egress.extra`, `egress.hardDenyCIDRs` | The organisation egress rule, extra raw egress rules, and extra CIDRs every proxy denies. With no denied CIDR and no `apiServer.peers`, the runner logs a warning at start |
 | `k8s.*` | Sandbox placement: `sandbox.nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, labels, `runtimeClasses.CC2` and `CC3`, `imagePullSecret` |
 | `k8s.linuxVM` | `true` offers Linux VM sandboxes as pods under `runtimeClasses.CC3`, which must name a microVM runtime such as Kata: see [Linux VM sandboxes](linux-vm-sandboxes.md#on-a-kubernetes-runner) |
 | `drives.enabled` | `true` lets runs mount a drive an administrator keeps on this runner: see [Drives kept on this runner](#drives-kept-on-this-runner) |
@@ -229,6 +229,7 @@
    - Every place write also needs `"old_servers_stopped": true`: your statement that every control-plane replica runs this release (below).
    - `DELETE /api/v1/drives/{id}/place` removes it and answers `204`.
    - `GET /api/v1/drives/places` answers `{"places": [ … ]}`, one place as above for each kept drive.
+   - `wardyn drive get` does not include places. Save `GET /api/v1/drives/places` beside it. After `wardyn drive set` into a new database, send the `PUT` above for each kept drive with the runner's id there, once every old server is stopped. Until then the drive has no place, and on a control plane not on Kubernetes a run with it is refused.
 
 | Rule | Result |
 |---|---|
@@ -411,6 +412,7 @@ An upgraded runner retries a held stop when it reconnects, from its own reads of
 - The deny is checked on the name and every resolved address before the `internal_hosts` lift, so declaring a host does not help.
 - A run therefore cannot reach any in-cluster service, such as an artifact registry or a model gateway. Reach such a service by an external name or address outside the deny set, or host it outside the cluster.
 - Set `egress.hardDenyCIDRs` to the cluster's pod and service CIDRs.
+- An upstream proxy given as an address inside the deny is refused at boot. One given by a host name is still used: each run's proxy logs a warning when that name or its address is inside the deny.
 
 | What you see or need | Fact |
 |---|---|

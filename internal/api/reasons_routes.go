@@ -44,6 +44,14 @@ const (
 	// re-check itself failed) that all answer the identical client-facing fact —
 	// the owner's authority to extend this run could not be confirmed right now.
 	reasonOwnerUnverifiable = "owner_unverifiable"
+
+	// POST /site-config/test-proxy and POST /site-config/test-redirect (site_config_probe.go).
+	reasonSiteConfigProbeRequestInvalid = "site_config_probe_request_invalid" // the probe body did not decode
+	reasonSiteConfigProbeURLInvalid     = "site_config_probe_url_invalid"     // the probe target is not a plain http(s) URL
+	reasonEgressRedirectFromRequired    = "egress_redirect_from_required"     // an egress-redirect edit named no `from`
+	reasonEgressRedirectNotFound        = "egress_redirect_not_found"         // no egress_redirects entry matches `from`
+	reasonEgressRedirectUnsafeURL       = "egress_redirect_unsafe_url"        // the stored redirect has userinfo, a query string or a fragment, so it is not used
+	reasonEgressRedirectRefused         = "egress_redirect_refused"           // another redirect's token or port means runs refuse this one
 )
 
 // PATCH /runs/{id} (run_end_wait.go): the run's end and wait budget.
@@ -125,9 +133,10 @@ const (
 	reasonWorkspaceApprovedEgressDeadHost = "workspace_approved_egress_dead_host"
 	reasonWorkspaceDeniedEgressInvalid    = "workspace_denied_egress_invalid"
 	reasonWorkspaceLLMCredInvalid         = "workspace_llm_cred_invalid"
-	// readCappedBody's own two shapes (helpers.go): shared by every caller that
+	// readCappedBody's own three shapes (helpers.go): shared by every caller that
 	// reads a request body under a cap, not only decodeStrictKeys's.
 	reasonRequestBodyTooLarge   = "request_body_too_large"
+	reasonRequestBodyTimeout    = "request_body_timeout"
 	reasonRequestBodyUnreadable = "request_body_unreadable"
 )
 
@@ -805,7 +814,7 @@ const (
 	reasonComponentHostCollision           = "component_host_collision"           // a header delivery names a host that already carries a credential on the run
 	reasonComponentResidentDeliveryDenied  = "component_resident_delivery_denied" // the organisation turned off env and file delivery (components.deny_resident_delivery)
 	reasonComponentImageUnmet              = "component_image_unmet"              // the run's image does not meet an attached component's image requirement (#1972)
-	reasonComponentCLIAWSInjectOff         = "component_cli_aws_inject_off"       // an AWS CLI row while WARDYN_AWS_SSO_PROXY_INJECT is off, which would put the SSO token in the sandbox
+	reasonComponentCLIAWSInjectOff         = "component_cli_aws_inject_off"       // reserved: an AWS CLI row with the retired WARDYN_AWS_SSO_PROXY_INJECT=off, which no server that booted has
 	reasonComponentCLISignInRequired       = "component_cli_sign_in_required"     // the caller has not signed in for an AWS or Azure CLI row the run attaches
 	reasonComponentCLIAzureNoEntra         = "component_cli_azure_no_entra"       // an Azure CLI row on a deployment whose console does not sign people in with Microsoft Entra
 	reasonComponentCLIAWSWithBedrockSignIn = "component_cli_aws_bedrock_sign_in"  // an AWS CLI row on a run whose model comes through an AWS sign-in: one AWS profile per sandbox

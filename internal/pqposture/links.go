@@ -59,7 +59,7 @@ type Request struct {
 // Links is the ordered capability list: every termination of the PQ-1 inventory as this deployment runs
 // it, then the audit checkpoints and the Azure key wrap, which are static capability facts.
 func Links(d Deployment) []Link {
-	peer := "require hybrid: " + strings.Join(d.HybridGroups, ", ")
+	peer := "require hybrid: " + strings.Join(d.HybridGroups, ", ") + ". Not covered: the MCP relay hop, which is plain HTTP"
 	origin := "report: Go's defaults, hybrids offered first"
 	opaque := "allowed: the sandbox and the origin negotiate end to end"
 	if d.EgressRequire {

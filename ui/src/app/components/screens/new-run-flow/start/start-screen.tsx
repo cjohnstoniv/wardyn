@@ -84,8 +84,6 @@ export function StartScreen({ go }: NewRunScreenProps) {
         <Check aria-hidden="true" className="size-[15px] text-success" />
         {NR_START.TRUST_LINE}
       </p>
-      {/* #3045: what is not built is one quiet line, with no version in it. */}
-      <p className="text-center text-xs text-muted-foreground">{NR_START.ROADMAP}</p>
     </section>
   );
 }

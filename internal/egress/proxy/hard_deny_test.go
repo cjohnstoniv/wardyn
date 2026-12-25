@@ -4,11 +4,15 @@
 package proxy
 
 import (
+	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -158,6 +162,34 @@ func TestHardDenyRefusesAnUpstreamProxyInsideIt(t *testing.T) {
 		}
 		if err != nil && strings.Contains(err.Error(), "pw") {
 			t.Errorf("%s: the refusal echoed the credential: %v", tc.name, err)
+		}
+	}
+}
+
+// TestHardDenyWarnsOfAnUpstreamProxyNamedInsideIt: an upstream proxy whose host name, or an address it resolves
+// to, is in the deny set starts with a warning that never holds the credential; one outside the set, or one that
+// does not resolve, starts with none.
+func TestHardDenyWarnsOfAnUpstreamProxyNamedInsideIt(t *testing.T) {
+	res := fakeResolver{m: map[string][]net.IP{"egress.corp.example": {net.ParseIP("192.0.2.7"), net.ParseIP("10.96.4.2")}, "proxy.corp.example": {net.ParseIP("192.0.2.7")}}}
+	for host, want := range map[string]bool{
+		"egress.infra.svc.cluster.local": true,
+		"egress.corp.example":            true,
+		"proxy.corp.example":             false,
+		"unresolved.corp.example":        false,
+	} {
+		logged := captureSlog(t)
+		cfg := &Config{RunID: uuid.New(), RunToken: "RUNTOK", DecisionBufferSize: defaultBufferSize, UpstreamProxyURL: "http://user:hunter2pass@" + host + ":3128",
+			HardDeny: &HardDenyConfig{Suffixes: []string{"svc", "cluster.local"}, CIDRs: []string{"10.96.0.0/12"}}}
+		srv, err := newServer(context.Background(), cfg, nil, io.Discard, serverHooks{res: res, maskKey: uuid.New()})
+		if err != nil {
+			t.Fatalf("%s: %v", host, err)
+		}
+		_ = srv.Shutdown(context.Background())
+		if got := strings.Contains(logged.String(), "the upstream proxy is inside hard_deny"); got != want {
+			t.Errorf("%s: warned %v, want %v", host, got, want)
+		}
+		if strings.Contains(logged.String(), "hunter2pass") {
+			t.Errorf("%s: the log holds the credential", host)
 		}
 	}
 }

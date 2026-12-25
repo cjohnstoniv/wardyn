@@ -50,6 +50,16 @@ func toProtoID(id spiffeid.ID) *spiretypes.SPIFFEID {
 	return &spiretypes.SPIFFEID{TrustDomain: id.TrustDomain().Name(), Path: id.Path()}
 }
 
+// fromProtoID is id, or the zero ID, which names no run, when it does not parse: another registrar's odd entry
+// must not fail a run's start or stop.
+func fromProtoID(id *spiretypes.SPIFFEID) spiffeid.ID {
+	out, err := spiffeid.FromString("spiffe://" + id.GetTrustDomain() + id.GetPath())
+	if err != nil {
+		return spiffeid.ID{}
+	}
+	return out
+}
+
 func (g *grpcServer) MintJWTSVID(ctx context.Context, id spiffeid.ID, audience string, ttl time.Duration) (string, error) {
 	resp, err := g.svid.MintJWTSVID(ctx, &svidv1.MintJWTSVIDRequest{
 		Id: toProtoID(id), Audience: []string{audience}, Ttl: int32(ttl / time.Second),
@@ -63,51 +73,41 @@ func (g *grpcServer) MintJWTSVID(ctx context.Context, id spiffeid.ID, audience s
 	return resp.GetSvid().GetToken(), nil
 }
 
-func (g *grpcServer) FindEntries(ctx context.Context, sels ...Selector) ([]string, error) {
-	match := make([]*spiretypes.Selector, 0, len(sels))
-	for _, s := range sels {
-		match = append(match, &spiretypes.Selector{Type: s.Type, Value: s.Value})
-	}
-	entries, err := g.list(ctx, &entryv1.ListEntriesRequest_Filter{BySelectors: &spiretypes.SelectorMatch{
-		Selectors: match,
+func (g *grpcServer) FindEntries(ctx context.Context, sel Selector) ([]Entry, error) {
+	return g.list(ctx, &entryv1.ListEntriesRequest_Filter{BySelectors: &spiretypes.SelectorMatch{
+		Selectors: []*spiretypes.Selector{{Type: sel.Type, Value: sel.Value}},
 		Match:     spiretypes.SelectorMatch_MATCH_SUPERSET,
 	}})
-	ids := make([]string, 0, len(entries))
-	for _, e := range entries {
-		ids = append(ids, e.GetId())
-	}
-	return ids, err
 }
 
 func (g *grpcServer) ListEntriesByID(ctx context.Context, id spiffeid.ID) ([]Entry, error) {
-	entries, err := g.list(ctx, &entryv1.ListEntriesRequest_Filter{BySpiffeId: toProtoID(id)})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Entry, 0, len(entries))
-	for _, e := range entries {
-		x := Entry{ID: e.GetId(), SPIFFEID: id, X509SVIDTTL: time.Duration(e.GetX509SvidTtl()) * time.Second}
-		for _, s := range e.GetSelectors() {
-			x.Selectors = append(x.Selectors, Selector{Type: s.GetType(), Value: s.GetValue()})
-		}
-		out = append(out, x)
-	}
-	return out, nil
+	return g.list(ctx, &entryv1.ListEntriesRequest_Filter{BySpiffeId: toProtoID(id)})
 }
 
-func (g *grpcServer) list(ctx context.Context, f *entryv1.ListEntriesRequest_Filter) ([]*spiretypes.Entry, error) {
-	var out []*spiretypes.Entry
+func (g *grpcServer) list(ctx context.Context, f *entryv1.ListEntriesRequest_Filter) ([]Entry, error) {
+	var out []Entry
 	token := ""
 	for {
 		resp, err := g.entry.ListEntries(ctx, &entryv1.ListEntriesRequest{Filter: f, PageSize: 100, PageToken: token})
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, resp.GetEntries()...)
+		for _, e := range resp.GetEntries() {
+			out = append(out, fromProtoEntry(e))
+		}
 		if token = resp.GetNextPageToken(); token == "" {
 			return out, nil
 		}
 	}
+}
+
+func fromProtoEntry(e *spiretypes.Entry) Entry {
+	x := Entry{ID: e.GetId(), SPIFFEID: fromProtoID(e.GetSpiffeId()), ParentID: fromProtoID(e.GetParentId()),
+		X509SVIDTTL: time.Duration(e.GetX509SvidTtl()) * time.Second}
+	for _, s := range e.GetSelectors() {
+		x.Selectors = append(x.Selectors, Selector{Type: s.GetType(), Value: s.GetValue()})
+	}
+	return x
 }
 
 func (g *grpcServer) CreateEntry(ctx context.Context, e Entry) error {

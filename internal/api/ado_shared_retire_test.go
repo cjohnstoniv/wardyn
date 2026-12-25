@@ -10,6 +10,29 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// TestADOServicesHosts: every Azure DevOps Services spelling, a *.dev.azure.com one included, takes no shared token
+// and only each person's own; a Server host is known from its row alone.
+func TestADOServicesHosts(t *testing.T) {
+	rows := []types.GitProvider{{Kind: types.GitProviderAzureDevOps}}
+	for host, services := range map[string]bool{
+		"dev.azure.com": true, "x.dev.azure.com": true, "x.visualstudio.com": true, "ssh.dev.azure.com": true,
+		"ado.corp.example": false, "notdev.azure.com": false,
+	} {
+		if got := isADOServiceHost(host); got != services {
+			t.Errorf("isADOServiceHost(%q) = %v, want %v", host, got, services)
+		}
+		if got := adoGrantHost(types.SiteConfig{}, host); got != services {
+			t.Errorf("adoGrantHost(%q) = %v, want %v", host, got, services)
+		}
+		if got := adoRowsTakeOwnToken(rows, host); got != services {
+			t.Errorf("adoRowsTakeOwnToken(%q) = %v, want %v", host, got, services)
+		}
+		if got := namesADOServicesRepo(nil, "https://"+host+"/org/proj/_git/app"); got != services {
+			t.Errorf("namesADOServicesRepo(%q) = %v, want %v", host, got, services)
+		}
+	}
+}
+
 // TestRetiredADOSharedSecretNames: the sweep names the token, key and
 // known-hosts secret of every Azure DevOps host — the well-known ones, each
 // provider row's (disabled ones included), and each visualstudio.com scm_hosts

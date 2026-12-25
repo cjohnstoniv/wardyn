@@ -11,7 +11,7 @@
 // through to the console session cookie or admin bearer; a machine holds an inbound token (uigateway_inbound.go).
 // Cookies are not port-scoped, so forwarded requests have ALL wardyn_* cookies plus Authorization and ?ticket stripped (and any
 // in the operator's UICookiePolicy) and responses drop Set-Cookie wardyn_*, any with a Domain attribute or no name
-// (uiSetCookieAllowed); pinned by uigateway_test.go and uigateway_cookies_test.go. No content is recorded:
+// (uiSetCookieAllowed); pinned by uigateway_test.go and uigateway_cookies_test.go. No content but a desktop's screen (uigateway_record.go) is recorded:
 // ui.authorize/start/open/close stay distinct from session.attach.
 package api
 
@@ -169,7 +169,7 @@ func (s *Server) UIGatewayHandler() http.Handler {
 	if !s.uiGatewayEnabled() {
 		return nil
 	}
-	return underBasePath(s.uiBasePath(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return boundUnreadBody(underBasePath(s.uiBasePath(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Referrer-Policy on EVERY response: the enter URL carries a ticket in
 		// its query, and a referrer leak would hand it to whatever the app
 		// links to. No CSP/X-Frame-Options here — this origin serves the
@@ -186,7 +186,7 @@ func (s *Server) UIGatewayHandler() http.Handler {
 		default:
 			writeErrorReason(w, http.StatusNotFound, reasonUIGatewayNotFound, "not found on the Wardyn UI gateway (open an app from the run detail page)")
 		}
-	}))
+	})))
 }
 
 // enter: redeem the ticket, re-check, set the cookie
@@ -216,7 +216,7 @@ func (s *Server) handleUIEnter(w http.ResponseWriter, r *http.Request) {
 			writeErrorReason(w, http.StatusBadRequest, reasonUIGatewayTicketQueryOnPost, "the ticket must be a form field, not a query parameter, on POST")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxUIEnterFormBytes)
+		r.Body = cappedBody(w, r, maxUIEnterFormBytes)
 		if err := r.ParseForm(); err != nil {
 			writeErrorReason(w, http.StatusBadRequest, reasonUIGatewayInvalidFormBody, "invalid form body")
 			return

@@ -258,8 +258,9 @@ func (c *Client) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
 //
 // The egress baseline is NOT stripped: a body that changes it is refused 400
 // site_config_egress_via_own_route, because only PUT /governance/egress-baseline may change it.
-// Nor is the recording block (400 site_config_recording_via_own_route; PUT /governance/recording).
-// PutSiteConfigResult is the one that drops both, for restoring a captured document.
+// Nor is the recording block (400 site_config_recording_via_own_route; PUT /governance/recording) or the
+// assistant block (400 assistant_settings_via_own_route; PUT /assistant/settings).
+// PutSiteConfigResult is the one that drops all three, for restoring a captured document.
 func (c *Client) PutSiteConfig(ctx context.Context, cfg types.SiteConfig) (
 	out types.SiteConfig, danglingSecretRefs []string, onboardingMarkIgnored bool, err error,
 ) {
@@ -290,6 +291,9 @@ type SiteConfigPutResult struct {
 	// recording block that differs from the stored one, and PutSiteConfigResult did not send it. Only
 	// PUT /governance/recording writes it.
 	RecordingIgnored bool `json:"-"`
+	// AssistantIgnored is set by the SDK, not the server, on the same terms: the document named an
+	// assistant block that differs from the stored one. Only PUT /assistant/settings writes it.
+	AssistantIgnored bool `json:"-"`
 	// ModelProviderWarnings are advisories on the model_providers block, such as an azure_foundry
 	// endpoint that resolves to a private address no internal_hosts entry covers.
 	ModelProviderWarnings []string `json:"model_provider_warnings,omitempty"`
@@ -303,9 +307,10 @@ type SiteConfigPutResult struct {
 // refuses a body that changes the baseline (only PUT /governance/egress-baseline may), so a
 // document captured before a reset, or before the security tier moved the baseline, would
 // otherwise be refused whole. The recording block is stripped on the same terms (only
-// PUT /governance/recording may change it). The server's refusals stay for PutSiteConfig and every
-// other caller; EgressBaselineIgnored and RecordingIgnored report a baseline or recording block in cfg
-// that the stored one does not match.
+// PUT /governance/recording may change it), and so is the assistant block (only PUT /assistant/settings
+// may), whose provider marks the server also drops when a provider goes. The server's refusals stay for
+// PutSiteConfig and every other caller; EgressBaselineIgnored, RecordingIgnored and AssistantIgnored
+// report a block in cfg that the stored one does not match.
 func (c *Client) PutSiteConfigResult(ctx context.Context, cfg types.SiteConfig) (SiteConfigPutResult, error) {
 	return c.PutSiteConfigClearing(ctx, cfg, nil)
 }
@@ -336,6 +341,7 @@ func (c *Client) PutSiteConfigClearing(ctx context.Context, cfg types.SiteConfig
 	cfg.Runners = nil
 	cfg.Egress = nil
 	cfg.Recording = nil
+	cfg.Assistant = nil
 	cfg.InternalHosts = slices.Clone(cfg.InternalHosts)
 	for i := range cfg.InternalHosts {
 		cfg.InternalHosts[i].Baseline = false
@@ -360,65 +366,9 @@ func (c *Client) PutSiteConfigClearing(ctx context.Context, cfg types.SiteConfig
 	if err == nil {
 		resp.EgressBaselineIgnored = baselineAsserted(sent, resp.SiteConfig)
 		resp.RecordingIgnored = recordingAsserted(sent, resp.SiteConfig)
+		resp.AssistantIgnored = assistantAsserted(sent, resp.SiteConfig)
 	}
 	return resp, err
-}
-
-// baselineAsserted reports whether sent asserts an egress baseline that stored does not hold: an egress
-// block whose hosts differ, or a baseline mark on a suffix stored has not marked. A document silent
-// about the baseline (no egress block, no marks), as a pre-0.9 file is, asserts nothing.
-func baselineAsserted(sent, stored types.SiteConfig) bool {
-	hosts := func(sc types.SiteConfig) []string {
-		if sc.Egress == nil {
-			return nil
-		}
-		return normalizedHosts(sc.Egress.BaselineHosts)
-	}
-	if sent.Egress != nil && !slices.Equal(hosts(sent), hosts(stored)) {
-		return true
-	}
-	marked := map[string]bool{}
-	for _, h := range stored.InternalHosts {
-		if h.Baseline {
-			marked[normalizedHost(h.HostSuffix)] = true
-		}
-	}
-	for _, h := range sent.InternalHosts {
-		if h.Baseline && !marked[normalizedHost(h.HostSuffix)] {
-			return true
-		}
-	}
-	return false
-}
-
-// recordingAsserted reports whether sent names a recording block that stored does not hold. An unset
-// block reads as its zero value, as the server compares them; a document silent about it asserts nothing.
-func recordingAsserted(sent, stored types.SiteConfig) bool {
-	if sent.Recording == nil {
-		return false
-	}
-	var have types.SiteRecording
-	if stored.Recording != nil {
-		have = *stored.Recording
-	}
-	return *sent.Recording != have
-}
-
-// normalizedHost lowercases a host name and drops a trailing dot. The server's normalizeHostName
-// (internal/api/egress_baseline.go) lowercases and trims space but keeps a trailing dot, so this compares
-// more loosely than the server writes.
-func normalizedHost(h string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
-}
-
-// normalizedHosts is the sorted, de-duplicated set of normalizedHost over list.
-func normalizedHosts(list []string) []string {
-	out := make([]string, len(list))
-	for i, h := range list {
-		out[i] = normalizedHost(h)
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
 }
 
 // GetModelProviders returns the org's model-provider records with, per provider id, how many people
@@ -915,25 +865,32 @@ func (c *Client) ApplyDrives(ctx context.Context, doc DrivesDocument) (DrivesDoc
 // with Additional, so it upserts the one (subject_type, subject, drive_id)
 // allocation it names and never replaces a subject's other drives.
 //
+// A drive or grant the server already holds as doc states it is not written, so
+// a feature switched off since the drive was made does not refuse the round trip.
+// Each row is compared after the ones before it were written, so of two rows that
+// name the same drive or allocation the last one stands.
+//
 // Nothing doc omits is touched and nothing is deleted — neither POST nor PUT
 // can express that, and this function does not attempt it by other means.
-// Every write's saved row replaces the caller's copy in place, so a partial
-// failure (returned as the second value) leaves doc's earlier entries holding
-// what was actually persisted. On success, the returned document is a fresh
+// The server's row, saved or already held, replaces the caller's copy in place, so
+// a partial failure (returned as the second value) leaves doc's earlier entries
+// holding what is actually persisted. On success, the returned document is a fresh
 // GetDrives — the authoritative post-write state, including the derived
 // fields (grant counts, deployment facts) a write response cannot carry.
 // On a failed write the result holds the steps so far, the failed one included,
 // alongside the error; ApplyDrives is this without the steps.
 func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (DrivesApplyResult, error) {
 	var res DrivesApplyResult
+	held, err := c.drivesHeld(ctx, doc)
+	if err != nil {
+		return res, err
+	}
 	for i, d := range doc.Drives {
-		req := DriveRequest{
-			Name: d.Name, Backend: d.Backend, HostRoot: d.HostRoot,
-			StorageClass: d.StorageClass, HomeTemplate: d.HomeTemplate,
-			SizeMiB: d.SizeMiB, Writable: d.Writable, Reclaim: d.Reclaim, Team: d.Team,
-			// The PUT replaces the whole row, so a second place left out here is cleared.
-			AltBackend: d.AltBackend, AltHostRoot: d.AltHostRoot, AltRunnerID: d.AltRunnerID,
+		if have, same := held.drive(d.UserDrive); same {
+			doc.Drives[i].UserDrive = have
+			continue
 		}
+		req := driveRequestOf(d.UserDrive)
 		var saved UserDrive
 		var err error
 		step := ApplyStep{Kind: "drive", Op: "create", Name: d.Name}
@@ -952,27 +909,14 @@ func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (Dri
 			return res, err
 		}
 		doc.Drives[i].UserDrive = saved
+		held.drives[saved.ID] = saved
 	}
-	// A portal allocation's answer names the folder (object_name); the fresh read below does not carry it.
-	objectNames := map[uuid.UUID]string{}
 	for i, g := range doc.Grants {
-		req := DriveGrantRequest{
-			SubjectType: g.SubjectType, Subject: g.Subject, DriveID: g.DriveID,
-			Priority: g.Priority, SizeMiBOverride: g.SizeMiBOverride,
-			WritableOverride: g.WritableOverride, MembersCanWrite: g.MembersCanWrite,
-			// Always stated, never nil: HomeOverride and Enabled are the two
-			// fields the server treats "the client said nothing" as
-			// meaningfully different from "the client said this exact value"
-			// (see their doc comments on DriveGrantRequest) — a round trip
-			// that left either nil would either fail to restate a pinned
-			// home name (409, ErrConflict) or, worse, mean something
-			// different from what GetDrives just reported.
-			HomeOverride: &g.HomeOverride,
-			Enabled:      &g.Enabled,
-			// Additional: the document's grants are added beside one another;
-			// replacing would leave a subject only the last of its drives.
-			Additional: true,
+		if have, same := held.grant(g); same {
+			doc.Grants[i] = have
+			continue
 		}
+		req := driveGrantRequestOf(g)
 		var saved UserDriveGrant
 		err := c.do(ctx, http.MethodPost, "/api/v1/drives/grants", req, &saved)
 		if err != nil {
@@ -985,16 +929,9 @@ func (c *Client) ApplyDrivesResult(ctx context.Context, doc DrivesDocument) (Dri
 			return res, err
 		}
 		doc.Grants[i] = saved
-		if saved.ObjectName != "" {
-			objectNames[saved.ID] = saved.ObjectName
-		}
+		held.grants[driveGrantKeyOf(saved)] = saved
 	}
-	var err error
 	res.Document, err = c.GetDrives(ctx)
-	for i, g := range res.Document.Grants {
-		if name, ok := objectNames[g.ID]; ok {
-			res.Document.Grants[i].ObjectName = name
-		}
-	}
+	namePortalFolders(res.Document.Grants)
 	return res, err
 }

@@ -1,3 +1,10 @@
+## Images tagged after the ones the tables name
+
+The tables above were taken from the tag their headings name, and no table in
+this file was taken from a newer one. This offer covers an image published at a
+newer tag on the same terms: read its package versions from the image itself, or
+request source.
+
 ## Intermediate tags 0.10.0 through 0.11.2-rc.2, not individually re-scanned (still pullable)
 
 The images above were published at 0.10.0, at every 0.10.x patch through 0.10.6,
@@ -29,14 +36,16 @@ the other images were published at each of these tags. The previous tables (the
 the v0.10.0 tag (`git show v0.10.0:deploy/images/THIRD-PARTY-GPL.md`). The
 corresponding-source obligation for those tags is discharged the same way as for
 the tags above: `https://snapshot.debian.org` pinned to each package's own
-version, or `apt-get source <package>` on a trixie host, which that earlier
-record and the tables above are enough to reconstruct. The offer for them stands
+version, or `apt-get source <package>` on a trixie host. No table in this file
+shows which package versions an image published at an intermediate tag carries:
+read them from the image itself, or request source. The offer for them stands
 while the tags remain pullable, and for three years after the last copy is
 conveyed.
 
 ## Intermediate tags 0.7.8 through 0.9.3, not individually re-scanned (still pullable)
 
-The images above were published at every tag from 0.7.8 through 0.9.3, and those
+The images above, other than `agent-novnc-signin` (first published at 0.10.0-rc.1),
+were published at every tag from 0.7.8 through 0.9.3, and those
 tags are still pullable. The 0.9.4 scan that covered them is recorded at the
 v0.10.0 tag (see the section above). The tables before it (the 0.8.2 and 0.8.3
 scans, the last full scans before 0.9.4) are
@@ -44,9 +53,10 @@ recorded at commit `1cf4815a3` (`git show
 1cf4815a3:deploy/images/THIRD-PARTY-GPL.md`). The corresponding-source
 obligation for those tags is discharged the same way as for the tags above:
 `https://snapshot.debian.org` pinned to each package's own version, or
-`apt-get source <package>` on a trixie host, which that earlier record and the
-tables above are enough to reconstruct. The offer for them stands while the tags
-remain pullable, and for three years after the last copy is conveyed.
+`apt-get source <package>` on a trixie host. No table in this file shows which
+package versions an image published at an intermediate tag carries: read them
+from the image itself, or request source. The offer for them stands while the
+tags remain pullable, and for three years after the last copy is conveyed.
 
 ## Intermediate tags 0.6.6 through 0.7.7, not individually re-scanned (still pullable)
 
@@ -54,10 +64,10 @@ remain pullable, and for three years after the last copy is conveyed.
 were tagged and published at every one of 0.6.6 through 0.7.7 (all still
 pullable — `gh api .../packages/container/agent-base/versions` lists them),
 but this file was not regenerated for any of them; the last full scan before
-the one in the body above (tag 0.7.8) was 0.6.6, recorded at commit
+the 0.7.8 scan was 0.6.6, recorded at commit
 `9eaeca03` (`deploy/images/THIRD-PARTY-GPL.md` at that revision — `git show
 9eaeca03:deploy/images/THIRD-PARTY-GPL.md`). Comparing that 0.6.6 snapshot
-against the current 0.7.8 scan above, package-name-for-package-name, per
+against the 0.7.8 scan, package-name-for-package-name, per
 image: no component was dropped between the two, and the only version-string
 changes are `libevent-core-2.1-7` (`agent-base`/`agent-codex-cli`/
 `agent-aws-sso`) gaining a `+deb12u1` point release, `ca-certificates`
@@ -65,8 +75,9 @@ appearing in `wardynd`/`wardyn-proxy` (it was not flagged GPL/LGPL in the
 0.6.6 scan), and `agent-aws-sso` additionally carrying `libevent-core-2.1-7`
 and `libutempter0`. The corresponding-source obligation for 0.6.6 through
 0.7.7 is discharged the same way as 0.7.8's: `https://snapshot.debian.org`
-pinned to each package's own version, which this note and the 0.6.6 commit
-above are enough to reconstruct even though no per-tag table was generated.
+pinned to each package's own version. No per-tag table was generated, and this
+note does not show which versions a given tag carries: read them from the image
+itself, or request source.
 
 Unlike the section below, these tags have not been withdrawn: per the header's
 own rule (this offer stands while an image remains pullable, and for three

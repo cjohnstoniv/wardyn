@@ -42,15 +42,11 @@ import { GROUPS_READ_AT_SIGNIN } from "./groups-copy";
 //     hints, and the per-row remove action — the same shape governance's
 //     assignments table already uses.
 //   PEOPLE.CANCEL — the "Allocate a drive" form's Cancel button.
-//   PREVIEW.FIELD_CLAIMS / FIELD_CLAIMS_HINT — the "Who gets what" preview
-//     takes the claims a token would carry, exactly what the People step's
-//     and the governance preview take (§7.3): it has no field label or hint
-//     of its own.
 //   ACCESS_STATE.FETCH_FAILED_RETRY — the Retry beside DRIVES's own
 //     FETCH_FAILED_TITLE / _BODY (§7.4).
 
 export { PERM } from "./permissions-copy";
-export { ACCESS_STATE, PEOPLE, PREVIEW } from "./people-access-copy";
+export { ACCESS_STATE, PEOPLE } from "./people-access-copy";
 
 // The rest of §7.1 is reused AT ITS OWN HOME, not through here — each already
 // lives beside the component that draws it, and a re-export would only add an
@@ -296,7 +292,7 @@ export const DRIVES = {
   ALLOC_TITLE: "Allocations",
   ALLOC_LEAD: "Who gets a drive. A person's own row beats their group's; a group's beats everyone's. A person can be given more than one drive.",
   PRECEDENCE:
-    "The most specific allocation wins: a person beats a group, and a group beats everyone. Within a person, the sign-in subject beats the email. Between groups, the higher priority wins, then the drive name.",
+    "The most specific allocation wins: a person beats a group, a group beats a user type, and a user type beats everyone. Within a person, the sign-in subject beats the email. Between groups, the higher priority wins, then the drive name, then the group that sorts first.",
   // EFFECT_NOTE and SIGNIN_NOTE are two halves of ONE fact and render
   // together, the governance round's lesson carried over with the object
   // changed: an ALLOCATION is a row the resolver re-reads every run, so it
@@ -353,12 +349,13 @@ export const DRIVES = {
   EMPTY_ALLOC_TITLE: "No allocations yet",
   EMPTY_ALLOC_BODY: "A drive with no allocation is mounted by nobody. Allocate one to a group to start.",
   PREVIEW_TITLE: "Who gets what",
-  // The preview has no field label or hint of its own (PREVIEW.FIELD_CLAIMS /
-  // _HINT, §7.1). Its footer is GOV.PREVIEW_NOT_SAVED; its failure arm is
+  // The preview's field has an order of its own (drivePreviewClaims), so it has its own label and hint. Its footer is GOV.PREVIEW_NOT_SAVED; its failure arm is
   // GOV.PREVIEW_RESULT_UNKNOWN. It resolves the claims AS TYPED against the
   // allocations and is not a person lookup; a truncated snapshot surfaces at
   // the member's launch as MEMBER.DENIED_STALE_GROUPS, not here.
-  PREVIEW_LEAD: "Paste the roles, groups, or email a person's token would carry, choose their user type, and see which drive and directory they would mount.",
+  PREVIEW_LEAD: "Paste what a person's token would carry: the sign-in subject on line 1, the email on line 2 (empty if there is none), then the roles and groups. Choose their user type, and see which drive and directory they would mount.",
+  PREVIEW_CLAIMS: "Sign-in subject, email, roles and groups",
+  PREVIEW_CLAIMS_HINT: "One value per line, in this order. Leave line 2 empty if there is no email.",
   PREVIEW_CTA: "Preview",
   PREVIEW_NONE: "No drive is allocated to these claims.",
   // {tier} is one of the four PREVIEW_TIER_* words, frozen in the table
@@ -369,7 +366,7 @@ export const DRIVES = {
   PREVIEW_TIER_USER_TYPE: "user type",
   PREVIEW_TIER_ALL: "everyone",
   PREVIEW_OBJECT_LABEL: "Storage object",
-  PREVIEW_OBJECT_HINT: "What the reclaim command names — copy it when someone leaves.",
+  PREVIEW_OBJECT_HINT: "What the reclaim command names — copy it when someone leaves. It is right only with the sign-in subject on line 1 and the email on line 2.",
   PREVIEW_ENFORCEMENT_LABEL: "Enforcement",
 
   // ---- §7.4 write refusals and states ----

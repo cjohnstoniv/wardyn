@@ -446,11 +446,11 @@ func TestLocalRouteRejectsBadPathSegment(t *testing.T) {
 // TestLocalToolApprovalCreateForwardsSanitizedScope covers the sandbox-facing
 // tool-hold raise: the run token is injected (the sandbox is tokenless), the
 // smuggled Authorization is stripped, and the persisted requested_scope is the
-// {tool, cmd, env} shape the approvals screen renders — with cmd clamped and
-// env reduced to NAMES.
+// {tool, cmd, env} shape the approvals screen renders — with cmd whole and env
+// reduced to NAMES.
 func TestLocalToolApprovalCreateForwardsSanitizedScope(t *testing.T) {
 	apID := uuid.New()
-	longCmd := strings.Repeat("x", maxToolCmd+500)
+	longCmd := strings.Repeat("x", maxToolCmd-4) + "tail"
 
 	var gotAuth, gotPath, gotBody string
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -501,10 +501,8 @@ func TestLocalToolApprovalCreateForwardsSanitizedScope(t *testing.T) {
 	if fwd.Kind != "tool_call" || fwd.RequestedScope.Tool != "Bash" {
 		t.Fatalf("forwarded = %+v", fwd)
 	}
-	// Clamped, and the truncation is VISIBLE — a human must never decide on a
-	// silently shortened command.
-	if want := strings.Repeat("x", maxToolCmd) + "… (truncated)"; fwd.RequestedScope.Cmd != want {
-		t.Fatalf("cmd = %d bytes (%q…), want the clamped+marked form", len(fwd.RequestedScope.Cmd), fwd.RequestedScope.Cmd[:20])
+	if fwd.RequestedScope.Cmd != longCmd {
+		t.Fatalf("cmd = %d bytes, want all %d", len(fwd.RequestedScope.Cmd), len(longCmd))
 	}
 	if fwd.RequestedScope.Env != "AWS_PROFILE, HOME" {
 		t.Fatalf("env = %q, want the joined NAME list", fwd.RequestedScope.Env)
@@ -516,6 +514,37 @@ func TestLocalToolApprovalCreateForwardsSanitizedScope(t *testing.T) {
 	}
 	if d.ApprovalID == nil || *d.ApprovalID != apID {
 		t.Fatalf("decision approval_id = %v, want %v", d.ApprovalID, apID)
+	}
+}
+
+// A person approves a whole call, so one they cannot be shown whole is refused before any approval exists. A tool
+// rule still decides a call of any size.
+func TestLocalToolApprovalNeverAsksAboutAPartOfACall(t *testing.T) {
+	raised := 0
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		raised++
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer cp.Close()
+	for _, tc := range []struct {
+		name, tool, cmd string
+		code            int
+	}{
+		{"over the text cap", "Bash", strings.Repeat("x", maxToolCmd+1), http.StatusRequestEntityTooLarge},
+		{"over it once hidden characters are spelled out", "Bash", strings.Repeat("\u200b", maxToolCmd/8+1), http.StatusRequestEntityTooLarge},
+		{"over the stored scope cap", "Bash", strings.Repeat("<", maxToolCmd), http.StatusRequestEntityTooLarge},
+		{"allowed by rule", "Write", strings.Repeat("x", maxToolCmd+1), http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := newLocalRouteProxy(t, "http://wardynd.test:8080", "RUNTOK", upstreamAddr(cp), nil, nil)
+			p.policy = CompilePolicy(types.RunPolicySpec{ToolRules: []types.ToolRule{{Tool: "Write", Effect: types.ToolAllow}}})
+			body, _ := json.Marshal(map[string]any{"kind": "tool_call", "payload": map[string]any{"tool": tc.tool, "cmd": tc.cmd}})
+			rec := httptest.NewRecorder()
+			p.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, routeApprovalsCreate, bytes.NewReader(body)))
+			if rec.Code != tc.code || raised != 0 {
+				t.Fatalf("status = %d (%s), raised %d; want %d and nothing raised", rec.Code, rec.Body.String(), raised, tc.code)
+			}
+		})
 	}
 }
 

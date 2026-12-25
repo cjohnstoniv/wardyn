@@ -324,6 +324,9 @@ func (s *moveOwedSettle) PauseSettleFor(context.Context, uuid.UUID) (time.Time, 
 func (s *moveOwedSettle) NotePauseSettle(context.Context, uuid.UUID, time.Duration) (time.Time, error) {
 	return time.Now().Add(-time.Minute), nil
 }
+func (s *moveOwedSettle) ExtendPauseSettle(context.Context, uuid.UUID, time.Time, time.Duration) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
 func (s *moveOwedSettle) NotePauseIntent(context.Context, uuid.UUID, time.Duration) (time.Time, bool, error) {
 	return time.Now().Add(-time.Minute), false, nil
 }

@@ -129,6 +129,56 @@ func TestRenewalLockWaitEndsWithTheRequestContext(t *testing.T) {
 	}
 }
 
+// TestARenewalOnceSentOutlivesItsRequest: the server rotates the secret as it answers a renewal, so a request
+// whose context ends while that answer is on its way still stores it, and the next request renews nothing.
+func TestARenewalOnceSentOutlivesItsRequest(t *testing.T) {
+	f := newSignInOrg(t)
+	f.refreshBarrier = 300 * time.Millisecond // the first refresh's answer is held this long
+	cliEnv(t, approveInBrowser(t, f, nil))
+	keychainReady = func() error { return errors.New("no session bus") }
+	advance := skewClock(t)
+	if _, _, err := runCLI(t, "", "login", f.srv.URL); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	origin, err := cliprofile.Normalize(f.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &sessionState{}
+	sess.resolve(context.Background(), f.srv.URL)
+	advance(intoMargin)
+	hc := &http.Client{Transport: sessionTransport{base: &countingRoundTripper{}, origin: origin, sess: sess}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for len(f.inflight) == 0 && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	for _, tc := range []struct {
+		ctx  context.Context
+		want error
+	}{{ctx, context.Canceled}, {context.Background(), nil}} {
+		req, err := http.NewRequestWithContext(tc.ctx, http.MethodGet, f.srv.URL+"/api/v1/runs/"+fakeRunID.String(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := hc.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("request: err %v, want %v", err, tc.want)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.refreshes != 1 || f.polls != 1 {
+		t.Errorf("%d refreshes and %d polls, want 1 and 1: the first answer was stored", f.refreshes, f.polls)
+	}
+}
+
 // TestEndedContextStillLatchesAChangedSignIn: a request whose context has already ended, and whose renewal
 // read finds another sign-in stored, is refused as a changed sign-in and latches, as it would on a live
 // context. An ended context never turns a changed sign-in into something a later request tries again.

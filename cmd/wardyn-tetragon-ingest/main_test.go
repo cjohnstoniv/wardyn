@@ -41,7 +41,7 @@ func TestTailExport_ReadsRotatedFileFromStart(t *testing.T) {
 		mu.Lock()
 		bodies = append(bodies, string(b))
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 
@@ -194,7 +194,7 @@ func TestTailExport_ReassemblesLineSplitAcrossEOF(t *testing.T) {
 		mu.Lock()
 		bodies = append(bodies, string(b))
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 
@@ -281,7 +281,7 @@ func TestTailExport_CapsPendingLineAt1MiB(t *testing.T) {
 		mu.Lock()
 		bodies = append(bodies, string(b))
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 
@@ -391,7 +391,7 @@ func TestTailExport_ResyncsPastStillStreamingOversizedLine(t *testing.T) {
 		mu.Lock()
 		bodies = append(bodies, string(b))
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 
@@ -502,7 +502,7 @@ func TestTailExport_FollowsRenameAndRecreateLargerFile(t *testing.T) {
 		mu.Lock()
 		bodies = append(bodies, string(b))
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 	sink := newEventSink(srv.URL, "tok", 64, 8, 20*time.Millisecond, srv.Client())

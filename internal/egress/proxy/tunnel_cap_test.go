@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -174,22 +176,28 @@ func TestTunnelCap_DrainReleasesTheSlots(t *testing.T) {
 
 // TestTunnelCap_ResumedRelayFlowsLeaveTheSigninLane: a relay flow resumed from
 // its ask holds the relay's slot, not the proxy's, so a VM guest at the relay's
-// bound cannot starve the person's sign-in CONNECT.
+// bound cannot starve the person's sign-in CONNECT, whether its flows are tunnels
+// to an allowed host or to one the organisation serves.
 func TestTunnelCap_ResumedRelayFlowsLeaveTheSigninLane(t *testing.T) {
-	rig := newSigninLaneRigFor(t, true, func(o *Options) {
-		o.Policy = CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{"site.test", "relay.test"}})
-	})
-	for i := range maxOpenTunnels {
-		flow := fmt.Sprintf("%016x", i+1)
-		if st, _, _ := stagedConnect(t, rig.relayAddr, "relay.test:443", flow, vmnetStageAsk); st != http.StatusNoContent {
-			t.Fatalf("relay ask %d = %d, want 204", i+1, st)
-		}
-		if st, _, _ := stagedConnect(t, rig.relayAddr, "relay.test:443", flow, vmnetStageTunnel); st != http.StatusOK {
-			t.Fatalf("relay tunnel %d = %d, want 200", i+1, st)
-		}
-	}
-	if _, _, st := rig.connect(t, rig.signinAddr, "site.test:443", signinAuth(rig.goodCred)); st != http.StatusOK {
-		t.Fatalf("sign-in CONNECT beside %d relay flows = %d, want 200", maxOpenTunnels, st)
+	for _, host := range []string{"relay.test", "api.corp.example"} {
+		t.Run(host, func(t *testing.T) {
+			rig := newSigninLaneRigFor(t, true, func(o *Options) {
+				o.Policy = CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{"site.test", "relay.test"}})
+				o.ViaOrgRoutes = []ViaOrgRoute{{GrantID: uuid.New(), Host: "api.corp.example"}}
+			})
+			for i := range maxOpenTunnels {
+				flow := fmt.Sprintf("%016x", i+1)
+				if st, _, _ := stagedConnect(t, rig.relayAddr, host+":443", flow, vmnetStageAsk); st != http.StatusNoContent {
+					t.Fatalf("relay ask %d = %d, want 204", i+1, st)
+				}
+				if st, _, _ := stagedConnect(t, rig.relayAddr, host+":443", flow, vmnetStageTunnel); st != http.StatusOK {
+					t.Fatalf("relay tunnel %d = %d, want 200", i+1, st)
+				}
+			}
+			if _, _, st := rig.connect(t, rig.signinAddr, "site.test:443", signinAuth(rig.goodCred)); st != http.StatusOK {
+				t.Fatalf("sign-in CONNECT beside %d relay flows = %d, want 200", maxOpenTunnels, st)
+			}
+		})
 	}
 }
 

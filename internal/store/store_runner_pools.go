@@ -404,7 +404,11 @@ func (s PG) DeleteRunnerPoolsByOwner(ctx context.Context, owner string) ([]Runne
 		}
 		// So do the workloads they own, as deleteWorkload deletes one: each current run is owed its end,
 		// and a run that waited on it to take over has nothing left to wait for. The owed ends, those
-		// and the ones already owed, stay owed but no longer name the person.
+		// and the ones already owed, stay owed but no longer name the person. The workloads are locked before the
+		// owed ends, as SetWorkloadRun takes them.
+		if _, err = q.Exec(ctx, `SELECT 1 FROM workloads WHERE owner = $1 ORDER BY id FOR UPDATE`, owner); err != nil {
+			return err
+		}
 		if _, err = q.Exec(ctx, `
 			UPDATE workload_run_ends SET after_run_id = NULL, reason = $2
 			WHERE after_run_id IN (SELECT current_run_id FROM workloads WHERE owner = $1 AND current_run_id IS NOT NULL)`,

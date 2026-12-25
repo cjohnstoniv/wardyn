@@ -195,7 +195,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_RUNNERD_RELAY_SERVICE_PORT` | port | (required) | **`serve --substrate k8s`**, chart-set: the relay Service's port, which run proxies dial at its ClusterIP |
 | `WARDYN_RUNNERD_SINK_PORT` | port | (required) | **`serve --substrate k8s`**, chart-set: the decision sink's port, on the pod IP and on the relay Service; each proxy's `decision_sink.url` names it |
 | `WARDYN_RUNNERD_CLUSTER_DOMAIN` | DNS name | (required) | **`serve --substrate k8s`**, chart-set: the cluster DNS suffix every proxy hard-denies |
-| `WARDYN_RUNNERD_APISERVER_PEERS` | JSON list | (unset) | **`serve --substrate k8s`**, chart-set from `apiServer.peers`: NetworkPolicy peers whose `ipBlock.cidr` every proxy hard-denies |
+| `WARDYN_RUNNERD_APISERVER_PEERS` | JSON list | (unset) | **`serve --substrate k8s`**, chart-set from `apiServer.peers`: NetworkPolicy peers whose `ipBlock.cidr` every proxy hard-denies. With this and `WARDYN_RUNNERD_HARD_DENY_CIDRS` both unset, startup logs a warning |
 | `WARDYN_RUNNERD_HARD_DENY_CIDRS` | CIDR list | (unset) | **`serve --substrate k8s`**, chart-set: further in-cluster CIDRs (pod and Service ranges) every proxy hard-denies |
 | `WARDYN_RUNNERD_POD_SELECTOR` | JSON object | (required) | **`serve --substrate k8s`**, chart-set: runnerd's own pod labels, which each run's proxy NetworkPolicy admits for the relay and sink ports |
 | `WARDYN_RUNNERD_ARCH` | `amd64` or `arm64` | (required for k8s) | **`register`, `serve --substrate k8s`**, `--arch`'s twin, chart `sandbox.arch`: run pods get this `kubernetes.io/arch` node selector and the runner reports it. Another selector arch refuses boot; Docker refuses it. Mixed clusters install one release per arch |
@@ -247,7 +247,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_HOST_PROXY_B64` | string (base64 JSON) | (unset) | host-side proxy detection, captured by [`scripts/up.sh`](../scripts/up.sh) on the host and consumed by the Getting-started "Host proxy" step. **Diagnostics only.** [Details](#wardyn_host_proxy_b64) |
 | `WARDYN_AUDIT_SINKS` 🔒 | string (JSON) | (unset) | audit sink config file/webhook/syslog/otlp (flag `-audit-sinks`). A webhook or otlp `bearer_token` requires an `https://` url — boot fails rather than replay the SIEM credential in cleartext on every POST. Schema: [Audit sinks](#audit-sinks-wardyn_audit_sinks) below |
 | `WARDYN_APPROVAL_NOTIFY` 🔒 | string (JSON) | (unset) | approval notification config (flag `-approval-notify`): channels that are told when an approval is waiting. Unset or empty means off. Any bad value refuses boot, naming the channel `id` and the rule. [Details](#wardyn_approval_notify) |
-| `WARDYN_AUDIT_SPOOL` | string | `./data/audit-spool.jsonl` | append-only JSONL fallback for failed audit writes (flag `-audit-spool`); a sibling `<path>.quarantine` appears if the store permanently refuses a spooled line |
+| `WARDYN_AUDIT_SPOOL` | string | `./data/audit-spool.jsonl` | append-only JSONL fallback for failed audit writes (flag `-audit-spool`). One that cannot be opened is a WARN at boot, or a refused boot with `WARDYN_AUDIT_STRICT` on. A sibling `<path>.quarantine` appears if the store permanently refuses a spooled line |
 | `WARDYN_AUDIT_SEAL` | string | `off` | `off`, `fields` or `full` (flag `-audit-seal`). With `fields`, personal fields reach every audit sink only as ciphertext; with `full`, a person in `actor` or `target` is a subject, shown while their key exists and `[erased]` after. [Details](#wardyn_audit_seal) |
 | `WARDYN_AUDIT_STRICT` | bool | `false` | strict audit (flag `-audit-strict`): a covered policy, governance, approval or grant change is refused `503 audit_unavailable` if its audit intent row cannot be written first. The handler's own detailed row can still spool. [Details](OPERATIONS.md#the-audit-log-cant-quietly-rot) |
 | `WARDYN_AUDIT_SOURCE` | string | (unset) | optional static string stamped as an extra top-level `"source"` field on every event a configured sink serializes, never written to Postgres (flag `-audit-source`). [Details](#wardyn_audit_source) |
@@ -267,7 +267,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_LOCAL_TRUST_FORWARDER` | bool | **binary: `false`; compose: `true`** | under local-mode, also accept the peers `WARDYN_LOCAL_TRUSTED_PEERS` names (flag `-local-trust-forwarder`) |
 | `WARDYN_LOCAL_TRUSTED_PEERS` | string (IP/CIDR list) | (unset: resolved at boot) | the non-loopback peers `WARDYN_LOCAL_TRUST_FORWARDER` trusts (flag `-local-trusted-peers`). Unset: the default gateway and wardynd's own addresses, where published-port traffic arrives (measured on Linux Docker and rootless Podman 4.9) |
 | `WARDYN_ALLOW_LOCAL_MODE_WITH_OIDC` | bool | `false` | override: allow boot with `-local-mode` explicitly set alongside a configured `WARDYN_OIDC_ISSUER`, which silently disables the configured OIDC/SSO admin-member RBAC deployment; normally refused (`resolveLocalMode`, [`cmd/wardynd/boot_flags.go`](../cmd/wardynd/boot_flags.go)) (flag `-allow-local-mode-with-oidc`). [Details](#wardyn_allow_local_mode_with_oidc) |
-| `WARDYN_USER_DESKTOP` | bool | `false` | **user desktop**: asserts that the human using this daemon is a **user**; boot is **refused** unless local mode is off and OIDC is configured (flag `-member-mode`). Set `WARDYN_ORG_URL` to enrol, see [Enrolling into an org control plane](DESKTOP.md#enrolling-into-an-org-control-plane). [Details](#wardyn_user_desktop) |
+| `WARDYN_USER_DESKTOP` | bool | `false` | **user desktop**: asserts that the human using this daemon is a **user**; boot is **refused** where that is false (flag `-member-mode`). Set `WARDYN_ORG_URL` to enrol, see [Enrolling into an org control plane](DESKTOP.md#enrolling-into-an-org-control-plane). [Details](#wardyn_user_desktop) |
 | `WARDYN_ORG_URL` | string | (unset) | Desktop enrolment URL (`-org-url`); unset disables hybrid posture. Requires `WARDYN_USER_DESKTOP`; failed enrolment refuses boot. [Details](#wardyn_org_url) |
 | `WARDYN_RUNNER_ORG_URL` | string | (unset) | Public runner identity binding (`-runner-org-url`); invalid/unset refuses registration/streams. HTTPS or loopback HTTP; no userinfo/query/fragment. Never inferred from headers. |
 | `WARDYN_RUNNER_STATE_DIR` | path | (unset) | a service file from before `runnerd.json` held it ([`setup_host.go`](../cmd/wardyn-runnerd/setup_host.go) reads it back at a rerun), the private directory holding the runner's identity (`runner.json`). Now `setup` writes it as `state_dir` in `runnerd.json`; `wardyn-runnerd` never reads the variable. |
@@ -282,7 +282,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_SCIM_PURGE_AFTER` | duration | `720h` | How long after SCIM suspends a person the purge sweeper purges them: stored credentials and masking copies erased. `0` disables the automatic purge; a negative value refuses boot (flag `-scim-purge-after`). [Details](#wardyn_scim_purge_after) |
 | `WARDYN_SCIM_LEAVER_WORKSPACES` | string | `reassign` | What a purge does with the workspaces the purged person owns: `reassign` hands them to the operator, `keep` leaves them with the person. Any other value refuses boot (flag `-scim-leaver-workspaces`). [Details](#wardyn_scim_leaver_workspaces) |
 | `WARDYN_USER_WORKSPACE_ROOTS` | CSV (absolute paths) | (unset = **members may not mount host directories**) | The absolute host directories a **member's own** `local_dir` workspace source may live under. Unset (the default) fails closed (flag `-member-workspace-roots`). [Details](#wardyn_user_workspace_roots) |
-| `WARDYN_USER_WORKSPACE_ROOTS_MAP` | JSON | (unset) | Per-member override of the list above, keyed by lowercased OIDC `sub` **or** email; a principal with an entry uses **only** that entry (flag `-member-workspace-roots-map`). [Details](#wardyn_user_workspace_roots_map) |
+| `WARDYN_USER_WORKSPACE_ROOTS_MAP` | JSON | (unset) | Per-member override of the list above, keyed by lowercased OIDC `sub`, never by email; a principal with an entry uses **only** that entry (flag `-member-workspace-roots-map`). [Details](#wardyn_user_workspace_roots_map) |
 | `WARDYN_USER_WRITABLE_ROOTS` | CSV (absolute paths) | (unset = **no writable member mounts at all**) | Where a member may mark **their own** mount writable. Unset means every member mount is read-only (flag `-member-writable-roots`). [Details](#wardyn_user_writable_roots) |
 | `WARDYN_USER_WRITABLE_DENY` | CSV (absolute paths) | (unset) | carve-outs from `WARDYN_USER_WRITABLE_ROOTS`. **Deny wins** over allow and is checked first, so a subtree inside a writable root can be pinned read-only for members. A writable mount may neither be inside a denied path nor contain one (flag `-member-writable-deny`). |
 | `WARDYN_USER_DRIVE_HOST_ROOTS` | CSV (absolute paths) | (unset = **no `host_path` user drive may be registered**) | The absolute host directories a **user drive** of backend `host_path` may be registered inside. Unset (the default) fails closed. It must not name a tree `WARDYN_USER_WORKSPACE_ROOTS` also names; boot WARNs (`MountCeilingOverlapWarnings` and `ParseUserDriveHostRoots`, [`internal/runner/user_drive_mount.go`](../internal/runner/user_drive_mount.go); flag `-user-drive-host-roots`). [Details](#wardyn_user_drive_host_roots) |
@@ -322,7 +322,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_ORPHAN_SWEEP_HOLD` | duration | (unset: off) | After a database restore, keeps a server Docker sandbox that has no run row, stopped with no network, for this long before the orphan sweep removes it; at most `24h` (flag `-orphan-sweep-hold`). [Details](#wardyn_orphan_sweep_hold) |
 | `WARDYN_APPROVAL_EXPIRY_INTERVAL` | duration | `10m` | Sweep interval for stale approvals; 0 disables, which removes the only thing that bounds a PENDING request with no run-scoped wait/end (flag `-approval-expiry-interval`). [Details](#wardyn_approval_expiry_interval) |
 | `WARDYN_AUTOSTOP_INTERVAL` | duration | `1m` | lifecycle reaper scan interval; 0 disables (flag `-autostop-interval`) |
-| `WARDYN_AUDIT_COALESCE_WINDOW` | duration | `5m` | Fold identical consecutive `auth.fail` audit rows into the first row plus one new summary row; `0` disables the folding (flag `-audit-coalesce-window`). [Details](#wardyn_audit_coalesce_window) |
+| `WARDYN_AUDIT_COALESCE_WINDOW` | duration | `5m` | Fold identical `auth.fail` audit rows into the first row plus one new summary row; `0` disables the folding (flag `-audit-coalesce-window`). [Details](#wardyn_audit_coalesce_window) |
 | `WARDYN_AUDIT_CHECKPOINT_INTERVAL` | duration | `1m` | How often wardynd signs a checkpoint over new audit rows with the boot key `wardyn-audit-receipt-key`, made on first start. `0` turns signing off; 1s to 9s is refused at boot (flag `-audit-checkpoint-interval`) |
 | `WARDYN_AUDIT_REQUIRE_HYBRID` | bool | `false` | Sign no Ed25519-only audit checkpoint (`wardyn-audit-checkpoint/2`). Signing waits while no hybrid checkpoint can be written. Refused at boot in FIPS mode (flag `-audit-require-hybrid`; [details](#wardyn_audit_require_hybrid)) |
 | `WARDYN_SCAN_AI_ADVISOR` | bool | `false` | opt-in advisory AI workspace-scan fallback (flag `-scan-ai-advisor`); the resident `claude` CLI runs with no tools or MCP servers, so it must accept `--tools` and `--strict-mcp-config` |
@@ -510,6 +510,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Each enrolled device's audit push holds one connection while its claimed hashes are recomputed, a device has at most one push in flight (a second concurrent push is answered 429 with `Retry-After`).
 - So budget one connection per device you expect to push at the same moment.
 - **Lock connections, on top of `pool_max_conns`:** the cross-replica locks (the per-run operation lock, the site-configuration and capability-enforcement writers, the audit chain verify sweep, and the AWS SSO and Azure DevOps sign-in refresh single-flights; [`internal/db/locks.go`](../internal/db/locks.go)).
+- The lock that orders a take over request's audit rows is one more.
 - They each hold a connection of their own, dialled from the same DSN and kept out of the request pool.
 - So a slow guarded operation can never starve the queries it guards.
 - A process holds at most **8** at once (`WARDYN_LOCK_POOL_MAX_CONNS`, default 8).
@@ -1213,6 +1214,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - It adds no middleware — the admin/member split in `internal/api` already enforces everything — it makes the assumption *checkable*.
 - Boot is **refused** unless local mode is off (it bypasses public-API auth and would make the loopback developer an admin)
 - **And** OIDC is configured (with no signed-in identity there is no role to derive, so every caller is an admin).
+- **And** a `WARDYN_OIDC_ROLE_MAP`, a `WARDYN_OIDC_OPERATOR_EMAILS` or a role mapping stored in the console exists, even with `WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST` set: with none, everyone who signs in is an admin. Set one of the two variables: a stored mapping alone starts only with that override, and with a warning.
+- **And** `WARDYN_ADMIN_TOKEN` is not the published demo token. A token under 32 bytes on a loopback bind starts with a warning; an empty one is accepted.
 - Set `WARDYN_ORG_URL` as well to enrol this device and forward its audit events to an organisation; leaving that URL unset keeps the desktop standalone.
 - See [Enrolling into an org control plane](DESKTOP.md#enrolling-into-an-org-control-plane), `validateMemberModePosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)) and [docs/design/member-role-desktop.md](design/member-role-desktop.md) (flag `-member-mode`).
 
@@ -1259,6 +1262,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Unless wardynd serves TLS or `WARDYN_TLS_TERMINATED` is on, and when the value is under 32 bytes or equals `WARDYN_SCIM_TOKEN_NEXT` or `WARDYN_ADMIN_TOKEN`.
 - A request with any other bearer is a 401 and an `auth.fail` row with reason `invalid_scim_token`; admitted requests are limited per replica, and bodies to 64 KiB.
 - The token can only remove access: it can never grant it, rebind an identity or act as the admin token.
+- Unset, the purge sweeper stops: suspended people are not purged, and unfinished suspensions, purges and group removals stay unfinished until it is set again. Each boot then warns with the counts.
 - Map the Entra `objectId` to `externalId`.
 - Whether or not SCIM is on, every sign-in now writes its identity row inside the gate and fails closed, so a database outage denies sign-ins, as an unreadable role-mapping store already does (flag `-scim-token`).
 
@@ -1291,6 +1295,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - So a symlink *inside* a root pointing *out* of every root is refused
 - And never if it is or traverses a credential dotfile path (`.ssh`, `.aws`, `.azure`, `.claude`, `.wardyn`, `.gnupg`, `.docker`, `.kube`, `.config/gh`, `.config/gcloud`, `.netrc`, `.git-credentials`, `.git/config`, `Library/Keychains`), even when a root is too wide.
 - The same list covers `.codex`, `.gemini`, `.npmrc`, `.pypirc` and `macos-vm.noindex`.
+- A folder that directly holds a login is refused as well, at onboarding and at the bind, because the bind would carry it: a home folder, or a home's `.config` or `Library`. The refusal names what it holds; mount the project folder itself.
+- What counts as a login is a `.ssh` or `.gnupg` folder, `.netrc`, `.git-credentials`, or the file another tool's sign-in writes (such as `.aws/credentials`), so a project's own `.aws` or `.claude` folder does not. A folder further up, such as `/home`, is not looked into: keep it out of the roots.
 - Checked at onboarding, again at run-create on the resolved spec, and a **third** time in the docker driver immediately before the bind.
 - A member's folder scan opens every folder from the top of the drive down to the member's folder, so the server's user needs read access to each one.
 - Where the server's user can only pass through one of them (execute without read), the scan is refused as outside the member's roots and the server log says why.
@@ -1311,7 +1317,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_USER_WORKSPACE_ROOTS_MAP`
 
-- Per-member override of the list above, `{"<principal>": ["/abs/root", ...]}` keyed by lowercased OIDC `sub` **or** email (the same dual-key identity a `capability_grants` `user` subject uses).
+- Per-member override of the list above, `{"<principal>": ["/abs/root", ...]}` keyed by lowercased OIDC `sub`.
+- An email is never looked up: an entry keyed by one does nothing and that person keeps the shared list. Boot WARNs about a key with an `@`.
 - A principal with an entry uses **only** that entry — per-member **REPLACES** the shared list rather than unioning with it, because per-member exists to *narrow* and a union would make adding a row widen.
 - An entry with an empty list means that member mounts nothing.
 - Malformed JSON, an empty key, or a non-absolute/uncleaned path fails boot closed (flag `-member-workspace-roots-map`)
@@ -1441,6 +1448,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Member mode is refused because it relies on the admin token as a **process credential** ([deploy/desktop/wardyn.env.m-prime.example](../deploy/desktop/wardyn.env.m-prime.example))
 - Refusing the no-operator-list override is what makes the "every signed-in human is an admin" role-derivation branch unreachable, which is why `/healthz`'s `sso_only` bit lets the sign-in screen drop that caveat.
 - Publishes `sso_only` on `/healthz`, and forces its sibling `token_login` bit false, so the sign-in screen renders only what can work.
+- The compose stack always sets an admin token, so `true` refuses to start there.
 - See `validateSSOOnlyPosture` ([`cmd/wardynd/boot_posture.go`](../cmd/wardynd/boot_posture.go)) (flag `-sso-only`).
 
 ### `WARDYN_OIDC_ROLE_MAP`
@@ -1629,16 +1637,17 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_AUDIT_COALESCE_WINDOW`
 
-- Fold IDENTICAL consecutive `auth.fail` audit rows
+- Fold IDENTICAL `auth.fail` audit rows, whatever other refusals come between them
 - Same refusing boundary, same `reason`, same path (the peer is deliberately NOT in the key: a caller that rotates its source address would otherwise write one row per request)
 - Into the FIRST row plus one **new** summary row carrying `count`, `peers` (distinct peer IPs, port stripped, saturating at 100), `peer_ips` (those addresses, capped at 100) and `peers_truncated`, `first_seen` and `last_seen`.
 - Never an update of the first row: `audit_events` is append-only and hash-chained, so a summary is always another append.
-- **This is the maximum GAP between two consecutive identical rows, not a cap on how long a streak may run**
+- **This is the maximum GAP between two identical rows, not a cap on how long a streak may run**
 - The flood it exists for was one row a minute, forever, from a single sidecar retrying a renew the control plane would never grant, which the `auth.fail` rate limiter (1/sec, burst 5) never trips
 - And which still evicted every real security event out of the console's 1000-row window in minutes.
 - A streak is also closed at 1000 rows, so one summary row can never stand for unbounded volume, and folded rows are counted in `wardyn_auth_failed_suppressed_total` exactly like rate-limited ones.
 - **The summary row pays the `auth.fail` rate limiter too**, exactly like a first row
-- A streak closes on every key change, so an unmetered summary emit would hand a client alternating two paths one free audit row per two requests
+- At most 32 streaks are open at once; a new key past that closes the quietest
+- An unmetered summary emit would hand a client rotating through more paths than that one free audit row per two requests
 - A summary the limiter refuses is dropped and counted in that same series.
 - The same window folds the hybrid device routes' `device.enrol` and `device.audit.ingest` failure rows ([`docs/AUDIT-ACTIONS.md`](AUDIT-ACTIONS.md), Devices).
 - `0` disables the folding entirely (one row per refusal, pre-0.7.2 behaviour).
@@ -1748,6 +1757,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Replica clocks must agree to within 10 seconds: the sender sets a token's expiry 20 seconds ahead on its own clock. A peer request whose token the holding replica reads as expired, or as more than 30 seconds ahead, is refused, and the refusal is logged with the class expired.
 - The client checks the holding replica's certificate against this replica's internal CA, by the host of `WARDYN_CONTROL_PLANE_URL`. While a rotation of that CA rolls through the replicas, a call between two replicas on different CAs fails and the runner reads as offline there, until the last replica has restarted.
 - Unset under `WARDYN_HA`, wardynd logs one warning at boot and serves only the runners whose sessions it holds.
+- A value that is not `https://<host>:<port>`, with a port from 1 to 65535 and no path, is ignored with a warning at boot. Other replicas then read this one's runners as offline, and Setup status warns while runners are on.
 
 ### `WARDYN_INTERNAL_LISTEN`
 
@@ -1823,6 +1833,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - `GET /setup/status` publishes it as `features.support_sessions`, present only when on.
 - Needs migration `0293_run_support_grants`.
 - The server's database role needs `SELECT` and `UPDATE` on `run_support_grants`. Without `SELECT`, approval decisions are refused, since the server cannot tell whether the person deciding helped in the run, and a person's erasure fails until the grant is fixed. Without `UPDATE`, an erasure that has support-request text to remove fails the same way.
+- The run watcher's support sweep needs them too. It fails without `SELECT`, and without `UPDATE` while a grant is open or its end has no audit row.
 - A value that is not a bool exits 2 at boot.
 
 ### `WARDYN_MCP_OWN_SANDBOX`
@@ -2279,7 +2290,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Gitignore-syntax patterns, e.g. `.env*,*.pem`, served as `sync.deny` on `GET /runs/{id}`. No ignore file can re-include one.
 - `wardyn sync --git` sends whole commits. With these patterns set, it reads the bundle in a repository of its own. It checks every path any commit adds (even one later removed or renamed) and the tip's tree; with none set it skips this. A match refuses the send and names the path and pattern.
-- Boot refuses over 64 patterns, one over 256 bytes, or a control character. See [SSH.md](SSH.md#sync-a-directory-wardyn-sync).
+- Boot refuses over 64 patterns, one over 256 bytes, a control character, a malformed pattern such as an unclosed `[`, or a named class such as `[[:alpha:]]`. See [SSH.md](SSH.md#sync-a-directory-wardyn-sync).
 
 ### `WARDYN_LOCAL_FOLDER_SEED_WAIT`
 
@@ -2537,7 +2548,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A missing file or content with no parseable certificate refuses boot naming the var; unset is byte-identical to today (system roots only).
 - A group- or world-writable file logs a boot warning naming the path, the mode and `chmod 644`; `WARDYN_TRUSTED_CA_REFUSE_WRITABLE` refuses it instead.
 - Reaches three trust boundaries.
-- `wardynd`'s OWN outbound TLS (mutates the shared `http.DefaultTransport` — GitHub App, OIDC, the audit webhook sink all ride it).
+- `wardynd`'s OWN outbound TLS (mutates the shared `http.DefaultTransport` — GitHub App, OIDC, the audit webhook sink all ride it). An issuer portal's discovery and key fetch does not: see [Portals with their own identity issuer](operations/api-tokens.md#portals-with-their-own-identity-issuer).
 - The `wardyn-proxy` sidecar's forwarding transport (forwarded per run as `trusted_ca_pem` in the proxy config).
 - And every sandbox's own CA trust (appended to `WARDYN_MITM_CA_PEM`, below).
 - **The re-originating proxy needs this too:** the Phase B AWS-SSO MITM lane (`WARDYN_AWS_SSO_PROXY_INJECT`, above) terminates and re-originates `portal.sso.<region>` on that SAME sidecar forwarding transport.
@@ -2727,6 +2738,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Defaults for the fields not shown: `file` rotates at `max_bytes` 100 MiB keeping `keep` 5.
 - `webhook` also takes `flush_interval` (`5s`), `buffer_size` (`4096`), `max_retries` (`3`), `retry_base_delay` (`200ms`) and `timeout` (`15s`, per HTTP request, must be positive and at most `15s`, the flush the shutdown grace is sized on).
+- A best-effort `webhook` batch is tried `max_retries` times, waiting at least the collector's `Retry-After` (at most 5 minutes). One refused with a 3xx or a 4xx other than 408 or 429 is shed at once. Both count in `wardyn_audit_sink_drops_total{sink="webhook"}`.
 - A `webhook` `url` may carry credentials (`https://user:pass@host/...`). Credentials in the URL are sent in clear over http; use https.
 - See [`internal/audit/sinks/webhook.go`](../internal/audit/sinks/webhook.go).
 - The compose stack ships the `file` sink pointed at `/data/audit/audit.log`.
@@ -2935,7 +2947,7 @@ Other changes:
 | `WARDYN_CREDENTIAL_REAUTH_TIMEOUT` | duration | `600s` | how long the proxy **HOLDS** a request while the credential's owner signs in again, instead of failing it. Clamped to `[10s, 1800s]`; unparseable or non-positive values keep the default. [Details](#wardyn_credential_reauth_timeout) |
 | `WARDYN_GIT_APPROVAL_TIMEOUT` | duration | `120s` | how long the proxy's git broker waits per request, queued behind another or for a `wait_for_review` approval, before failing; an unparseable or non-positive value keeps the default. Set it on wardynd: both container runners forward it to every proxy sidecar. |
 | `WARDYN_POLICY_EVALUATOR` | enum | `builtin` | the engine behind the host and method verdict: `builtin` or `opa`, the [embedded OPA engine](PLUGGABILITY.md#egress-policy-the-embedded-opa-engine). Other values stop the proxy starting. Rows then carry `policy_version`. A remote runner reads its own. Forwarded to every proxy sidecar. |
-| `WARDYN_PROXY_STALE_CREDENTIAL_MAX` | duration | `15m` | how long past its lease the proxy adds an injected credential's last good value while wardynd does not answer; never past the credential's own expiry. `0` adds none; longer or invalid keeps `15m`. Forwarded to every proxy sidecar. |
+| `WARDYN_PROXY_STALE_CREDENTIAL_MAX` | duration | `15m` | how long past its lease the proxy adds a credential's last good value while wardynd does not answer; never past its own expiry. `0` adds none; longer or invalid keeps `15m`, with a boot warning. Forwarded to every proxy sidecar. |
 | `WARDYN_PUSH_FORGE_RULESETS` | `on` | (unset = off) | Reads a GitHub repository's push rulesets for each push under `deny_paths`, and records a ruleset that spells an entry on a `brokered:git:forge-ruleset` row (the GETs made are the `forge-read` row's). Read only. See POLICIES.md. |
 
 ### `WARDYN_PROXY_CONFIG_STDIN`
@@ -3077,15 +3089,16 @@ Other changes:
 
 | Variable | Type | Default | Notes |
 |---|---|---|---|
-| `WARDYN_RUN_TOKEN` 🔒 | string | (unset) | bearer for `-upload-url` auth (flag `-run-token`) |
 | `WARDYN_REC_STDOUT` | 1 or 0 | (unset) | set by the Kubernetes runner on a recorded task exec, to copy the terminal output to the container's log; not operator configuration. [Details](#wardyn_rec_stdout) |
+| `WARDYN_REC_STDOUT_SEAL` | 1 or 0 | (unset) | set by the Kubernetes runner beside `WARDYN_REC_STDOUT`; not operator configuration. [Details](#wardyn_rec_stdout) |
 | `WARDYN_REC_FRAME` | 1 | (unset) | set by the Docker runner on a recorded task exec or krun agent, to frame the terminal copy so the runner can tell whole output from lossy; not operator configuration. [Details](#wardyn_rec_frame) |
 
 ### `WARDYN_REC_STDOUT`
 
 - Set by the Kubernetes runner on a recorded task exec. It is not operator configuration.
 - `1` copies the terminal output to the container's log after the line "wardyn-rec: terminal output follows".
-- A [`recording-only`](POLICIES.md#recording_output) run gets `0` and `-recording-only`.
+- `WARDYN_REC_STDOUT_SEAL=1` ends that line and the closing line with one random word, so the task cannot print the closing line. A `wardyn-rec` that predates it writes the plain lines.
+- A [`recording-only`](POLICIES.md#recording_output) run gets `0` for both, and `-recording-only`.
 - The recorder's own diagnostics on stderr are best effort. With asciinema, the recorder drains its diagnostics.
 
 ### `WARDYN_REC_FRAME`
@@ -3108,7 +3121,7 @@ Other changes:
 | `WARDYN_ENVBUILD_BUILD_MEMORY_MB` | int | (builder default) | build memory limit (MB) |
 | `WARDYN_ENVBUILD_MAX_CONTEXT_MB` | int | (builder default) | max build-context size (MB) |
 | `WARDYN_ENVBUILD_TOOLS_DIR` | string | **binary: (unset)**; compose: `/wardyn-tools` | host tools dir injected into the built image |
-| `WARDYN_ENVBUILD_PUSHED_REF` | string | (unset) | pushed image ref recorded after a daemonless push |
+| `WARDYN_ENVBUILD_PUSHED_REF` | string | (unset) | repository address the pushed image is pulled from, by digest |
 | `WARDYN_ENVBUILD_REGISTRY_INSECURE` | bool | `false` | skip TLS verification against CacheRepo (`ENVBUILDER_INSECURE`); only for a registry that never spoke TLS |
 
 ## Sidecar / sandbox-injected (read inside the run container)
@@ -3171,7 +3184,7 @@ Other changes:
 | `WARDYN_SCAN_ONLY` | bool | (unset) | scan-only run flag |
 | `WARDYN_ASSISTANT` | bool | (unset) | `1` marks the run of an assistant session, set by dispatch only, never on a workspace or source run (`applyDispatchModeEnv`, [`internal/api/runs_dispatch_mounts.go`](../internal/api/runs_dispatch_mounts.go)) |
 | `WARDYN_ARTIFACT_CONFIG_B64` 🔒 | base64 | (unset) | artifact config blob |
-| `WARDYN_ARTIFACT_DEFAULTS_B64` | base64 | (unset) | artifact config written only where absent: Maven's proxy |
+| `WARDYN_ARTIFACT_DEFAULTS_B64` | base64 | (unset) | artifact config written only where absent: Maven's proxy, and mirrors the run's allowlist does not name |
 | `WARDYN_CLAUDE_MANAGED_B64` 🔒 | base64 | (unset) | managed Claude credential blob |
 | `WARDYN_AWS_SSO_CONFIG_B64` | base64 | (unset) | captured AWS SSO session as a synthetic `~/.aws`, materialized by `agent-run`. Always a placeholder in plain env with no token; the sign-in token stays at the proxy. The resident form that made it a secret was removed in 0.10.0 |
 | `WARDYN_AZURE_CLI_CONFIG_B64` | base64 | (unset) | the `~/.azure` an Azure CLI component or an Azure DevOps Services run gets, materialized by `agent-run` on Linux and macOS: a profile (its subscriptions, else one tenant-level account) and a token cache of inert placeholders. No credential ([`internal/api/runs_dispatch_cli_azure.go`](../internal/api/runs_dispatch_cli_azure.go)) |
@@ -3238,7 +3251,7 @@ Other changes:
 
 - A `codex-cli` run's remote MCP servers: `{"<server key>":"<broker URL>"}`, where each URL is `<proxy>/wardyn/mcp/<token>/<server key>` (`dispatchMCP`, [`internal/api/run_mcp.go`](../internal/api/run_mcp.go)).
 - Set by dispatch only when an MCP component's server is turned on for Codex CLI. The token is Codex's own; the proxy holds only its digest, so the variable rides the secret env.
-- The codex image's `prepare_codex_config` ([`deploy/images/codex-cli/agent-run`](../deploy/images/codex-cli/agent-run)) writes one `[mcp_servers.<key>]` table with that `url` per entry, replacing a table of the same key.
+- The codex image's `prepare_codex_config` ([`deploy/images/codex-cli/agent-run`](../deploy/images/codex-cli/agent-run)) writes one `[mcp_servers.<key>]` table with that `url` per entry, replacing a table of the same key and removing broker tables no longer listed.
 - Never a server's own address or credential: the broker route is the only path to a server, and it decides which servers Codex reaches whatever `config.toml` says.
 
 ### `WARDYN_MCP_STDIO_TOML`
@@ -3299,6 +3312,7 @@ Other changes:
 | `WARDYN_VAULT_TOKEN_DIR` | string | (unset; required by the overlay) | the host directory a Vault Agent sink (or CSI driver) writes `token` into, mounted read-only at `/run/wardyn-vault` by [`deploy/compose/docker-compose.vault.yaml`](../deploy/compose/docker-compose.vault.yaml), the store-mode overlay, and by [`deploy/compose/docker-compose.transit.yaml`](../deploy/compose/docker-compose.transit.yaml), the Transit key-service overlay; wardynd reads `/run/wardyn-vault/token` as `WARDYN_VAULT_TOKEN_FILE` |
 | `WARDYN_UP_PORT` | int | `8080` | host port the control plane/UI publishes on (loopback-only). `0` = OS-assigned ephemeral port, which is what [`scripts/ci-run.sh`](../scripts/ci-run.sh) uses (it reaches wardynd inside the container, not over the host port) |
 | `WARDYN_PG_PORT` | int | `5432` | host port the compose Postgres publishes on (loopback-only, so a host-mode wardynd can reach the same database). `0` = OS-assigned ephemeral port — used by CI, which reaches Postgres in-network by service name and never needs a predictable host port |
+| `WARDYN_PG_PASSWORD` 🔒 | string | `wardyn-dev`; a one-line install: random | password of the compose Postgres, URL-safe characters only. A data volume keeps the password it was created with, so changing this alone stops wardynd. [Details](#wardyn_pg_password) |
 | `WARDYN_DEX_PORT` | int | `5556` | host port the compose Dex publishes on (loopback-only; Dex runs only under the `sso` profile). `0` = OS-assigned ephemeral port, so concurrent jobs on one host don't collide |
 | `WARDYN_REGISTRY_PORT` | int | `5010` | host port the compose devcontainer-build registry sidecar publishes on (loopback-only). `0` = OS-assigned ephemeral port; [`scripts/ci-run.sh`](../scripts/ci-run.sh) and [`scripts/test-concurrent.sh`](../scripts/test-concurrent.sh) already default it to `0`. [Details](#wardyn_registry_port) |
 | `WARDYN_SSH_PORT` | int | `2222` | host port the compose wardynd service publishes for the SSH gateway (loopback-only; see [docs/SSH.md](SSH.md)). The mapping is always present, but is inert until `WARDYN_SSH_LISTEN` is ALSO set, which actually turns the gateway on. [Details](#wardyn_ssh_port) |
@@ -3316,6 +3330,13 @@ Other changes:
 | `WARDYN_WORKSPACES_ROOT` | string (path) | (unset = no host path exposed) | compose only — bind-mounts this host directory READ-ONLY at the *same path* inside the `wardynd` container so `local_dir` workspace onboarding ([`internal/api/workspaces.go`](../internal/api/workspaces.go)) can see host source. Point it at the narrowest project directory, **never** your home directory. [Details](#wardyn_workspaces_root) |
 | `WARDYN_USER_DRIVE_HOST_ROOT` | string (path) | (unset = nothing mounted) | compose only, and **not the ceiling** — the ceiling is `WARDYN_USER_DRIVE_HOST_ROOTS` above. This bind-mounts one host tree READ-ONLY at the *same path*, because the drive's ceiling check fails closed on a path it cannot stat. [Details](#wardyn_user_drive_host_root) |
 | `WARDYN_MANAGED_DIR` | string (path) | (unset = nothing mounted) | compose only — bind-mounts this host directory READ-ONLY at the fixed path `/etc/wardyn` inside the `wardynd` container, for the desktop tier's MDM payload or a corporate CA bundle. [Details](#wardyn_managed_dir) |
+
+### `WARDYN_PG_PASSWORD`
+
+- `install.sh` sets a random one in the running database, then writes it to `~/.wardyn/.env`. It does this on a fresh install and on the first upgrade that finds none there.
+- A run that stops in between leaves the value in `~/.wardyn/.env.pg-password` (`0600`), and the next run finishes the change with it. A second run in the same install root is refused while one is working.
+- Every other compose stack keeps the published `wardyn-dev`: a checkout, whose [`scripts/run-host.sh`](../scripts/run-host.sh) uses it too, and the desktop tier, which does not publish the Postgres port.
+- To change it by hand, run `docker exec wardyn-postgres psql -U wardyn -c "ALTER ROLE wardyn PASSWORD '<new>'"`, set the same value in `.env`, then `docker compose up -d`.
 
 ### `WARDYN_REGISTRY_PORT`
 
@@ -3420,19 +3441,21 @@ Other changes:
 | `WARDYN_SCM_SSH_HOSTS` | string (space-separated) | `github.com` | hosts [`scripts/setup.sh`](../scripts/setup.sh) fetches SSH host keys for while importing SCM credentials, e.g. `"github.com dev.azure.com"` |
 | `WARDYN_GEN_DEPLOY_KEY` | bool | (unset = ask) | `1` makes [`scripts/setup.sh`](../scripts/setup.sh) generate a per-repo deploy key headlessly instead of prompting for one |
 | `WARDYN_DEPLOY_KEY_HOST` | string | `github.com` | the host that deploy key is generated for ([`scripts/setup.sh`](../scripts/setup.sh)); read only when a key is actually being generated |
-| `WARDYN_KATA_VERSION` | string | (unset = the Kata Containers GitHub API's latest release tag) | `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the resolved Kata Containers version. FLOORED at the security floor either way, so an old mirror or an explicit downgrade below it refuses the install. [Details](#wardyn_kata_version) |
+| `WARDYN_KATA_VERSION` | string | `4.5.0` | `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: the Kata Containers version. A version below the security floor refuses the install. [Details](#wardyn_kata_version) |
+| `WARDYN_KATA_SHA256` | string | (unset = the pinned digest of `4.5.0`) | the same script: the sha256 of the release archive, checked before it is unpacked. Set it with `WARDYN_KATA_VERSION`. [Details](#wardyn_kata_version) |
 | `WARDYN_VERSION` | string | (unset = newest release) | `install.sh` only: which release the one-line installer resolves, e.g. `v0.6.6`. Unset asks the GitHub releases API |
 | `WARDYN_HOME` | string (path) | `~/.wardyn` (`~/.<WARDYN_NS>`) | `install.sh` only: where the one-line install puts `.env`, the compose file and the data. Re-running the installer at a newer version reads the same directory — that is the upgrade path ([OPERATIONS.md](OPERATIONS.md#upgrading-a-one-line-install)) |
 | `WARDYN_PORT` | int | `8080` | `install.sh` only: the loopback host port the one-line install publishes the console on. It is written once, as `WARDYN_UP_PORT` in `.env`; an upgrade re-run deliberately does **not** rewrite the ports, so change the port in `.env` rather than here |
 | `WARDYN_BUILD_CLAUDE_IMAGE` | string | (unset = ask on the terminal; no terminal = skip) | `install.sh` only: `yes` or `no` answers its closing offer to build the Claude Code image ([details](operations/build-images.md#claude-sign-in-image)) |
 | `WARDYN_DEFAULT_POLICY_AUTO` | string | (unset) | **not operator-settable — an internal marker, not a knob.** [`scripts/up.sh`](../scripts/up.sh) writes the policy path it auto-picked into `deploy/compose/.env` next to `WARDYN_DEFAULT_POLICY`; `0` once an explicit override or a hand edit is seen. [Details](#wardyn_default_policy_auto) |
-| `WARDYN_INSTALL_IMAGE` | string | `ghcr.io/cjohnstoniv/wardynd:latest` | [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`. Set it to a pinned digest or a corporate mirror ref. [Details](#wardyn_install_image) |
+| `WARDYN_INSTALL_IMAGE` | string | this release's `ghcr.io/cjohnstoniv/wardynd` tag | [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`. Set it to a pinned digest or a corporate mirror ref. [Details](#wardyn_install_image) |
 
 ### `WARDYN_KATA_VERSION`
 
-- `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the resolved Kata Containers version.
+- `wardyn setup vault`'s Kata install script ([`cmd/wardyn/setup.go`](../cmd/wardyn/setup.go)) only: override the Kata Containers version it installs.
+- The archive is checked against a sha256 before it is unpacked: `WARDYN_KATA_SHA256` when set, else the digest pinned for the default version on amd64 and arm64. A mismatch refuses the install. With neither, the script prints a note and trusts TLS to `github.com`.
 - FLOORED at the security floor (`kataMinVersion`, `sort -V`) either way.
-- An old mirror, a GitHub API hiccup, or an explicit downgrade override below the floor refuses the install (exit 1) rather than silently reintroducing CVE-2026-44210/-47243 (virtio-fs guest-root → host-root via virtiofsd).
+- An explicit downgrade override below the floor refuses the install (exit 1) rather than silently reintroducing CVE-2026-44210/-47243 (virtio-fs guest-root → host-root via virtiofsd).
 
 ### `WARDYN_DEFAULT_POLICY_AUTO`
 
@@ -3448,7 +3471,7 @@ Other changes:
 
 - [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) only: the `wardynd` image it runs `-gen-age-key` against to mint a new device's `age.key`.
 - Set it to a pinned digest or a corporate mirror ref.
-- The desktop tier's compose stack itself still resolves its own image from `WARDYN_WARDYND_IMAGE` in the managed `wardyn.env` (`wardyn-desktop.sh` defaults that one too — see [docs/DESKTOP.md](DESKTOP.md)).
+- The desktop tier's compose stack itself still resolves its own image from `WARDYN_WARDYND_IMAGE` in the managed `wardyn.env` (`wardyn-desktop.sh` defaults that one to the same release tag; see [docs/DESKTOP.md](DESKTOP.md)).
 
 ### Agent image scripts (shell-only, `deploy/images/**`)
 

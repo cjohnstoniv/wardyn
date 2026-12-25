@@ -754,7 +754,7 @@ func TestRefusedLaunchSaysWhatKeepsRunning(t *testing.T) {
 			answer := replyJSON(http.StatusOK, sdk.WorkloadApplyResult{Workload: tc.w, Outcome: sdk.WorkloadCreated, Launch: refused})
 			rig := newRouteRig(t, map[string]func(http.ResponseWriter, []byte){putWeb: answer, "POST /api/v1/workloads/web/restart": answer})
 			var ee *exitError
-			_, err := rig.run(t, "apply", "-f", writeTemplateFile(t, "w.yaml", webYAML))
+			_, err := rig.run(t, "apply", "--wait", "-f", writeTemplateFile(t, "w.yaml", webYAML))
 			if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(err.Error(), "workload/web: "+tc.want) {
 				t.Errorf("apply: err = %v, want exit 1 saying %q", err, tc.want)
 			}

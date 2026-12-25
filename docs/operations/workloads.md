@@ -26,7 +26,7 @@
 
 ## The workload file
 
-A file holds one or more YAML or JSON documents, separated by `---`. A field Wardyn does not know is refused, and so is a name used twice in one file.
+A file holds one or more YAML or JSON documents, separated by `---`. A field Wardyn does not know is refused, and so is a name used twice in one file. A number with a leading zero or a binary one (`010`, `0b101`) is refused: write it in decimal.
 
 | Field | Meaning |
 |---|---|
@@ -121,7 +121,7 @@ intent:
 | A new name | `created` (`201`) | A run starts |
 | The same intent, `run_in` and `restart_key` | `unchanged` | Nothing starts. A changed `description` is stored; no `workload.apply` audit row is written |
 | A changed intent, `run_in` or `restart_key` | `updated` | The new run starts, then the old run is killed with `run.kill` reason `workload_replaced`. The audit row is `workload.replace` |
-| A changed spec whose new run waits in its pool's queue | `updated` | The old run ends only once the new one is running. If the new run ends first, the old run is taken back and a refusal is recorded |
+| A changed spec whose new run waits in its pool's queue | `updated` | The old run ends only once the new one is running. If the new run ends before it was running, started from the queue or not, the old run is taken back and a refusal is recorded |
 | A changed spec whose old run holds a slot the new run needs | `updated` | The old run ends at once, so the service is down until the new run starts |
 | An unchanged spec whose last launch, or queued replacement, was refused | `unchanged` | Launched again, like a restart: the spec is ahead of its run |
 | An unchanged spec whose run has ended | `unchanged` | Nothing. An ended run is restarted with `wardyn workload restart`, never relaunched by an apply |
@@ -137,7 +137,7 @@ intent:
 - A workload with a policy pin launches only when its policy resolves to the pinned digest. Otherwise the launch is refused with `workload_policy_pin_mismatch`, and `last_refusal` names both digests. A launch refused as it is made starts no run, and the current run keeps running. Pin the new digest to accept the change.
 - The digest covers the stored policy the intent names, or the default, its `inline_policy` and `overrides`, the owner's ceiling, walls and boundary, and what the intent's workspaces, repositories, components, tool rules and size add to them. Known limits lists what it does not cover.
 - A launch that waited in its pool's queue is held to the pin again when it starts. Off the pin, its run ends with that reason.
-- Two applies that race leave one run: the launch that loses is ended with reason `workload_replaced`. A custom resource's launch whose namespace binding is deleted while its run starts is ended with reason `workload_binding_deleted`.
+- Two applies that race leave one run: the launch that loses is ended with reason `workload_replaced`, or stores no run when it would have waited in a queue. A custom resource's launch whose namespace binding is deleted while its run starts is ended with reason `workload_binding_deleted`.
 - A changed spec applied while an older launch is still starting is launched at once. The older launch's run is ended with reason `workload_replaced`, also when the changed spec's launch is refused.
 - With several runners serving one bound namespace, the runner that last applied a workload is the one whose removals count. If that runner is down but still in the pool, remove it from the pool so another can take over.
 - `workload restart` is recorded as `workload.restart`. Only the owner, the service identity's sponsor or a super admin may restart; a `security_admin` gets `404`, because a restart launches as the service. A person's workload starts at their next apply.

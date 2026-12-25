@@ -68,6 +68,10 @@ type MacVMConfig struct {
 	// into each run's run.json for the helper ("" is the package default).
 	Ledger    *admission.Ledger
 	LedgerDir string
+	// EndOnly is a runner that offers no macOS VM (turned off, or a start-up check failed) but still finds,
+	// reports and ends the ones it started before: every start is refused. Its Ledger is nil when the ledger
+	// could not be opened, and an end then answers that the VM is not known to have stopped.
+	EndOnly bool
 	// Host reads the Mac's process table, so a helper is known gone by its pid and start time.
 	Host     admission.Host
 	RunnerID string
@@ -114,7 +118,7 @@ func (c *MacVMConfig) changed() {
 // EnableMacVM turns macOS VM sandboxes on; a nil config turns them off.
 func (d *Driver) EnableMacVM(c *MacVMConfig) error {
 	if c != nil {
-		if c.Ledger == nil || c.Host == nil || c.Helper == "" || c.Layout.Root == "" || c.RunnerID == "" {
+		if c.Host == nil || c.Layout.Root == "" || c.RunnerID == "" || !c.EndOnly && (c.Ledger == nil || c.Helper == "") {
 			return errors.New("docker: macOS VMs need a ledger, a host, the helper, a VM directory and the runner id")
 		}
 		// The sockets live in the socket directory, not the run directory: the guard is its length.
@@ -155,7 +159,8 @@ func (d *Driver) macVMConfig() *MacVMConfig { return d.macCfg.Load() }
 var _ runner.KindCoverer = (*Driver)(nil)
 
 // CoversKind is runner.KindCoverer: containers and Linux VMs are inspected as containers, and macOS
-// VMs only while they are on (macVMConfig); with them off, Status would read every one as absent.
+// VMs only with a config to find them by (macVMConfig, one that only ends them included); without one,
+// Status would read every one as absent.
 func (d *Driver) CoversKind(kind types.MachineKind) bool {
 	switch kind.Normalize() {
 	case "", types.MachineLinuxVM:
@@ -246,7 +251,7 @@ func newMacVMRun(c *MacVMConfig, runID uuid.UUID, dir string) *vmRun {
 }
 
 // macVMLookup finds a macOS VM by its run directory, as a runner restart leaves it: the ref names the run,
-// and the directory's run.json names the same run. Nil when macOS VMs are off or the ref is no such run.
+// and the directory's run.json names the same run. Nil with no macOS VM config, or when the ref is no such run.
 func (d *Driver) macVMLookup(ref string) *vmRun {
 	c := d.macVMConfig()
 	if c == nil {
@@ -309,7 +314,7 @@ func macVMLowDisk(freeGB string) string {
 func (d *Driver) refuseMacVMSpec(spec runner.SandboxSpec) (macvm.Manifest, error) {
 	c := d.macVMConfig()
 	switch {
-	case c == nil:
+	case c == nil || c.EndOnly:
 		return macvm.Manifest{}, errors.New("docker: this runner does not offer macOS VM sandboxes")
 	case hasNonShareDrive(nonDiskDrives(spec.Drives)):
 		// A share drive is a shared folder (macShares) and a disk drive a disk (macDiskDrives); no other is opened.
@@ -505,7 +510,7 @@ func (d *Driver) createMacVM(ctx context.Context, spec runner.SandboxSpec) (runn
 	rollback = append(rollback, undoNet)
 	phase(runner.MacOSCloning, runner.MacOSCloneFailed)
 	entry, err := c.admitMacVM(admission.Request{Kind: admission.KindRun, RunID: spec.RunID.String(), GuestCPUs: cpus,
-		GuestMemory: memMiB << 20, DiskReserve: admission.RunDiskReservation(cmp.Or(man.DiskBytes, macvm.BaseDiskBytes)), OwnerPID: self, OwnerStart: start})
+		GuestMemory: memMiB << 20, DiskReserve: admission.RunDiskReservation(cmp.Or(man.DiskBytes, macvm.BaseDiskBytes)) + macvm.DiskGrowth(disks), OwnerPID: self, OwnerStart: start})
 	if err != nil {
 		if macVMDiskShortSaid(spec, err) {
 			failed = ""
@@ -609,13 +614,29 @@ func (d *Driver) createMacVM(ctx context.Context, spec runner.SandboxSpec) (runn
 }
 
 // makeRunDir creates a run's directory, new: a directory already there (another run's whose id shares
-// the first 12 hex digits, or one a crash left) is refused, never reused.
+// the first 12 hex digits, or one a crash left) is refused, never reused. It appears under the run's name
+// already saying whose create it is, so a crash leaves either that or a macNewDirName directory.
 func (c *MacVMConfig) makeRunDir(runID uuid.UUID) (string, error) {
 	if err := os.MkdirAll(c.Layout.RunsDir(), 0o700); err != nil {
 		return "", fmt.Errorf("docker: macOS VM run directory: %w", err)
 	}
+	pid := os.Getpid()
+	start, err := admission.Self(c.Host, pid)
+	if err != nil {
+		return "", fmt.Errorf("docker: macOS VM run directory: %w", err)
+	}
 	dir := c.runDir(runID)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	tmp, err := os.MkdirTemp(c.Layout.RunsDir(), macNewDirPrefix(filepath.Base(dir), pid, start))
+	if err != nil {
+		return "", fmt.Errorf("docker: macOS VM run directory: %w", err)
+	}
+	err = writeMacCreate(tmp, macCreate{RunID: runID.String(), RunnerID: c.RunnerID, OwnerPID: pid, OwnerStart: start})
+	if err == nil {
+		// os.Rename refuses a directory that is there, and the system one that holds anything if it came since.
+		err = os.Rename(tmp, dir)
+	}
+	if err != nil {
+		_ = os.RemoveAll(tmp)
 		if errors.Is(err, os.ErrExist) {
 			return "", fmt.Errorf("docker: a macOS VM run directory is already at %s", dir)
 		}
@@ -762,15 +783,12 @@ func attachFile(h client.HijackedResponse) (*os.File, error) {
 }
 
 // macVMStatus is Status for a macOS VM: what its helper says. A helper nobody answers for is gone (the
-// Mac restarted, or the helper died), and one that speaks another control protocol is ended cleanly.
+// Mac restarted, or the helper died) once the ledger says so (macVMEnded), and one that speaks another
+// control protocol is ended cleanly.
 func (d *Driver) macVMStatus(ctx context.Context, v *vmRun) (runner.Status, error) {
-	if _, err := os.Lstat(filepath.Join(v.dir, macLowDiskFile)); err == nil {
-		free, _ := os.ReadFile(filepath.Join(v.dir, macLowDiskFile))
-		return runner.Status{State: types.RunStopped, Message: macVMLowDisk(string(free))}, nil
-	}
 	c := d.macVMConfig()
 	if c == nil {
-		return runner.Status{State: types.RunStopped}, nil
+		return runner.Status{}, nil // nothing here can say
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -779,9 +797,10 @@ func (d *Driver) macVMStatus(ctx context.Context, v *vmRun) (runner.Status, erro
 	switch {
 	case errors.As(err, &proto):
 		d.endMacVMHelper(v, syscall.SIGTERM)
-		return runner.Status{State: types.RunStopped, Message: macVMUpgraded}, nil
+		v.macEnd.Store(macVMUpgraded)
+		return d.macVMEnded(v, macVMUpgraded), nil
 	case errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED):
-		return runner.Status{State: types.RunStopped, Message: d.macVMGoneReason(v)}, nil
+		return d.macVMEnded(v, d.macVMGoneReason(v)), nil
 	case err != nil:
 		return runner.Status{}, fmt.Errorf("docker: the macOS VM helper: %w", err)
 	}
@@ -790,11 +809,39 @@ func (d *Driver) macVMStatus(ctx context.Context, v *vmRun) (runner.Status, erro
 	if err != nil {
 		return runner.Status{}, fmt.Errorf("docker: the macOS VM helper: %w", err)
 	}
+	why := cmp.Or(st.Error, macVMStopped)
+	if st.Network == macvm.NetLost {
+		why = macVMLostNetwork
+	}
 	switch {
-	case st.Network == macvm.NetLost:
-		return runner.Status{State: types.RunStopped, Message: macVMLostNetwork}, nil
-	case st.State == macvm.StateStopped || st.State == macvm.StateError:
-		return runner.Status{State: types.RunStopped, Message: cmp.Or(st.Error, macVMStopped)}, nil
+	case st.State == macvm.StateStopped:
+		return macVMStoppedFor(v, why), nil
+	case st.Network == macvm.NetLost || st.State == macvm.StateError:
+		// The helper is stopping the VM, or could not; its exit ends the VM (macVMEnded).
+		v.macEnd.Store(why)
+		return runner.Status{Message: why}, nil
 	}
 	return runner.Status{State: types.RunRunning}, nil
+}
+
+// macVMEnded is the status of a VM whose helper does not serve it: stopped, for message, once that helper is
+// known gone. Until then it has no state, which reads as neither running nor stopped.
+func (d *Driver) macVMEnded(v *vmRun, message string) runner.Status {
+	if err := d.macVMStopUnconfirmed(v.runID); err != nil {
+		return runner.Status{Message: err.Error()}
+	}
+	return macVMStoppedFor(v, message)
+}
+
+// macVMStoppedFor is a stopped VM's status: the low disk EndNewestMacVM stopped it for, else why it was last seen
+// ending, else message.
+func macVMStoppedFor(v *vmRun, message string) runner.Status {
+	if why, ok := v.macEnd.Load().(string); ok {
+		message = why
+	}
+	if _, err := os.Lstat(filepath.Join(v.dir, macLowDiskFile)); err == nil {
+		free, _ := os.ReadFile(filepath.Join(v.dir, macLowDiskFile))
+		message = macVMLowDisk(string(free))
+	}
+	return runner.Status{State: types.RunStopped, Message: message}
 }

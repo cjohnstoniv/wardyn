@@ -81,13 +81,21 @@ func TestPG_OrgPoolMembersKeepThePeopleBehindARunnerFromMembers(t *testing.T) {
 		cluster, "minting-admin-subject", "revoking-admin-subject", reason); err != nil {
 		t.Fatal(err)
 	}
+	for table, stmt := range map[string]string{
+		"labels": `INSERT INTO runner_labels (runner_id, source, labels, created_by, created_at) VALUES ($1, 'operator', '{"team":"infra"}', 'labelling-admin-subject', now())`,
+		"drains": `INSERT INTO runner_drains (runner_id, created_by, created_at, reason) VALUES ($1, 'draining-admin-subject', now(), 'maintenance')`,
+	} {
+		if _, err := e.pool.Exec(context.Background(), stmt, cluster); err != nil {
+			t.Fatalf("%s: %v", table, err)
+		}
+	}
 	listPath := "/api/v1/runner-pools/" + org.ID.String() + "/members"
 
 	member := e.call(e.person, http.MethodGet, listPath, "")
 	if member.Code != http.StatusOK {
 		t.Fatalf("member read = %d %s", member.Code, member.Body)
 	}
-	for _, leaked := range []string{"minting-admin-subject", "revoking-admin-subject", "sec-test", reason, `"owner"`, `"minted_by`, `"revoked_by`, `"revoke_reason"`, `"trust_set_`} {
+	for _, leaked := range []string{"minting-admin-subject", "revoking-admin-subject", "labelling-admin-subject", "draining-admin-subject", "sec-test", reason, `"owner"`, `"minted_by`, `"revoked_by`, `"revoke_reason"`, `"trust_set_`} {
 		if strings.Contains(member.Body.String(), leaked) {
 			t.Errorf("a pool member's read carries %s: %s", leaked, member.Body)
 		}

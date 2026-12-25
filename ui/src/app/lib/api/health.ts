@@ -7,7 +7,7 @@
 // The small "server & session" surface the shell always needs.
 import { SERVER_OWNED_SITE_CONFIG_KEYS, type LocalMcpUsage, type SiteConfig } from "../types";
 import type { DriveBackend, StorageEnforcement } from "./drives";
-import { LAUNCH_DEADLINE_MS, WFETCH_TIMEOUT_MS, asJson, getToken, wfetch } from "./core";
+import { HttpError, LAUNCH_DEADLINE_MS, WFETCH_TIMEOUT_MS, asJson, getToken, wfetch } from "./core";
 import { appURL } from "../base-path";
 
 // GET /me's `user_drive` (0.7, migration 0054) — what this caller would mount
@@ -368,10 +368,13 @@ export const health = {
   // its from/to pair (what the row already holds client-side).
   async testRedirect(from: string, to: string): Promise<ProxyTestResult> {
     const res = await wfetch("/site-config/test-redirect", { method: "POST", body: JSON.stringify({ from, to }) }, LAUNCH_DEADLINE_MS);
-    if (res.status === 404) {
+    try {
+      return await asJson<ProxyTestResult>(res);
+    } catch (e) {
+      // The route's own 404 names a reason (the redirect is no longer saved); one without is a server that has no route.
+      if (!(e instanceof HttpError) || e.status !== 404 || e.reason) throw e;
       return { state: "no_runner", detail: "This server build has no test-redirect endpoint." };
     }
-    return asJson<ProxyTestResult>(res);
   },
 
   // GET /healthz — liveness + trust boundary (unauthenticated; surfaced in the

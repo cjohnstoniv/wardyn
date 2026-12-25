@@ -676,16 +676,19 @@ func TestValidateUISandboxConfig(t *testing.T) {
 	}
 }
 
-// TestValidateMemberModePosture pins WARDYN_USER_DESKTOP's two preconditions
+// TestValidateMemberModePosture pins WARDYN_USER_DESKTOP's preconditions
 // (W-MEMB M1). Member mode asserts a topology — the human at the keyboard is a
 // MEMBER, the operator authority is elsewhere — and the whole value of the flag
 // is that boot REFUSES when the assertion is false. Local mode makes the
 // loopback developer an admin; no OIDC means there is no identity to derive a
-// member role from. Either one silently inverts the posture, so both fail closed.
+// member role from; no operator list and no role map makes everyone an admin; the
+// published demo token is an admin credential anyone can read. Each fails closed.
 func TestValidateMemberModePosture(t *testing.T) {
 	for _, tt := range []struct {
 		name                                  string
 		memberMode, localMode, oidcConfigured bool
+		everyoneAdmin                         bool
+		adminToken                            string
 		wantErr                               bool
 	}{
 		{name: "off: nothing asserted, nothing checked", localMode: true},
@@ -694,9 +697,14 @@ func TestValidateMemberModePosture(t *testing.T) {
 		{name: "on with local mode", memberMode: true, localMode: true, oidcConfigured: true, wantErr: true},
 		{name: "on without oidc", memberMode: true, wantErr: true},
 		{name: "on with both wrong", memberMode: true, localMode: true, wantErr: true},
+		{name: "on with every sign-in an admin", memberMode: true, oidcConfigured: true, everyoneAdmin: true, wantErr: true},
+		{name: "off with every sign-in an admin", oidcConfigured: true, everyoneAdmin: true},
+		{name: "on with the demo token", memberMode: true, oidcConfigured: true, adminToken: " " + demoAdminToken + "\n", wantErr: true},
+		{name: "off with the demo token", oidcConfigured: true, adminToken: demoAdminToken},
+		{name: "on with a short token: warns, boots", memberMode: true, oidcConfigured: true, adminToken: "short"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateMemberModePosture(tt.memberMode, tt.localMode, tt.oidcConfigured)
+			err := validateMemberModePosture(tt.memberMode, tt.localMode, tt.oidcConfigured, tt.everyoneAdmin, tt.adminToken)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("validateMemberModePosture(member=%v, local=%v, oidc=%v) error = %v, want error: %v",
 					tt.memberMode, tt.localMode, tt.oidcConfigured, err, tt.wantErr)
@@ -942,10 +950,9 @@ func TestSSOOnlyPosture_WiredThroughTheRealBootPath(t *testing.T) {
 // the O-10 kill switch, end to end through the real boot path
 
 // The one constant (general N-new-1). `awsSSOProxyInjectDefaultOn` in
-// internal/api/runs_dispatch_sso_inject.go is the whole rollback for Phase B:
-// flipping it to false must turn a daemon booted with NOTHING set — no flag, no
-// env, which is every deployment that has not opted in — back to the pre-0.7.6
-// behaviour. Two pieces have to line up for that, and each was pinned alone:
+// internal/api/runs_dispatch_sso_inject.go is what a daemon booted with NOTHING
+// set resolves to. It is no rollback: a daemon that resolves to off refuses to
+// boot (refuseAWSSSOProxyInjectOff). Two pieces have to line up, and each was pinned alone:
 // api.ResolveAWSSSOProxyInject's parse (internal/api) and the flag's DEFAULT
 // string (boot_flags.go). Nothing ran the pair, so a boot default that had drifted
 // away from the constant would have left the switch flipped and the lane still on.

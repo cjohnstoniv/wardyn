@@ -609,7 +609,7 @@ func TestUpsertSSHHost_KeepsTheModeAndWritesThroughASymlink(t *testing.T) {
 	if want := "Host wardyn-old\n  Port 9\n\nHost wardyn-new\n  Port 1\n"; string(got) != want {
 		t.Errorf("target = %q, want %q", got, want)
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, "real", ".wardyn-tmp-*")); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(real), "."+filepath.Base(real)+".*")); len(left) != 0 {
 		t.Errorf("temp files left behind: %v", left)
 	}
 }

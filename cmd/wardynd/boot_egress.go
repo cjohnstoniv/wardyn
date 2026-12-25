@@ -6,6 +6,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
@@ -29,6 +30,15 @@ func exitOnBadPortRule(f *bootFlags) {
 	if v := *f.egressPortRule; v == "" || !proxy.ValidPortRule(v) {
 		fmt.Fprintf(flag.CommandLine.Output(), "invalid WARDYN_EGRESS_PORT_RULE=%q: want off, dry_run or on\n", v)
 		os.Exit(2)
+	}
+}
+
+// warnBadStaleCredentialMax warns of a WARDYN_PROXY_STALE_CREDENTIAL_MAX the run proxies do not use as written. A
+// warning, not a refusal: the bound they fall back to is the default one, which an install may be running on today.
+func warnBadStaleCredentialMax(v string) {
+	if bound, ok := proxy.ParseStaleCredentialMax(v); !ok {
+		slog.Warn("wardynd: WARDYN_PROXY_STALE_CREDENTIAL_MAX is not a duration from 0 to the maximum (such as 30s or 5m), so run proxies ignore it and use the maximum",
+			slog.String("value", v), slog.Duration("maximum", bound))
 	}
 }
 

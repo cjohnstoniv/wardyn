@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/notify"
 )
@@ -62,5 +63,15 @@ func TestStartApprovalNotify_RefusesBadConfigWithoutEchoingIt(t *testing.T) {
 		if notify.Enabled() {
 			t.Fatal("a refused config left notifications enabled")
 		}
+	}
+}
+
+// With the sweeper off nothing expires, so no tier is warned about.
+func TestSweptApprovalExpiry(t *testing.T) {
+	if got := sweptApprovalExpiry(0, time.Hour); got != 0 {
+		t.Errorf("interval 0: %v, want 0", got)
+	}
+	if got := sweptApprovalExpiry(time.Minute, time.Hour); got != time.Hour {
+		t.Errorf("sweeper on: %v, want 1h", got)
 	}
 }

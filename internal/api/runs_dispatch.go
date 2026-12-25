@@ -816,11 +816,21 @@ func (s *Server) planArtifactRedirection(ctx context.Context, run types.AgentRun
 	policy.DeniedDomains = appendNetworkRedirectDenials(policy.DeniedDomains, siteCfg, preDomains)
 	planCfg, planDomains := redirectPlanScope(siteCfg, preDomains, probe)
 	artifactPlan = s.planArtifactRedirect(ctx, run, planCfg, planDomains, resolvedLaneHosts(adoRun, adoInject), proxyURL)
-	for k, v := range artifactPlan.env {
-		sandboxEnv[k] = v
-	}
+	maps.Copy(sandboxEnv, artifactPlan.env)
 	if artifactPlan.configB64 != "" {
 		sandboxEnv["WARDYN_ARTIFACT_CONFIG_B64"] = artifactPlan.configB64
+	}
+	// A run that can still reach an unlisted host, by an approval or under allow-all, is pointed at the other
+	// ecosystems' mirrors too, but never over a config file it has. First, so a mirror's settings.xml wins over the
+	// proxies-only one. A run that cannot gets neither.
+	if policy.AllowAllEgress || policy.FirstUseApproval.RaisesApproval() {
+		maps.Copy(sandboxEnv, artifactPlan.otherEnv)
+		if d := artifactPlan.otherB64; d != "" {
+			if own := sandboxEnv["WARDYN_ARTIFACT_DEFAULTS_B64"]; own != "" {
+				d += "\n" + own
+			}
+			sandboxEnv["WARDYN_ARTIFACT_DEFAULTS_B64"] = d
+		}
 	}
 	return artifactPlan
 }

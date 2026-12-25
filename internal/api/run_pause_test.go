@@ -39,11 +39,24 @@ func (s *pauseStore) NotePauseSettle(_ context.Context, id uuid.UUID, after time
 		s.settles = map[uuid.UUID]time.Time{}
 	}
 	due := time.Now().Add(after)
-	if cur, ok := s.settles[id]; ok && cur.After(due) {
-		due = cur
+	if cur, ok := s.settles[id]; ok && !cur.Before(due) {
+		due = cur.Add(time.Microsecond) // as PG moves a held record
 	}
 	s.settles[id] = due
 	return due, nil
+}
+
+func (s *pauseStore) ExtendPauseSettle(_ context.Context, id uuid.UUID, due time.Time, after time.Duration) (time.Time, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.settles[id]; !ok || !cur.Equal(due) {
+		return time.Time{}, false, nil
+	}
+	if moved := time.Now().Add(after); moved.After(due) {
+		due = moved
+	}
+	s.settles[id] = due
+	return due, true, nil
 }
 
 func (s *pauseStore) DuePauseSettles(_ context.Context, lookFor time.Duration) ([]store.PauseSettle, error) {
@@ -72,6 +85,10 @@ func (s *pauseStore) NotePauseIntent(_ context.Context, id uuid.UUID, after time
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if due, ok := s.settles[id]; ok {
+		if due = due.Add(time.Microsecond); due.Before(time.Now().Add(after)) {
+			due = time.Now().Add(after)
+		}
+		s.settles[id] = due // as PG moves a held record
 		return due, false, nil
 	}
 	if s.settles == nil {

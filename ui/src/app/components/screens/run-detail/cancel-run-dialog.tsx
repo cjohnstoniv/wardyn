@@ -9,11 +9,12 @@
 // is refused, not torn down behind a confirm that said nothing was set up, and the toast says so.
 
 import { toast } from "../../../lib/account-toasts";
+import { waitEnded } from "../../../lib/api/core";
 import { isKillStartedRefusal } from "../../../lib/api/kill-started";
 import { runs as runsApi } from "../../../lib/api/runs";
 import { getErrorMessage } from "../../../lib/format";
 import { CANCEL_NOT_STARTED as NS } from "../../wardyn/copy/cancel-not-started";
-import { toastRunName } from "../../wardyn/copy/run-lifetime";
+import { END_RESULT_UNKNOWN, toastRunName } from "../../wardyn/copy/run-lifetime";
 import { KillRunDialog } from "../../wardyn/kill-run-dialog";
 
 export default function CancelRunDialog({ runId, title, onClose }: { runId: string; title?: string; onClose: () => void }) {
@@ -26,6 +27,7 @@ export default function CancelRunDialog({ runId, title, onClose }: { runId: stri
       toast.success(NS.DONE(name));
     } catch (err) {
       if (isKillStartedRefusal(err)) toast.info(NS.STARTED(name), { description: NS.STARTED_NEXT });
+      else if (waitEnded(err)) toast.info(END_RESULT_UNKNOWN);
       else toast.error(NS.FAILED(name), { description: getErrorMessage(err) });
     }
   };

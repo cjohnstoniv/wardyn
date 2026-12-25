@@ -554,9 +554,31 @@ describe("Drive editor, Team drive", () => {
     expect(updateDriveMock).toHaveBeenCalledWith("new1", expect.anything(), false, "");
   });
 
+  it("a group put back after a failed save took its allocation off is allocated again, with its own values", async () => {
+    await renderScreen(snapshot({ drives: [drive({ writable: true })], grants: [grant({ priority: 4, enabled: false, members_can_write: true })] }));
+    await openEdit("platform-ref");
+    await userEvent.click(editor().getByRole("button", { name: `${PERM.REMOVE} platform-team` }));
+    await addGroup("beta");
+    upsertGrantMock.mockRejectedValueOnce(new HttpError(503, "try again"));
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.SAVE_CTA }));
+    expect(await screen.findByText("try again")).toBeInTheDocument();
+    expect(deleteGrantMock).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(editor().getByRole("button", { name: `${PERM.REMOVE} beta` }));
+    await addGroup("platform-team");
+    upsertGrantMock.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.SAVE_CTA }));
+    await waitFor(() => expect(upsertGrantMock).toHaveBeenCalledTimes(1));
+    expect(upsertGrantMock).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: "platform-team", priority: 4, enabled: false, members_can_write: true }),
+      "",
+    );
+    expect(deleteGrantMock).toHaveBeenCalledTimes(1);
+  });
+
   it("changing Team drive on an allocated drive meets the server's refusal, not the re-home confirm", async () => {
     const refusal = "team cannot change while the drive is allocated to 1 subject: remove its allocations first";
-    updateDriveMock.mockRejectedValue(new HttpError(409, refusal));
+    updateDriveMock.mockRejectedValue(new HttpError(409, refusal, "user_drive_rehome_invalid"));
     await renderScreen(snapshot({ drives: [drive({ team: false })], grants: [grant()] }));
     await openEdit("platform-ref");
     await userEvent.click(screen.getByRole("switch", { name: DRIVES.FIELD_TEAM }));

@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/internal/yamlstrict"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -121,6 +122,10 @@ func readWallsSpec(stdin io.Reader, file string) (types.PersonalWallsSpec, error
 	if err := checkHostsAreText(&doc); err != nil {
 		return types.PersonalWallsSpec{}, err
 	}
+	if err := yamlstrict.CheckInts(&doc); err != nil {
+		return types.PersonalWallsSpec{}, wallsParseError(err)
+	}
+	yamlstrict.DatesAsText(&doc)
 	var v any
 	if doc.Kind != 0 { // an empty file is no document: it names no limit
 		if err := doc.Decode(&v); err != nil {

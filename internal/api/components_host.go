@@ -66,13 +66,7 @@ func modelServingDestinations(sc types.SiteConfig) []types.Destination {
 			hosts = append(hosts, h.Gateway.host)
 		}
 	}
-	for _, p := range modelProviderRows(sc) {
-		hosts = append(hosts, providerHost(p))
-		if b := providerBedrockSettings(p); p.Kind.IsBedrock() && b.Region != "" {
-			hosts = append(hosts, providerBedrockRuntimeHost(p), bedrockControlHost(b.Region))
-		}
-	}
-	return parseDestinations(hosts)
+	return parseDestinations(append(hosts, modelProviderRowHosts(sc)...))
 }
 
 // credentialedDestinations is every host that carries a proxy-injected credential on this run from a source other

@@ -4,8 +4,11 @@
 package main
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
+
+	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/managedprefs"
 )
@@ -40,6 +43,19 @@ func managedPrefErr(key string) (string, error) {
 		extract = prefsExtractJSON
 	}
 	return managedprefs.Read(prefsOS, prefsRoot, prefsDomain, key, extract)
+}
+
+// newManagedOrgCommand prints the profile's OrgURL, nothing when it sets none, and fails on a profile it cannot
+// read. The pkg's launcher (deploy/runner/macos/runnerd-managed-start.sh) asks it whether serve could start.
+func newManagedOrgCommand() *cobra.Command {
+	return &cobra.Command{Use: "managed-org", Short: "Print the organisation URL the managed profile sets", Args: cobra.NoArgs, Hidden: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			org, err := managedPrefErr("OrgURL")
+			if err == nil && org != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), org)
+			}
+			return err
+		}}
 }
 
 func plutilExtract(file, key string) (string, error) {

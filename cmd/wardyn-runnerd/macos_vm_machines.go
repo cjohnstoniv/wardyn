@@ -234,18 +234,22 @@ type keptRow struct {
 }
 
 // keptRunsByMachine maps each kept machine a live VM of this runner boots to that VM's run id, from the run
-// folders and the ledger's entries (the driver's KeptMachines reads the same). It takes no machine's lock.
+// folders and the ledger's entries (the driver's KeptMachines reads the same). A VM whose entry cannot be read
+// may be live. It takes no machine's lock.
 func (m *macOSVMs) keptRunsByMachine() map[string]string {
 	out := map[string]string{}
 	if m.ledger == nil {
 		return out
 	}
-	counted, err := m.ledger.Counted()
+	held, err := m.ledger.Read()
 	if err != nil {
 		return out
 	}
 	live := map[string]bool{}
-	for _, e := range counted {
+	for _, u := range held.Unreadable {
+		live[u.ID] = true
+	}
+	for _, e := range held.Counted {
 		if e.RunnerID == m.runnerID && !m.vmGone(e) {
 			live[e.ID] = true
 		}

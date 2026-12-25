@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,6 +162,36 @@ func TestRelayEnsureNeedsAPair(t *testing.T) {
 	if err != nil || target != "192.168.5.2" {
 		t.Fatalf("Ensure = %q, %v; want the pair's target", target, err)
 	}
+}
+
+// A restarted runner holds no listener until a run starts, so the proxies from before it could not renew: reopen
+// listens again at each port they dial, and says so when it cannot.
+func TestRelayReopensForRunningProxies(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	port := strconv.Itoa(held.Addr().(*net.TCPAddr).Port)
+	urls := []*url.URL{{Scheme: "https", Host: "wardynd.internal:" + port}, {Scheme: "https", Host: "wardynd.internal:" + port}}
+	relayAt := func(bind string) *localRelay {
+		r := &localRelay{ctx: context.Background(), listeners: map[uint16]net.Listener{}, conns: map[net.Conn]*runnerwire.Peer{}}
+		r.use(pair(bind, "host-gateway"))
+		t.Cleanup(func() { _ = r.Close() })
+		return r
+	}
+	if err := relayAt("127.0.0.1").reopen(urls); err == nil || !strings.Contains(err.Error(), "cannot reach the organisation") {
+		t.Fatalf("reopen on a port another program holds = %v; want it named", err)
+	}
+	// The same port on another loopback address, so the test names a port nothing else took.
+	if err := relayAt("127.0.0.2").reopen(urls); err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("tcp", "127.0.0.2:"+port)
+	if err != nil {
+		t.Fatalf("nothing listens for the running proxy: %v", err)
+	}
+	_ = c.Close()
 }
 
 // dialProbe is a probe container that reaches this host's loopback only through the targets listed.

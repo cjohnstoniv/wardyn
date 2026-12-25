@@ -84,32 +84,36 @@ function poolCap(limits: RunnerPoolLimits | undefined, k: "cpu" | "mem" | "disk"
   return caps.length ? Math.min(...caps) : undefined;
 }
 
-/** A pool across its members: the sums, and the biggest run it can take, narrowed by the pool's own limits. */
+/**
+ * A pool across its members: the sums, and the biggest run it can take, narrowed by the pool's own limits. A run
+ * starts on one runner, so its amounts all come from the same one: the most CPU, then memory, then disk.
+ */
 export function poolRes(pool: RunnerPool, members: RunnerPoolMemberView[]): PoolRes {
   const active = pool.state === "active";
   let total = ZERO;
   let inUse = ZERO;
   let available = ZERO;
   const largest: RunnerAmounts = { cpu_millis: 0, memory_mib: 0, disk_mib: 0 };
+  let biggest: RunnerAmounts = { ...largest };
+  const low = (m: RunnerAmounts, k: "cpu" | "mem" | "disk") => Math.min(m[CAP_FIELD[k]], poolCap(pool.limits, k) ?? Infinity);
   for (const m of members) {
     if (!m.limits) continue;
     total = add(total, { runs: m.limits.runs_at_once, ...m.limits.total });
     inUse = add(inUse, m.usage.in_use);
     if (active) available = add(available, m.usage.available);
     for (const f of Object.values(CAP_FIELD)) largest[f] = Math.max(largest[f], m.limits.per_run[f]);
+    const a: RunnerAmounts = { cpu_millis: low(m.limits.per_run, "cpu"), memory_mib: low(m.limits.per_run, "mem"), disk_mib: low(m.limits.per_run, "disk") };
+    if ((a.cpu_millis - biggest.cpu_millis || a.memory_mib - biggest.memory_mib || a.disk_mib - biggest.disk_mib) > 0) biggest = a;
   }
   const narrowed: PoolRes["narrowed"] = [];
   const set: PoolRes["set"] = [];
   for (const k of ["cpu", "mem", "disk"] as const) {
     const cap = poolCap(pool.limits, k);
     if (cap === undefined) continue;
-    if (cap < largest[CAP_FIELD[k]]) {
-      largest[CAP_FIELD[k]] = cap;
-      narrowed.push(k);
-    } else set.push(k);
+    (cap < largest[CAP_FIELD[k]] ? narrowed : set).push(k);
   }
   return {
-    rows: tallyRows(total, largest, inUse, available),
+    rows: tallyRows(total, biggest, inUse, available),
     counted: active,
     runners: members.length,
     offline: members.filter((m) => !m.online).length,
@@ -133,7 +137,10 @@ export function narrowShort(pool: RunnerPool, r: PoolRes): string {
 export function narrowText(pool: RunnerPool, r: PoolRes): string {
   const parts: string[] = [];
   if (r.narrowed.length) parts.push(POOL_DRAWER.NARROWED_BY_POOL(names(r.narrowed)));
-  if (r.set.length) parts.push(POOL_DRAWER.SET_BY_POOL(names(r.set)));
+  const { background, interactive } = pool.limits ?? {};
+  const lifetime = (background?.lifetime || interactive?.lifetime) && POOL_DRAWER.COL_LIFETIME.toLowerCase();
+  const set = [names(r.set), lifetime, interactive?.idle && POOL_DRAWER.COL_IDLE.toLowerCase()].filter(Boolean).join(", ");
+  if (set) parts.push(POOL_DRAWER.SET_BY_POOL(set));
   if (pool.limits?.max_concurrent_runs) parts.push(POOL_DRAWER.RUNS_MAX_IN_POOL(pool.limits.max_concurrent_runs));
   return parts.length ? POOL_DRAWER.POOL_LIMITS(parts.join("; ")) : POOL_DRAWER.NO_OWN_LIMITS;
 }

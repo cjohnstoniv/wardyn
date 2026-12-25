@@ -209,8 +209,8 @@ func TestPG_PauseRun_CompensationNeverUndoesANewerPause(t *testing.T) {
 		if pausedAt == nil || freezes != 2 || thaws != 0 || !l.rn.frozen.Load() {
 			t.Error("A's stale compensation thawed B's committed pause: want freezes 2, thaws 0, paused and frozen")
 		}
-		if n := l.f.st.owing(); n != 0 {
-			t.Errorf("%d settles left recorded after a settled compensation, want 0", n)
+		if n := l.f.st.owing(); n != 1 {
+			t.Errorf("%d settles left recorded, want 1: B's pause wrote it too, so A leaves it to the sweep", n)
 		}
 	})
 
@@ -230,8 +230,8 @@ func TestPG_PauseRun_CompensationNeverUndoesANewerPause(t *testing.T) {
 		if freezes != 3 || thaws != 1 {
 			t.Errorf("freezes, thaws = %d, %d; want 3, 1: A's freeze, B's, and A restoring B's under a new lock", freezes, thaws)
 		}
-		if n := l.f.st.owing(); n != 0 {
-			t.Errorf("%d settles left recorded after a settled compensation, want 0", n)
+		if n := l.f.st.owing(); n != 1 {
+			t.Errorf("%d settles left recorded, want 1: B's pause wrote it too, so A leaves it to the sweep", n)
 		}
 	})
 }
@@ -278,8 +278,8 @@ func TestPG_PauseRun_CompensationFailsClosedAndTheSweepSettles(t *testing.T) {
 			if thaws != 0 || !paused || !frozen {
 				t.Fatalf("A thawed on a read it could not make: want thaws 0, paused and frozen")
 			}
-			if want := map[bool]int{true: 1, false: 0}[tc.fails == retryTries]; l.f.st.owing() != want {
-				t.Errorf("settles recorded after A = %d, want %d", l.f.st.owing(), want)
+			if l.f.st.owing() != 1 {
+				t.Errorf("settles recorded after A = %d, want 1: B's pause wrote it too", l.f.st.owing())
 			}
 			l.leaderSweeps(t)
 			paused, frozen, freezes, thaws = l.state()
@@ -307,8 +307,8 @@ func TestPG_PauseRun_CompensationFailsClosedAndTheSweepSettles(t *testing.T) {
 			if !paused || frozen == persists {
 				t.Errorf("after A: paused=%t frozen=%t; want paused, frozen unless every try failed", paused, frozen)
 			}
-			if want := map[bool]int{true: 1, false: 0}[persists]; l.f.st.owing() != want {
-				t.Errorf("settles recorded after A = %d, want %d: a failed repair must stay recorded", l.f.st.owing(), want)
+			if l.f.st.owing() != 1 {
+				t.Errorf("settles recorded after A = %d, want 1: B's pause wrote it too, and a failed repair must stay recorded", l.f.st.owing())
 			}
 			l.leaderSweeps(t)
 			paused, frozen, freezes, thaws = l.state()

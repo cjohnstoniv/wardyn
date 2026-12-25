@@ -65,6 +65,10 @@ func (s *Server) auditScope(w http.ResponseWriter, r *http.Request, writeEmpty f
 				return nil, nil, false
 			}
 			owned = gerr == nil && run.CreatedBy == principalFromRequest(r) && apiRunsReach(r, run)
+			if errors.Is(gerr, store.ErrNotFound) {
+				// The retention sweep may have deleted it: its tombstone keeps the unit a unit admin is judged by.
+				run = types.AgentRun{UnitID: s.retainedRunUnit(r.Context(), runID)}
+			}
 		}
 		if !owned {
 			unit := s.unitAuditScopeFor(r, raw != "", run)

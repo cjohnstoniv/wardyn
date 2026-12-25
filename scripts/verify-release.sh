@@ -4,6 +4,10 @@
 #
 # Post-release verification (RELEASING step 6), READ-ONLY against the published release:
 #   V=X.Y.Z scripts/verify-release.sh      (or: scripts/verify-release.sh X.Y.Z)
+#   scripts/verify-release.sh --assets X.Y.Z   only prints the asset names that release must hold, reading nothing online
+#                                              (release.yml's release-assets job and release-patch.sh check against it)
+#   scripts/verify-release.sh --latest X.Y.Z   only prints the tag the Latest label must name once X.Y.Z is published
+#                                              (release-patch.sh labels by it, so the label and the check below follow one rule)
 # Every release image is cosign-verified BY INDEX DIGEST against the release workflow run for THIS tag (an exact
 # certificate identity, so another tag's signature is refused), the asset NAMES are compared with the set that version shipped,
 # the SHA256SUMS blob is verified as the installers read it (SHA256SUMS.sig with SHA256SUMS.pem, required) and by its Sigstore bundle when the release has one, and every asset is checked against it, the install.sh URL is fetched and each helm chart (wardyn, and from 0.11.0-rc.8 also wardyn-runnerd) is cosign-verified by digest against the
@@ -17,11 +21,31 @@
 # For every tag, the GitHub Latest label and :latest on every image release.yml floats must both name the highest published final release.
 # Exit status = the number of failures (capped at 255).
 set -uo pipefail
+MODE=; case "${1:-}" in --assets|--latest) MODE=$1; shift ;; esac
 V=${1:-${V:-}}; [ -n "$V" ] || { echo "usage: V=X.Y.Z $0   (or $0 X.Y.Z)" >&2; exit 2; }
 # $V names the tag the signer is bound to below, so it must be a plain version before anything
 # runs: no network call, no interpolation of an arbitrary string into an identity.
 [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not a release version (X.Y.Z or X.Y.Z-suffix): $V" >&2; exit 2; }
 TAG=v$V
+# read_releases sets rels to every release, one "tag isLatest isDraft isPrerelease" line each. gh release list returns
+# at most --limit releases, so the list is read again with twice the limit until a read returns fewer than it asked
+# for: that read reached the last page. A failed read returns gh's code, and a partial list never stands in for the whole.
+read_releases() {
+  limit=100
+  while :; do
+    rels=$(gh release list --repo cjohnstoniv/wardyn --limit "$limit" --json tagName,isLatest,isDraft,isPrerelease --jq '.[] | "\(.tagName) \(.isLatest) \(.isDraft) \(.isPrerelease)"') || { relrc=$?; rels=; return "$relrc"; }
+    [ "$(grep -c . <<<"$rels")" -ge "$limit" ] || return 0
+    limit=$((limit * 2))
+  done
+}
+# highest_final [TAG]: the highest published final vX.Y.Z in rels, across every line, with TAG counted as published too.
+highest_final() {
+  { awk '$3 == "false" && $4 == "false" { print $1 }' <<<"$rels"; echo "${1:-}"; } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1
+}
+if [ "$MODE" = --latest ]; then
+  read_releases || { echo "the release list could not be read (gh release list --limit $limit exited $relrc)" >&2; exit 1; }
+  highest_final "$TAG"; exit 0
+fi
 RELEASE_YML="$(cd "$(dirname "$0")/.." && pwd)/.github/workflows/release.yml"
 [ -r "$RELEASE_YML" ] || { echo "cannot read $RELEASE_YML" >&2; exit 2; }
 IMAGES=$(grep -oE '^[[:space:]]+- name: [a-z0-9-]+$' "$RELEASE_YML" | awk '{print $3}' | sort -u)
@@ -59,6 +83,8 @@ case "$V" in 0.11.0-rc.[0-7]) ;; *) [ "$(printf '%s\n' "${V%%-*}" 0.11.0 | sort 
 grep -qx 'ghcr.io/cjohnstoniv/charts/wardyn' <<<"$CHART_REFS" || { echo "could not derive the server chart from $RELEASE_YML" >&2; exit 2; }
 [ -z "$RUNNERD_CHART" ] || grep -qx 'ghcr.io/cjohnstoniv/charts/wardyn-runnerd' <<<"$CHART_REFS" || { echo "could not derive the runner chart from $RELEASE_YML" >&2; exit 2; }
 [ -n "$IMAGES" ] && [ -n "$WANT" ] && [ -n "$CHART_REFS" ] && [ -n "$FLOATS" ] || { echo "could not derive the image, asset, chart or float list from $RELEASE_YML" >&2; exit 2; }
+expected=$({ for img in $IMAGES; do echo "sbom-$img.cdx.json"; done; echo "$WANT"; echo "wardyn-$V.tgz"; [ -z "$RUNNERD_CHART" ] || echo "wardyn-runnerd-$V.tgz"; } | sort -u)
+[ -z "$MODE" ] || { echo "$expected"; exit 0; }
 OUT=$(mktemp -d)
 export DOCKER_CONFIG="$OUT/dockercfg"; mkdir -p "$DOCKER_CONFIG"; echo '{}' > "$DOCKER_CONFIG/config.json"
 fails=0
@@ -97,16 +123,9 @@ if [ "$(printf '%s\n' "${V%%-*}" 0.10.0 | sort -V | head -1)" = 0.10.0 ]; then
   if [[ "$state" == "$want" ]]; then echo "OK   release state ($state)"; else echo "FAIL release state: $state (want $want)"; fails=$((fails+1)); fi
 fi
 # Latest names the highest published final across every line, whatever V is: a patch to an older line leaves
-# it on the newer line's final, and an RC never takes it. gh release list returns at most --limit releases, so
-# the list is read again with twice the limit until a read returns fewer than it asked for: that read reached the
-# last page and holds every release. A failed read fails the check, and a partial list never stands in for the whole.
-limit=100 relrc=0
-while :; do
-  rels=$(gh release list --repo cjohnstoniv/wardyn --limit "$limit" --json tagName,isLatest,isDraft,isPrerelease --jq '.[] | "\(.tagName) \(.isLatest) \(.isDraft) \(.isPrerelease)"' 2>"$OUT/releases.err") || { relrc=$?; rels=""; break; }
-  [ "$(grep -c . <<<"$rels")" -lt "$limit" ] && break
-  limit=$((limit * 2))
-done
-highest=$(awk '$3 == "false" && $4 == "false" && $1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1 }' <<<"$rels" | sort -V | tail -1)
+# it on the newer line's final, and an RC never takes it. A failed read of the list fails the check.
+relrc=0; read_releases 2>"$OUT/releases.err"
+highest=$(highest_final)
 latest=$(awk '$2 == "true" { print $1 }' <<<"$rels" | head -1)
 if [ "$relrc" != 0 ]; then echo "FAIL latest release: the release list could not be read (gh release list --limit $limit exited $relrc)"; tail -3 "$OUT/releases.err"; fails=$((fails+1))
 elif [ -z "$highest" ]; then echo "FAIL latest release: no published final release found"; fails=$((fails+1))
@@ -120,7 +139,6 @@ for img in $FLOATS; do
   if [[ -n "$dh" && "$dl" == "$dh" ]]; then echo "OK   $img:latest is $highest's image ($dh)"
   else echo "FAIL $img:latest is ${dl:-unreadable}, not $highest's image (${dh:-unreadable})"; fails=$((fails+1)); fi
 done
-expected=$({ for img in $IMAGES; do echo "sbom-$img.cdx.json"; done; echo "$WANT"; echo "wardyn-$V.tgz"; [ -z "$RUNNERD_CHART" ] || echo "wardyn-runnerd-$V.tgz"; } | sort -u)
 have=$(tail -n +2 "$OUT/assets.txt" | sort -u)
 for name in $(comm -23 <(echo "$expected") <(echo "$have")); do echo "FAIL missing asset: $name"; fails=$((fails+1)); done
 for name in $(comm -13 <(echo "$expected") <(echo "$have")); do echo "FAIL unexpected asset: $name"; fails=$((fails+1)); done

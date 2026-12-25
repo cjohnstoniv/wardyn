@@ -4,9 +4,9 @@
 package recording
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -36,6 +36,23 @@ const receiptFailedMsg = "Wardyn could not record this replay in the audit log, 
 // castHead is the first bytes of an asciicast: its header line's opening. The store keeps no declared format, so a
 // body that does not start with it is served as plain text.
 const castHead = `{"version"`
+
+// opensLikeCast says whether head, the first bytes of a recording, opens an asciicast: castHead, and, when head holds
+// the whole first line (all says it holds the whole recording), a version 2 header. A plain log can open with JSON
+// that has a version of its own.
+func opensLikeCast(head []byte, all bool) bool {
+	if !bytes.HasPrefix(head, []byte(castHead)) {
+		return false
+	}
+	line, _, ended := bytes.Cut(head, []byte{'\n'})
+	var h CastHeader
+	return !(ended || all) || (json.Unmarshal(line, &h) == nil && h.Version == 2)
+}
+
+// failingReader answers every read with err.
+type failingReader struct{ err error }
+
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
 
 // refusal holds an authorizer's answer so Handler can tell one that answered from one that said nothing, and
 // can write it to the client under a type it chose: a refusal is never served as HTML.
@@ -136,17 +153,27 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 		}
 		defer rc.Close()
 		// The first read and the type come before the receipt: a recording that cannot be read is refused with no
-		// read put on record. The store keeps no declared format, so the type is the upload's own first-bytes rule
-		// (internal/api recordingMaskReader.isCast): only a body that opens like an asciicast is served as one.
-		br := bufio.NewReader(rc)
-		head, err := br.Peek(len(castHead))
-		if err != nil && !errors.Is(err, io.EOF) {
-			slog.ErrorContext(req.Context(), "recording: replay read failed before the first byte", "run", prefix, "error", err)
+		// read put on record. The store keeps no declared format, so only a body that opens like an asciicast is
+		// served as one.
+		head, n := make([]byte, 4<<10), 0
+		var rerr error
+		for rerr == nil && n < len(head) && !bytes.Contains(head[:n], []byte{'\n'}) {
+			var k int
+			k, rerr = rc.Read(head[n:])
+			n += k
+		}
+		head = head[:n]
+		body := io.MultiReader(bytes.NewReader(head), rc)
+		if rerr != nil { // the end, or a failure after these bytes, which cuts the transfer short; rc is not read again
+			body = io.MultiReader(bytes.NewReader(head), failingReader{rerr})
+		}
+		if err := rerr; n < len(castHead) && err != nil && !errors.Is(err, io.EOF) {
+			slog.ErrorContext(req.Context(), "recording: replay read failed at its start", "run", prefix, "error", err)
 			http.Error(w, "recording store error", http.StatusInternalServerError)
 			return
 		}
 		contentType := "text/plain; charset=utf-8"
-		if bytes.HasPrefix(head, []byte(castHead)) {
+		if opensLikeCast(head, errors.Is(rerr, io.EOF)) {
 			contentType = "application/x-asciicast"
 		}
 		// The receipt goes on record before any header or byte, and only for a recording that opened and could be read.
@@ -167,8 +194,8 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 		// still a well-formed one; log it and abort the response so the client sees a failed transfer.
 		var readErr error
 		// The last write's deadline also covers the final flush; the server clears it before the next request.
-		_, _ = io.Copy(deadlineWriter{w: w, rc: http.NewResponseController(w)}, readerFunc(func(p []byte) (int, error) {
-			n, err := br.Read(p)
+		_, _ = io.Copy(&deadlineWriter{w: w, rc: http.NewResponseController(w)}, readerFunc(func(p []byte) (int, error) {
+			n, err := body.Read(p)
 			if err != nil && !errors.Is(err, io.EOF) {
 				readErr = err
 			}
@@ -188,16 +215,28 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 // the bound fails, the copy ends, and the deferred Close frees the slot.
 var replayWriteTimeout = 30 * time.Second
 
-// deadlineWriter arms a fresh write deadline before every write. A writer that does not support
-// deadlines (a recorder) is written to without one.
+// replayMinRate is the slowest a client may take a replay, in bytes per second, once replayWriteTimeout is
+// used up: a client that keeps every write just inside its bound would otherwise hold a read slot for hours.
+// A 64 MiB cast is held for 17 minutes at most.
+var replayMinRate = 64 << 10
+
+// deadlineWriter arms a fresh write deadline before every write: replayWriteTimeout, or less once the client
+// has fallen behind replayMinRate. Only time spent in writes counts, not the store's reads. A writer that does
+// not support deadlines (a recorder) is written to without one.
 type deadlineWriter struct {
-	w  io.Writer
-	rc *http.ResponseController
+	w     io.Writer
+	rc    *http.ResponseController
+	sent  int64
+	spent time.Duration
 }
 
-func (d deadlineWriter) Write(p []byte) (int, error) {
-	_ = d.rc.SetWriteDeadline(time.Now().Add(replayWriteTimeout))
-	return d.w.Write(p)
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	start := time.Now()
+	earned := time.Duration(float64(d.sent) / float64(replayMinRate) * float64(time.Second))
+	_ = d.rc.SetWriteDeadline(start.Add(min(replayWriteTimeout, replayWriteTimeout+earned-d.spent)))
+	n, err := d.w.Write(p)
+	d.sent, d.spent = d.sent+int64(n), d.spent+time.Since(start)
+	return n, err
 }
 
 // servableKey reports whether key may be asked of the store at all. Handler

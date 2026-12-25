@@ -60,6 +60,9 @@ type MachineSnapshotStore interface {
 	ClaimMachineSnapshotFork(ctx context.Context, snapshotID, forkRunID uuid.UUID) error
 	// ReleaseMachineSnapshotHold deletes the fork's hold on the snapshot.
 	ReleaseMachineSnapshotHold(ctx context.Context, snapshotID, forkRunID uuid.UUID) error
+	// EraseMachineSnapshotsOf deletes owner's snapshot rows whose layer the runner confirmed gone, and answers how
+	// many it deleted and how many stay because a runner may still hold their layer.
+	EraseMachineSnapshotsOf(ctx context.Context, owner string) (deleted, left int, err error)
 	// SnapshotImageIDs lists every image id a snapshot on runnerID backs onto, so an image cache pruner can keep
 	// those images.
 	SnapshotImageIDs(ctx context.Context, runnerID uuid.UUID) ([]string, error)
@@ -241,6 +244,24 @@ func (s PG) ReleaseMachineSnapshotHold(ctx context.Context, snapshotID, forkRunI
 		return fmt.Errorf("store: release machine snapshot hold: %w", err)
 	}
 	return nil
+}
+
+// EraseMachineSnapshotsOf — see MachineSnapshotStore. Read first, so an install that never made a snapshot issues
+// no DELETE.
+func (s PG) EraseMachineSnapshotsOf(ctx context.Context, owner string) (deleted, left int, err error) {
+	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM machine_snapshots WHERE owner_subject = $1`, owner).Scan(&left); err != nil {
+		return 0, 0, fmt.Errorf("store: count a person's machine snapshots: %w", err)
+	}
+	if left == 0 {
+		return 0, 0, nil
+	}
+	tag, err := s.Pool.Exec(ctx, `DELETE FROM machine_snapshots
+		WHERE owner_subject = $1 AND state = 'failed' AND layer_gone_at IS NOT NULL`, owner)
+	if err != nil {
+		return 0, left, fmt.Errorf("store: delete a person's machine snapshots: %w", err)
+	}
+	deleted = int(tag.RowsAffected())
+	return deleted, left - deleted, nil
 }
 
 // SnapshotImageIDs — see MachineSnapshotStore.

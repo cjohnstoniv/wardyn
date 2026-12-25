@@ -79,6 +79,8 @@ func TestShippedVersionStringsAgree(t *testing.T) {
 		// catch it.
 		{"../../docs/DESKTOP.md", `WARDYN_WARDYND_IMAGE=ghcr\.io/cjohnstoniv/wardynd:(\S+)\|`},
 		{"../../docs/DESKTOP.md", `WARDYN_PROXY_IMAGE=ghcr\.io/cjohnstoniv/wardyn-proxy:(\S+)\|`},
+		// The image the desktop launcher and installer run when nothing names one.
+		{"../../scripts/lib/common.sh", `WARDYN_RELEASE_WARDYND_IMAGE=ghcr\.io/cjohnstoniv/wardynd:(\S+)`},
 	} {
 		raw, err := os.ReadFile(tc.file)
 		if err != nil {

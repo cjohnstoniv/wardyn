@@ -48,5 +48,7 @@ describe("walls-citadel copy, docs/design/walls-citadel-canon.md", () => {
     expect(WALLS_CITADEL.F_QUEUED_VALUE(3)).toBe("3 waiting");
     expect(WALLS_CITADEL.F_CONFINEMENT_VALUE("CC3", "Vault", null)).toBe("CC3 · Vault");
     expect(WALLS_CITADEL.MARK_MORE(3, "Refused")).toBe("×3 Refused");
+    // #4455: the number is allowed traffic, never a number of roads.
+    expect(WALLS_CITADEL.F_USED_BY_ROAD("Machine", 7)).toBe("Machine (7 allowed)");
   });
 });

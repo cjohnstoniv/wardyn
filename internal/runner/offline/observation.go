@@ -78,8 +78,8 @@ func (m *Manager) observeRun(ctx context.Context, id uuid.UUID) (*runnerwire.Run
 		m.mu.Unlock()
 		return nil, nil
 	}
-	key := mutationKey{"local_observer", r.Ref, r.Generation}
-	m.beginMutation(key.method, key.ref, key.generation)
+	key := mutationKey{method: "local_observer", ref: r.Ref, generation: r.Generation}
+	m.beginMutation(key)
 	row := &runnerwire.RunState{RunID: id, Generation: r.Generation, Retirement: r.Retirement, Containment: r.Containment, ContainmentOnly: r.ContainmentOnly, MutationFailure: r.MutationFailure, ProxyStoppedAt: r.ProxyStoppedAt, Execution: durableExecutionResult(r), ContainmentPending: r.ContainmentPending, TeardownHold: r.teardownReport()}
 	row.LocalContain = r.LocalContain
 	if r.Ref != "" {

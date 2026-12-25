@@ -117,7 +117,7 @@ export const WALLS_CITADEL = {
   F_ROUTE_OUT: (gate: string) => `${gate} → outside`,
   F_ROUTE_UNIT: "org exit → outside (route not shown)",
   F_USED_BY: "Roads in",
-  F_USED_BY_ROAD: (building: string, weight: number) => `${building} ×${weight}`,
+  F_USED_BY_ROAD: (building: string, weight: number) => `${building} (${weight} allowed)`,
   F_USED_BY_NONE: "none",
   F_EARLIER: "Earlier runs",
   F_LIVE: "Live",

@@ -4,7 +4,9 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
@@ -126,7 +128,8 @@ func errHardDenied(host string) error {
 // validateHardDeny is the boot-time parse check.
 //
 // An upstream proxy named by an address inside the deny set is refused: the proxy would reach the
-// in-cluster address on every run's behalf, which the deny set exists to prevent.
+// in-cluster address on every run's behalf, which the deny set exists to prevent. One named by a host name
+// is only warned about (warnUpstreamInHardDeny).
 func (c *Config) validateHardDeny() error {
 	h, err := compileHardDeny(c.HardDeny)
 	if err != nil {
@@ -138,6 +141,18 @@ func (c *Config) validateHardDeny() error {
 		}
 	}
 	return nil
+}
+
+// warnUpstreamInHardDeny logs, once at boot, an upstream proxy whose host name or resolved address is in the
+// deny set. It is still dialled: refusing it would stop a runner whose proxy is an in-cluster Service.
+func (p *Proxy) warnUpstreamInHardDeny(ctx context.Context) {
+	if p.upstream == nil {
+		return
+	}
+	if _, refused, ok := p.hardDenyVet(p.upstream.host); !ok && !refused.Unresolved {
+		slog.WarnContext(ctx, "wardyn-proxy: the upstream proxy is inside hard_deny, so every run can reach in-cluster addresses through it; use a proxy outside the cluster",
+			slog.String("upstream_addr", p.upstream.addr), slog.String("reason", refused.Reason))
+	}
 }
 
 // fixedResolver replays one lookup's answers, so the hard-deny check and the

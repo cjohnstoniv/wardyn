@@ -38,9 +38,14 @@ func TestExpireStale_OnePoisonRowDoesNotStrandTheRest(t *testing.T) {
 		}
 	}
 
+	before := approval.ExpireRowFailures()
 	n, err := approval.ExpireStale(ctx, f, time.Hour)
 	if !errors.Is(err, poison) {
 		t.Fatalf("ExpireStale err = %v, want it to carry the poison row's error", err)
+	}
+	var rows *approval.ExpireRowsError
+	if !errors.As(err, &rows) || approval.ExpireRowFailures() != before+1 {
+		t.Fatalf("err = %T, row failures %d after %d; want one *ExpireRowsError row counted", err, approval.ExpireRowFailures(), before)
 	}
 	if n != 2 {
 		t.Fatalf("expired = %d, want 2 — the two healthy rows are stranded behind the poison one, "+

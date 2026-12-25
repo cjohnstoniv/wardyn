@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -137,9 +138,10 @@ type vmRun struct {
 	runID uuid.UUID
 	dir   string
 	// mac marks a macOS VM (macvm.go): its helper, not a QEMU container, runs it.
-	mac   bool
-	win   *winVM // a Windows VM (winvm.go): no guest agent, one desktop stream
-	agent *guestagent.Client
+	mac    bool
+	macEnd atomic.Value // string: why a macOS VM still ending is, for its status once it has stopped
+	win    *winVM       // a Windows VM (winvm.go): no guest agent, one desktop stream
+	agent  *guestagent.Client
 	// stop ends the output followers of the VM's detached execs at teardown.
 	ctx  context.Context
 	stop context.CancelFunc
@@ -174,7 +176,8 @@ func (d *Driver) vmFor(ctx context.Context, ref string) *vmRun {
 var errVMUnreachable = errors.New("docker: this run is a Linux VM, and Linux VM sandboxes are off on this runner, so its guest can't be reached; stop the run, or turn Linux VM sandboxes back on")
 
 // vmLookup is vmFor with its failure. A container the engine could not inspect is an error, not "a
-// container", and so is a Linux VM this runner cannot reach (errVMUnreachable). A ref the engine
+// container", and so are a Linux VM this runner cannot reach (errVMUnreachable) and a macOS VM whose
+// files cannot be read while it may still run (errMacVMUnresolved). A ref the engine
 // does not hold is nil, nil. After a runner restart the VM is found again by its container's label;
 // a ref found to be a container is remembered as one until its teardown, so it is inspected once.
 func (d *Driver) vmLookup(ctx context.Context, ref string) (*vmRun, error) {
@@ -186,6 +189,9 @@ func (d *Driver) vmLookup(ctx context.Context, ref string) (*vmRun, error) {
 	}
 	if v := d.macVMLookup(ref); v != nil {
 		return v, nil
+	}
+	if err := d.macVMUnresolved(ref); err != nil {
+		return nil, err
 	}
 	id, kind, err := d.linuxVMRef(ctx, ref)
 	if err != nil || kind == "" {
@@ -523,7 +529,7 @@ func (d *Driver) vmImage(ctx context.Context, spec runner.SandboxSpec, imageID s
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return "", fmt.Errorf("docker: VM image cache: %w", err)
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), id+".tmp-")
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), id+vmImageTmpMark)
 	if err != nil {
 		return "", fmt.Errorf("docker: VM image cache: %w", err)
 	}
@@ -724,7 +730,7 @@ func (d *Driver) removeVMSidecars(ctx context.Context, runID uuid.UUID) error {
 	for n := 0; n < maxVMShares; n++ {
 		remove(vmfsName(runID, n))
 	}
-	for _, what := range []string{"export", "image", "overlay", vmtpmStep} {
+	for _, what := range append([]string{"export", "image", "overlay", vmtpmStep}, vmSnapSteps...) {
 		remove(vmPrepName(runID, what))
 	}
 	return errors.Join(errs...)
@@ -891,12 +897,7 @@ func (d *Driver) vmLogTail(ref string) string {
 func (d *Driver) EndVM(ctx context.Context, runID uuid.UUID) (bool, error) {
 	ref := agentContainerName(runID)
 	v, err := d.vmLookup(ctx, ref)
-	if errors.Is(err, errVMUnreachable) {
-		// EndSandbox finds no VM to tear down here (vmFor is nil with VM sandboxes off), so the
-		// sidecars go by name.
-		return true, runner.KeptDespiteAWSCacheWipe(ctx, ref, endAnswer(d.EndSandbox(ctx, ref), d.removeVMSidecars(ctx, runID)))
-	}
-	if err != nil || v == nil {
+	if v == nil && !errors.Is(err, errVMUnreachable) && !errors.Is(err, errMacVMUnresolved) {
 		return false, err // an engine that cannot say is an error the caller retries, never "not a VM"
 	}
 	return true, runner.KeptDespiteAWSCacheWipe(ctx, ref, d.EndSandbox(ctx, ref))

@@ -167,9 +167,10 @@ func TestSponsorReach_RouteCensus(t *testing.T) {
 		t.Errorf("mayEnterRunOrSponsor is asked by %v, want %v", redeem, wantRedeem)
 	}
 	// sponsorEntry is mayEnterRunOrSponsor for a re-check: it returns the sponsor read's error, so an open session
-	// rides the session budget on a read that failed. Its callers are the two re-checks and the predicate itself.
+	// rides the session budget on a read that failed. Its callers are the re-checks and the predicate itself.
 	// uiSessionArms is the open session's re-check, after its portal's arm (uiSessionAuthority, its one caller).
-	wantEntry := map[string]int{"mayEnterRunOrSponsor": 1, "attachAuthority": 1, "uiSessionArms": 1}
+	// limitWatchCheck asks the same of a relayed request still open, so a sponsorship that ends closes it.
+	wantEntry := map[string]int{"mayEnterRunOrSponsor": 1, "attachAuthority": 1, "uiSessionArms": 1, "limitWatchCheck": 1}
 	if !maps.Equal(entry, wantEntry) {
 		t.Errorf("sponsorEntry is asked by %v, want %v", entry, wantEntry)
 	}

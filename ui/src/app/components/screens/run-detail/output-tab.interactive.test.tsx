@@ -229,6 +229,32 @@ describe("OutputTab — a final row that can be replaced", () => {
     expect(getMock).toHaveBeenCalledTimes(reads);
   });
 
+  it("a recovered recording is read again until the server says no upload will change it", async () => {
+    vi.useFakeTimers();
+    getMock
+      .mockResolvedValueOnce(out({ source: "recording", output: "first lines", flushed: false }))
+      .mockResolvedValue(out({ source: "recording", output: "first lines\nlate line", flushed: true }));
+    await mount();
+    expect(screen.getByTestId("run-output-text").textContent).toBe("first lines");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(screen.getByTestId("run-output-text").textContent).toBe("first lines\nlate line");
+    expect(getMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.refresh })).toBeNull();
+  });
+
+  it("a recovered recording that is never flushed is read a few times, then offers Refresh", async () => {
+    vi.useFakeTimers();
+    getMock.mockResolvedValue(out({ source: "recording", flushed: false }));
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(getMock).toHaveBeenCalledTimes(6);
+    expect(screen.getByRole("button", { name: RUN_OUTPUT.refresh })).toBeInTheDocument();
+  });
+
   it("a row that stays incomplete is read again a few times and then left alone", async () => {
     vi.useFakeTimers();
     getMock.mockResolvedValue(out({ output: "partial", incomplete: true }));

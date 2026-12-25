@@ -4,6 +4,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -192,12 +194,63 @@ func TestMacWallScripts_VerifyBeforeInstall(t *testing.T) {
 	}
 }
 
-// The Vault plan says the Kata archive is not checked against a digest.
-func TestPlanVault_SaysTheArchiveIsUnverified(t *testing.T) {
+// The Vault plan says how the Kata archive is checked, and when it is not.
+func TestPlanVault_SaysHowTheArchiveIsChecked(t *testing.T) {
 	e := linuxNative()
 	e.kvm = true
-	if p := planVault(e); !strings.Contains(p.why, "not checked against a digest") || !strings.Contains(p.script, "not checked against a digest") {
-		t.Fatalf("the Vault plan does not say the Kata archive is unverified: %s\n%s", p.why, p.script)
+	for _, want := range []string{"pinned sha256", "WARDYN_KATA_SHA256", "not checked against a digest"} {
+		if p := planVault(e); !strings.Contains(p.why, want) {
+			t.Errorf("the Vault plan does not say %q: %s", want, p.why)
+		}
+	}
+}
+
+// kataScript's download step, run with stand-ins for curl, sudo, zstd and uname: an archive that does not match the
+// pinned or the given digest is never unpacked, one that matches is, and one with no known digest is unpacked after
+// a note.
+func TestKataScript_ChecksTheArchiveBeforeUnpacking(t *testing.T) {
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		t.Skip("sha256sum not on PATH")
+	}
+	_, step, ok := strings.Cut(kataScript(linuxNative()), "# Kata's release assets")
+	step, _, ok2 := strings.Cut(step, `echo "-> checking host virtualization"`)
+	if !ok || !ok2 {
+		t.Fatal("could not extract the download step from kataScript")
+	}
+	const archive = "archive"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(archive)))
+	for _, tc := range []struct {
+		name, ver, machine, sha string
+		unpacked, note          bool
+	}{
+		{"pinned amd64, other content", kataVersion, "x86_64", "", false, false},
+		{"pinned arm64, other content", kataVersion, "aarch64", "", false, false},
+		{"another version, no digest", "4.4.0", "x86_64", "", true, true},
+		{"another architecture, no digest", kataVersion, "s390x", "", true, true},
+		{"another version, its digest", "4.4.0", "x86_64", sum, true, false},
+		{"another version, a wrong digest", "4.4.0", "x86_64", strings.Repeat("0", 64), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			for name, body := range map[string]string{
+				"curl": `while [ "$1" != -o ]; do shift; done; printf ` + archive + ` > "$2"`, "zstd": "exit 0",
+				"uname": "echo " + tc.machine, "sudo": `echo "$*" > "` + bin + `/unpacked"`,
+			} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil { //nolint:gosec // test fixture
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("bash", "-c", "set -euo pipefail\nVER="+tc.ver+"\n#"+step)
+			cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "WARDYN_KATA_SHA256=" + tc.sha}
+			out, err := cmd.CombinedOutput()
+			_, serr := os.Stat(filepath.Join(bin, "unpacked"))
+			if (serr == nil) != tc.unpacked || (err == nil) != tc.unpacked {
+				t.Errorf("unpacked = %v, err = %v, want unpacked %v\n%s", serr == nil, err, tc.unpacked, out)
+			}
+			if got := strings.Contains(string(out), "NOTE: the Kata archive is not checked"); got != tc.note {
+				t.Errorf("note = %v, want %v\n%s", got, tc.note, out)
+			}
+		})
 	}
 }
 
@@ -299,23 +352,24 @@ func TestKataScript_FloorEnforcement(t *testing.T) {
 }
 
 // runScript scrubs every WARDYN_* variable from the child, but the Kata install
-// script documents WARDYN_KATA_VERSION as its override, so that one must arrive.
-func TestRunScript_PassesKataVersionOnly(t *testing.T) {
+// script documents WARDYN_KATA_VERSION and WARDYN_KATA_SHA256 as its overrides, so those must arrive.
+func TestRunScript_PassesKataOverridesOnly(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not on PATH")
 	}
 	t.Setenv("WARDYN_KATA_VERSION", "3.32.1")
+	t.Setenv("WARDYN_KATA_SHA256", "abc")
 	t.Setenv("WARDYN_ADMIN_TOKEN", "secret")
 	out := filepath.Join(t.TempDir(), "env")
-	if err := runScript(`printf '%s|%s' "${WARDYN_KATA_VERSION-unset}" "${WARDYN_ADMIN_TOKEN-unset}" > ` + out); err != nil {
+	if err := runScript(`printf '%s|%s|%s' "${WARDYN_KATA_VERSION-unset}" "${WARDYN_KATA_SHA256-unset}" "${WARDYN_ADMIN_TOKEN-unset}" > ` + out); err != nil {
 		t.Fatalf("runScript: %v", err)
 	}
 	got, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "3.32.1|unset" {
-		t.Errorf("child saw %q, want the Kata version and no other WARDYN_* variable", got)
+	if string(got) != "3.32.1|abc|unset" {
+		t.Errorf("child saw %q, want the Kata overrides and no other WARDYN_* variable", got)
 	}
 }
 

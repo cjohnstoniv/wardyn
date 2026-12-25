@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -353,8 +354,8 @@ func TestSetupReportsTheEffectiveGoSumDBState(t *testing.T) {
 	} {
 		sc := types.SiteConfig{EgressRedirects: tc.rows}
 		chk := artifactRepoCheck(sc)
-		if (chk.Status == "warn") != tc.warn {
-			t.Errorf("%s: setup = %+v, want warn=%v", name, chk, tc.warn)
+		if strings.Contains(chk.Detail, "checksum-database verification is OFF") != tc.warn {
+			t.Errorf("%s: setup = %+v, want the checksum warning = %v", name, chk, tc.warn)
 		}
 		if tc.warn && !strings.Contains(chk.Detail, "go-mirror.corp/repo") {
 			t.Errorf("%s: the warning does not name the go mirror: %q", name, chk.Detail)
@@ -499,4 +500,72 @@ func redirectIntentCount(t *testing.T, s *Server, r *http.Request, spec types.Ru
 		t.Fatalf("localRedirectIntents refused: %+v", ref.body)
 	}
 	return len(intents)
+}
+
+// A row refused for another row's token is reported as refused: the setup report does not count its token,
+// and the redirect Test answers the refusal without launching a probe.
+func TestRefusedRedirectIsNotReportedAsWorking(t *testing.T) {
+	sc := types.SiteConfig{EgressRedirects: []types.EgressRedirect{
+		{From: "https://registry.npmjs.org/", To: "https://art.corp/api/npm/npm-remote/", TokenSecretRef: "tok-a", Ecosystem: "npm"},
+		{From: "https://pypi.org/simple/", To: "https://art.corp/api/pypi/pypi-remote/simple", TokenSecretRef: "tok-b", Ecosystem: "pip"},
+	}}
+	chk := artifactRepoCheck(sc)
+	if chk.Status != "warn" || !strings.Contains(chk.Detail, "1 with a token configured.") || !strings.Contains(chk.Detail, "1 redirect(s) carry a different token") {
+		t.Errorf("setup check = %+v", chk)
+	}
+	fr := &probeFakeRunner{exitCode: 0}
+	srv, _ := newProbeHarness(t, sc, fr)
+	w := do(t, srv, http.MethodPost, "/api/v1/site-config/test-redirect", adminToken, `{"from":"https://pypi.org/simple/"}`)
+	if w.Code != http.StatusUnprocessableEntity || errorReasonOf(w.Body.String()) != "egress_redirect_refused" {
+		t.Fatalf("test-redirect = %d %s, want 422 egress_redirect_refused", w.Code, w.Body.String())
+	}
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	if fr.lastSpec.RunID != uuid.Nil {
+		t.Error("a refused row launched a probe")
+	}
+}
+
+// A token row on a second port of a mirror host: refused on every run that reaches its public hosts, the setup report
+// warns and does not count its token; refused only beside an earlier row, the report says so and stays informational.
+func TestSetupReportsSecondPortRefusals(t *testing.T) {
+	row := func(from, to, eco string) types.EgressRedirect {
+		return types.EgressRedirect{From: from, To: to, TokenSecretRef: "tok-a", Ecosystem: eco}
+	}
+	files := row("https://files.pythonhosted.org", "https://art.corp:8443/pypi/files", "pip")
+	index := row("https://pypi.org/simple/", "https://art.corp:9443/pypi/simple", "pip")
+	npm443 := row("https://registry.npmjs.org", "https://art.corp/npm", "npm")
+	npm9443 := row("https://registry.npmjs.org", "https://art.corp:9443/npm", "npm")
+	const always, some = "refused on every run", "a run that also uses the earlier redirect refuses them"
+	for name, tc := range map[string]struct {
+		rows   []types.EgressRedirect
+		losses map[int]bool
+		status string
+		want   []string
+		absent []string
+	}{
+		"two rows of one ecosystem":    {[]types.EgressRedirect{files, index}, map[int]bool{1: true}, "warn", []string{" 1 redirect(s) with a token name", always, "1 with a token configured."}, []string{some}},
+		"rows of two ecosystems":       {[]types.EgressRedirect{npm443, index}, map[int]bool{1: false}, "info", []string{some, "2 with a token configured."}, []string{always}},
+		"an earlier row can reopen it": {[]types.EgressRedirect{npm9443, files, index}, map[int]bool{1: false, 2: false}, "info", []string{" 2 redirect(s) with a token name", some}, []string{always}},
+		"one port":                     {[]types.EgressRedirect{npm9443, index}, map[int]bool{}, "info", []string{"2 with a token configured."}, []string{always, some}},
+	} {
+		sc := types.SiteConfig{EgressRedirects: tc.rows}
+		if got := secondPortLosses(sc); !maps.Equal(got, tc.losses) {
+			t.Errorf("%s: losses = %v, want %v", name, got, tc.losses)
+		}
+		chk := artifactRepoCheck(sc)
+		if chk.Status != tc.status {
+			t.Errorf("%s: status = %q, want %q", name, chk.Status, tc.status)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(chk.Detail, w) {
+				t.Errorf("%s: detail %q lacks %q", name, chk.Detail, w)
+			}
+		}
+		for _, w := range tc.absent {
+			if strings.Contains(chk.Detail, w) {
+				t.Errorf("%s: detail %q says %q", name, chk.Detail, w)
+			}
+		}
+	}
 }

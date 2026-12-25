@@ -478,7 +478,7 @@ func (s *Server) handleTestSiteConfigProxy(w http.ResponseWriter, r *http.Reques
 	// here, not a 400. Anything actually sent still decodes strictly, so a
 	// typo'd field can't be silently swallowed.
 	var req testProxyRequest
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, maxJSONBody), &req, true); err != nil && !errors.Is(err, io.EOF) {
+	if err := types.DecodeOneJSON(cappedBody(w, r, maxJSONBody), &req, true); err != nil && !errors.Is(err, io.EOF) {
 		writeErrorReason(w, http.StatusBadRequest, reasonSiteConfigProbeRequestInvalid, "invalid JSON body: "+err.Error())
 		return
 	}
@@ -622,6 +622,11 @@ func (s *Server) handleTestSiteConfigRedirect(w http.ResponseWriter, r *http.Req
 	if why := unsafeRedirectReason(red); why != "" {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonEgressRedirectUnsafeURL,
 			"this redirect is not used because its "+why+"; save it again without userinfo, query string or fragment")
+		return
+	}
+	// The probe plans over this row alone, so what the other rows do to it is decided first.
+	if why := redirectRefusal(siteCfg, req.From); why != "" {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonEgressRedirectRefused, why)
 		return
 	}
 	if s.cfg.Runner == nil {

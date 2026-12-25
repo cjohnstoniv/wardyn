@@ -388,6 +388,25 @@ func TestExpireRefusedByThePolicyGateDenies(t *testing.T) {
 	}
 }
 
+// A tool call of any length is answered, and the gate still answers the next request.
+func TestServeAnswersAnOverlongLine(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "too long to show a person whole", http.StatusRequestEntityTooLarge)
+	}))
+	defer srv.Close()
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"approve","arguments":{"tool_name":"Write","input":{"content":"` +
+		strings.Repeat("x", 5<<20) + `"}}}}`
+	var out strings.Builder
+	g := &gate{base: srv.URL, poll: time.Millisecond, deadline: time.Second, client: directClient()}
+	if err := g.serve(strings.NewReader(call+"\n"+`{"jsonrpc":"2.0","id":2,"method":"ping"}`), &out); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "too long to show a person whole") || !strings.Contains(lines[0], "deny") || !strings.Contains(lines[1], `"id":2`) {
+		t.Fatalf("answers = %.400q, want a deny for 1 and an answer for 2", out.String())
+	}
+}
+
 func TestSummarizeCapsAndFallsBack(t *testing.T) {
 	if s := summarize("Bash", json.RawMessage(`{"command":"ls -la"}`)); s != "ls -la" {
 		t.Fatalf("bash command not extracted: %q", s)
@@ -406,8 +425,11 @@ func TestSummarizeCapsAndFallsBack(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("x", maxCmdBytes+100)
-	if s := summarize("Bash", json.RawMessage(`{"command":"`+long+`"}`)); len(s) > maxCmdBytes || !strings.HasSuffix(s, "…[truncated]") {
-		t.Fatalf("cap not applied: len=%d", len(s))
+	if s := summarize("Bash", json.RawMessage(`{"command":"`+long+`"}`)); s != long[:maxCmdBytes]+truncatedMark {
+		t.Fatalf("len=%d, want the cut text marked and over the proxy's cap", len(s))
+	}
+	if s := summarize("Bash", json.RawMessage(`{"command":"`+long[:maxCmdBytes]+`"}`)); s != long[:maxCmdBytes] {
+		t.Fatalf("len=%d, want a text at the cap whole", len(s))
 	}
 }
 
@@ -443,6 +465,25 @@ func TestGateSendsItsHarnessCredential(t *testing.T) {
 				t.Errorf("the credential or a harness claim is in the body: %s", body)
 			}
 		})
+	}
+}
+
+// The reply to a raise is the whole stored row. One with the largest scope a server stores, 64 KiB, is read whole, so
+// the gate waits for the approval it raised.
+func TestCreateReadsARowWithTheLargestScope(t *testing.T) {
+	const scopeMax = 64 << 10
+	scope := `{"tool":"Bash","cmd":"` + strings.Repeat(`\u0001`, (scopeMax-24)/6) + `"}`
+	scope += strings.Repeat(" ", scopeMax-len(scope))
+	const id = "11111111-2222-3333-4444-555555555555"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"`+id+`","run_id":"`+id+`","kind":"tool_call","requested_scope":`+scope+
+			`,"state":"PENDING","requested_at":"2026-01-02T03:04:05.123456Z"}`)
+	}))
+	defer srv.Close()
+	g := &gate{base: srv.URL, client: directClient()}
+	if got, err := g.create(callArgs{ToolName: "Bash", Input: json.RawMessage(`{"command":"x"}`)}); err != nil || got != id {
+		t.Fatalf("create = %q, %v; want the row's id %s", got, err, id)
 	}
 }
 

@@ -33,23 +33,33 @@ func (d *Driver) recordsLabels(labels map[string]string) bool {
 	return d.cfg.Record && rec
 }
 
-// recordsAgent is recordsLabels for the agent container ref, under Exec's rule: an inspect that
-// fails again on one retry is ErrRecordingChoiceUnknown, never a guess either way.
+// agentLabels is the labels of the agent container ref, which say whether its run is recorded. An answer that fails or
+// has no config is asked for once more, then is ErrRecordingChoiceUnknown: never a guess either way, nor a recording
+// written to a folder that is not mounted because the run's id was not known.
+func (d *Driver) agentLabels(ctx context.Context, ref string) (map[string]string, error) {
+	insp, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+	if err != nil || insp.Container.Config == nil {
+		insp, err = d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", runner.ErrRecordingChoiceUnknown, err)
+	}
+	if insp.Container.Config == nil {
+		return nil, fmt.Errorf("%w: the Docker engine's answer has no container config", runner.ErrRecordingChoiceUnknown)
+	}
+	return insp.Container.Config.Labels, nil
+}
+
+// recordsAgent is recordsLabels for the agent container ref, under Exec's rule (agentLabels).
 func (d *Driver) recordsAgent(ctx context.Context, ref string) (bool, error) {
 	if !d.cfg.Record {
 		return false, nil
 	}
-	insp, err := d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+	labels, err := d.agentLabels(ctx, ref)
 	if err != nil {
-		insp, err = d.cli.ContainerInspect(ctx, ref, client.ContainerInspectOptions{})
+		return false, fmt.Errorf("docker: %w", err)
 	}
-	if err != nil {
-		return false, fmt.Errorf("docker: %w: %v", runner.ErrRecordingChoiceUnknown, err)
-	}
-	if insp.Container.Config == nil {
-		return d.cfg.Record, nil
-	}
-	return d.recordsLabels(insp.Container.Config.Labels), nil
+	return d.recordsLabels(labels), nil
 }
 
 // labelRecFrame stamps a krun agent's container with whether the driver asked its recorder to frame the terminal copy

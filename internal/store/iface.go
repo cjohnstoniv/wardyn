@@ -42,6 +42,7 @@ type Store interface {
 	SetRunImageArches(ctx context.Context, id uuid.UUID, arches []string) error
 	SetRunImageAdmission(ctx context.Context, id uuid.UUID, v *types.ImageAdmissionVerdict) error
 	SetRunDiskMiB(ctx context.Context, id uuid.UUID, mib int) error
+	// SetRunAgentExecID records the started agent's exec id; ErrNotFound for a run that has ended.
 	SetRunAgentExecID(ctx context.Context, id uuid.UUID, execID string) error
 	TouchRun(ctx context.Context, id uuid.UUID) error
 	// SetRunFailureHint scoped-writes ONLY failure_hint, the one-line reason a run FAILED. Best-effort
@@ -105,8 +106,9 @@ type Store interface {
 	ClaimWorkspaceActiveRun(ctx context.Context, id, runID uuid.UUID, expected *uuid.UUID) (types.Workspace, bool, error)
 	ClearWorkspaceActiveRun(ctx context.Context, id, runID uuid.UUID) (bool, error)
 	// SetWorkspaceBuiltImage writes image_ref, built_profile_hash and the build record by one compare-and-swap
-	// on observedRef; applied=false means another build moved image_ref first.
-	SetWorkspaceBuiltImage(ctx context.Context, id uuid.UUID, observedRef, imageRef, builtHash string, rec *types.ImageBuild) (applied bool, err error)
+	// on observedRef and owner, the workspace as the build read it; applied=false means another build moved
+	// image_ref first, or the workspace changed owner.
+	SetWorkspaceBuiltImage(ctx context.Context, id uuid.UUID, owner, observedRef, imageRef, builtHash string, rec *types.ImageBuild) (applied bool, err error)
 	// SetWorkspaceImportState advances the scan pipeline. FENCED: applies only while the import-step
 	// slot still holds expectedActive; applied=false means the caller must re-read, not retry blindly.
 	SetWorkspaceImportState(ctx context.Context, id uuid.UUID, status types.WorkspaceStatus, activeRunID *uuid.UUID, expectedActive *uuid.UUID) (types.Workspace, bool, error)
@@ -348,7 +350,10 @@ type Store interface {
 	// refuseIfAllocated is a PRECONDITION: the write applies only while no
 	// allocation's storage object would move (ErrDriveAllocated otherwise) —
 	// the API's re-home guard re-asserts, inside the writing statement, the
-	// read decision that permitted the write.
+	// read decision that permitted the write. Under WithUserDriveSeenAt the
+	// write also needs the row to be the one the caller read (ErrDriveStale),
+	// and under WithUserDriveSeenGrants the allocations to be as many as the
+	// caller counted (ErrDriveAllocated).
 	UpsertUserDrive(ctx context.Context, d types.UserDrive, refuseIfAllocated bool) (types.UserDrive, error)
 	GetUserDrive(ctx context.Context, id uuid.UUID) (types.UserDrive, error)
 	DeleteUserDrive(ctx context.Context, id uuid.UUID) error

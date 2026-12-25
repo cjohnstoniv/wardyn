@@ -185,6 +185,10 @@ const forwardNoTicket = "could not get an attach ticket from the organisation"
 // operator left off.
 const forwardOlderServer = "forward: the operator has not turned SSH on for this deployment, so there is no gateway to reach (WARDYN_SSH_LISTEN), and this server offers no forwarding over the organisation"
 
+// errForwardTerminalTicket is a mint that answered with no purpose: a server that knows none ignored the request
+// for a forward ticket and minted a terminal one, which a port forward never uses.
+var errForwardTerminalTicket = errors.New("the organisation answered with a terminal ticket, not a forward ticket, so it was not used")
+
 // forwardOverOrganisation is `run forward` with the gateway off: every pair's local listener relays each accepted
 // connection over its own WebSocket, GET /runs/{id}/attach/forward, with its own single-use attach ticket. It never
 // dials without a ticket.
@@ -243,6 +247,10 @@ func forwardOverOrganisation(cmd *cobra.Command, c *sdk.Client, runID string, pa
 // deployment that has not turned forwarding on, or an older server, ends the command before any port is bound.
 func forwardPreCheck(ctx context.Context, c *sdk.Client, runID string, port int) error {
 	t, err := mintForwardTicket(ctx, c, runID, port)
+	if errors.Is(err, errForwardTerminalTicket) {
+		// Every server that forwards over the organisation names the purpose.
+		return errors.New(forwardOlderServer)
+	}
 	if err != nil {
 		return fmt.Errorf("forward: %w", err)
 	}
@@ -277,14 +285,21 @@ func forwardPreCheck(ctx context.Context, c *sdk.Client, runID string, port int)
 }
 
 // mintForwardTicket mints the organisation forward's ticket for one sandbox port: purpose attach-forward, which takes
-// none of the run's terminal slots. A server with the forward door but no purposes answers with no echo and a
-// terminal ticket, used as before. "" and nil when the answer held no usable ticket (forwardNoTicket).
+// none of the run's terminal slots. An answer that echoes no purpose is errForwardTerminalTicket. "" and nil when
+// the answer held no usable ticket (forwardNoTicket).
 func mintForwardTicket(ctx context.Context, c *sdk.Client, runID string, port int) (string, error) {
 	t, echo, err := mintTicket(ctx, c, runID, url.Values{"purpose": {"attach-forward"}, "ports": {strconv.Itoa(port)}})
-	if errors.As(err, new(*ticketInconclusive)) || (err == nil && echo != "" && echo != "attach-forward") {
+	switch {
+	case errors.As(err, new(*ticketInconclusive)):
+		return "", nil
+	case err != nil:
+		return "", err
+	case echo == "":
+		return "", errForwardTerminalTicket
+	case echo != "attach-forward":
 		return "", nil
 	}
-	return t, err
+	return t, nil
 }
 
 // forwardConn relays one accepted local connection over its own WebSocket and ticket, and closes it. A refusal

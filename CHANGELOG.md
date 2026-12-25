@@ -11,6 +11,345 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.12.1] — 2026-12-24
+
+The first patch release of the 0.12 line. It adds no database migration. It corrects faults in 0.12.0 and
+in older releases, and closes gaps in checks that Wardyn already made. Several inputs that were accepted before are now
+refused, and some exit codes changed, so read "Before you upgrade". Upgrading from 0.11.x, read the 0.12.0 section first.
+
+### Before you upgrade
+
+**Images and runners**
+
+- **Update the agent images, the runners and the Linux VM guest image together with `wardynd`.** The mirror configuration, large held tool calls, the recorded output copy on Kubernetes and several VM fixes need both halves from this release. An older agent image still cuts a held tool call short, and a newer one with an older proxy can be refused a call over about 16 KiB.
+- **Azure Container Registry image checks with a workload identity:** let `wardynd` reach `<name>.<region>.data.azurecr.io` and `<account>.blob.core.windows.net`. Azure sends image downloads there, and Wardyn now follows that one redirect.
+- **Mirror configuration:** a run now gets a package tool's mirror file only when its allowlist names that ecosystem. A run that can still reach an unlisted host gets the others where no file exists, and any other run gets none. If a tool relied on a mirror file its allowlist did not name, add the ecosystem's host or the mirror to the allowlist.
+- **Environment builds** refuse a `git://` repository URL; use `https://`. A build whose log names no digest for the pushed image fails and says what to change.
+- **`wardyn setup vault`** installs Kata Containers 4.5.0 by default instead of the newest release, and refuses an archive whose sha256 does not match. If you set `WARDYN_KATA_VERSION`, also set `WARDYN_KATA_SHA256`: without it, the archive is not checked.
+
+**One-line and Compose installs**
+
+- **The one-line installer replaces the published database password with a random one**, on a new install and on the first upgrade that finds no `WARDYN_PG_PASSWORD` in `.env`. Give host tools that connect to that database the new value. An older compose file started by hand on the same volume cannot sign in until you set the old password again. A stack started from a checkout keeps the published password.
+- **An upgrade keeps a `WARDYN_WARDYND_IMAGE` or `WARDYN_PROXY_IMAGE` that points at your own registry.** Mirror the new release and change the tag yourself.
+- **The Compose file now passes seventeen more settings to `wardynd`, so one already in your `.env` takes effect.** They are `WARDYN_GOVERNANCE_SECOND_HUMAN`, `WARDYN_GOVERNANCE_MIN_APPROVALS`, `WARDYN_GOVERN_ADMIN_RUNS`, `WARDYN_AUDIT_STRICT`, `WARDYN_SSO_ONLY`, `WARDYN_API_TOKEN_MAX_TTL`, `WARDYN_TRUSTED_PROXIES`, `WARDYN_KEK_REQUIRED`, `WARDYN_BROWSER_LOCKDOWN`, `WARDYN_EGRESS_PORT_RULE`, `WARDYN_REQUIRE_OPERATOR_SET_EGRESS`, `WARDYN_SERVICE_TOKEN_MAX_TTL`, `WARDYN_OIDC_SESSION_IDLE_TIMEOUT`, `WARDYN_SSH_POST_QUANTUM`, `WARDYN_AUDIT_SEAL`, `WARDYN_AUDIT_REQUIRE_HYBRID` and `WARDYN_RUN_MAX_AGE`. `WARDYN_SSO_ONLY=true` refuses to start on Compose, which always sets an admin token, and `WARDYN_KEK_REQUIRED=true` refuses without a key service or an external store.
+- **`make setup` and `scripts/run-host.sh` stop on a `WARDYN_AGE_KEY` line they cannot read** and name the line to write. With two such lines, `run-host.sh` now uses the last one, as Compose does. Before you upgrade a host-mode install with two different keys, keep only the key in use.
+- **`make reset` and `make reset-all` now read `WARDYN_NS` from the Compose `.env` too**, so check which stack that names. A value in the environment still wins.
+
+**Desktop tier**
+
+- **A desktop with no `WARDYN_WARDYND_IMAGE` now runs the image of its own release, never `:latest`,** and warns. Enrolment uses the same image, so pre-seed that tag on a device without network.
+- **Run `install.sh` once more on a trial device enrolled from a checkout**, or from any bundle that another account can write. The scheduled job then runs a copy owned by root, so run it again after each later update of the checkout.
+- **Upgrading the `.deb` from 0.12.0 or earlier takes the stack down once more**, because the installed package's own script runs. Later upgrades keep it running.
+- **The launcher refuses** a linked settings file when another account can write a directory on the way to it, and a single-quoted value in `wardyn.env` that holds an escaped quote. Use double quotes there.
+- **User desktop mode (`WARDYN_USER_DESKTOP`) refuses to start on the published demo admin token, or when nothing separates admins from users.** Set `WARDYN_OIDC_ROLE_MAP` or `WARDYN_OIDC_OPERATOR_EMAILS`.
+
+**Boot and settings**
+
+- **`WARDYN_AUDIT_STRICT`:** `wardynd` refuses to start when its audit spool file cannot be opened. Fix the path, or set `-audit-spool=` to run strict audit without a spool.
+- **Sync deny patterns:** boot refuses a malformed pattern, or a named class such as `[[:alpha:]]`, in `WARDYN_SYNC_DENY`; a policy's `local_folders.deny` refuses it too. `[!x]` now means "any character but x", as in git, so check patterns that use it.
+- **`WARDYN_PEER_URL`** must be `https://<host>:<port>` with no path. Any other value is ignored with a warning, and other replicas then show this one's runners as offline.
+- **Split-role installs (`WARDYN_PG_MIGRATE_DSN` set):** the application role needs `SELECT` and `UPDATE` on `run_support_grants`. The support session sweep now fails without them, where it found nothing before.
+- **Helm:** pods of runs in the release namespace can no longer reach the console port. `terminationGracePeriodSeconds` is never rendered below 85. With `wardynd`'s own TLS the ServiceMonitor scrapes over HTTPS, so set `metrics.serviceMonitor.tlsConfig` to what verifies the certificate.
+- **Audit webhook sink:** a batch answered with a redirect, or with a 4xx other than 408 or 429, is dropped at once instead of retried. Make sure the configured address does not redirect.
+- **Runner proxy URL:** `wardyn-runnerd setup` and `runnerd.json` refuse a proxy URL with an `@` after the first `/`, `?` or `#`.
+
+**Runs and workspaces**
+
+- **Member folder mounts:** a folder that directly holds login files, such as a home folder or its `.config`, is refused when the workspace is saved and when it is mounted. Mount the project folder itself.
+- **Required recording:** a run is stopped before it starts when Wardyn cannot check that its runner records, for example while the runner is briefly offline.
+- **Required desktop watermark:** a run's desktop can no longer be opened in a window on a person's own computer or Mac, and creating a run that asks for such a window answers `403`. Watch it from the run page.
+- **Blocked clipboard copy-out:** a desktop viewer must use 32-bit pixels. The console's viewer does.
+- **`tool_approvals: hold`** is refused when the run includes `codex-cli` with a task of its own, as it already was for `codex-cli` alone.
+- **A held tool call over 32 KiB is refused,** and the agent is told to split it. A tool rule still decides a call of any size.
+- **Record and verify sessions** fail when the workspace's chosen image is refused or cannot be used, where they ran in the default agent image before.
+- **Reviving your own run** is refused with `groups_snapshot_stale` when a restriction names a group and your group list is out of date. Sign in again and retry.
+- **Docker:** a sandbox whose host folder now resolves elsewhere than at create does not start; put the folder back. A sandbox made by an earlier release starts with a warning.
+- **macOS VMs:** a run with a writable disk drive now also reserves the space the drive can still grow into. With a new 64 GiB drive the Mac needs 120 GiB free.
+- **Moving a run** is refused when its carried files would be written into a mounted host folder.
+
+**Administration and the API**
+
+- **Azure DevOps:** every `*.dev.azure.com` host now counts as Azure DevOps Services, which takes no shared token. A run that uses such an address needs its owner's own sign-in or token.
+- **Assistant:** changing a model provider's address or kind, unpairing it from Claude Code or removing it drops its approval for the assistant. Mark it again. `wardyn site-config set` now leaves the assistant settings as stored and warns when the file's differ.
+- **`wardyn governance set --prune`** leaves the unit admins and restrictions alone when the file has no such section. To remove them all, write the section empty.
+- **Approvals:** approving any request answers `503 run_unreadable` when its run cannot be read; a deny still works. An approval during a workspace record session adds a lasting egress requirement only when a security admin, an admin or the workspace's owner gives it.
+- **New refusals on saves:** a portal whose client id or audience an inbound trust already uses, a user type id that a live API token carries, a component's wildcard host that covers a model provider's alias host, and a drive edit when the drive changed meanwhile (`409 user_drive_stale`).
+- **Request bodies:** a body the server reads in full that stops arriving for 60 seconds, or takes longer in all than its size allows, is answered `408 request_body_timeout`. The limit follows the size the endpoint allows: 572 seconds for 8 MiB.
+- **Recovery:** a recovery manifest over 256 MiB is refused when it is written.
+
+**Command line and scripts**
+
+- **Exit codes:**
+  - `wardyn run kill` exits 5 when its answer is cut off or empty.
+  - `wardyn-runnerd drive open` exits 6 when its write back worked but some items did not go to the drive, and 1 when its write back is stopped after Return.
+  - A drive fill ends with 8 when it sees that another run wrote to the folder meanwhile, and with 9 for a repository with a top-level `.wardyn-fill`.
+  - `make stop-host` fails when the running daemon belongs to another checkout (`scripts/stop-host.sh` itself exits 1). `make reset-all` exits non-zero when a step was left undone, and `make reset` when its Postgres, audit or recordings volume is still there.
+- **YAML files:** the CLI refuses a number with a leading zero, such as `0600`, or a binary one, such as `0b101`. Write it in decimal.
+- **`wardyn setup proxy-relay --target-host`** takes a loopback address only.
+- **`wardyn-rec`** no longer has a `-run-token` flag and ignores `WARDYN_RUN_TOKEN`. The run's proxy adds the token.
+
+### Security
+
+- The permission tool follows the approval that its own call raised, never another call's.
+- A held tool call is shown to the approver whole.
+- When a site requires the desktop watermark, a window already open on a person's computer or Mac closes at its next check.
+- When someone stops sponsoring a service identity, their open terminals, desktops and app sessions on its runs are checked again at once and end. An app ticket asked for meanwhile is refused.
+- **Browser desktop images (`agent-novnc`, `agent-novnc-signin`):** the VNC server library carries the upstream fix for CVE-2026-157866. Before, a viewer who could open a desktop could overflow its server's memory with a crafted pixel format. Debian has no fixed package yet, so a scanner still reports the CVE on them.
+- A run that has ended no longer accepts a late agent start: the server that started the agent stops it.
+- A resume that a server restart interrupts no longer leaves the agent running while the run reads paused.
+- When a credential revoke fails for a run that was kept or lost, it is tried up to five times, instead of waiting for the grace period or a restart.
+- A person's Azure DevOps sign-in, Azure DevOps token and model provider credential are read only from their own stored entry.
+- A credential sign-in opened from another site asks you to continue first.
+- An image build started before a workspace changed owner no longer sets that workspace's image.
+- A devcontainer build's image is pulled by the digest its own build reported. `make setup` checks and uses the image it pulled by digest too.
+- Wardyn reuses and deletes only a run's own SPIRE entries, and an expired SPIRE token adds to a run's audit trail only when Wardyn issued it for that run.
+- Clearing the MDM device CA also stops a certificate report already in progress from being stored.
+- A Mac signs its device proof only with identities that can be a device certificate.
+- Members see less of an admin's setup: the checklist says only whether a provided integration is ready, workspace overrides follow the same read rules as requirements, and the pool list leaves out who labelled or drained a runner. A security reader no longer sees extra containers' images on other people's workloads.
+- An `X-Forwarded-For` header of any length no longer hides the client's address from the audit log and the rate limits.
+- A full inbound rate-limit table no longer gives a caller a fresh burst.
+- Runner events that each write an audit row are rate limited, and reports of runs the organisation does not know are no longer stored past their limit.
+- A run's own assistant events cannot set the fields the server fills in, whatever their letter case.
+- With kernel enforcement on, the agent can no longer trace the process that watches the policy, whatever the node's ptrace setting.
+- The egress proxy keeps unsent decisions only in a directory that belongs to its own account and is closed to others.
+- A held secret in a decision record is masked before a long field is cut.
+- A decision record cannot take the run span's own id, and one record in a batch has the same 1 MiB limit as a single one.
+- Egress decisions waiting to be sent are kept when the run token is refused after a long outage. Before, they were dropped.
+- A VM run can hold at most 1,024 open connections on port 80.
+- Sandboxes: an agent container that reports no configuration is refused, instead of started with an unknown recording setting.
+- A recording replay whose client reads far too slowly is cut, so it cannot hold a replay slot for hours.
+- An Azure Key Vault listing that is not whole now fails, so a rotation or an erasure cannot miss entries (#4762).
+- `wardyn secret set` no longer shows a typed secret.
+- `wardyn runner setup` keeps control-plane secrets in its environment from `wardyn-runnerd`.
+- `wardyn run forward` never sends a terminal ticket.
+- `wardyn setup proxy-relay` limits open connections to 1,024 and closes one that is idle for 30 minutes.
+- The `git_credential` check in `examples/workspaces/probes.sh` prints only its outcome.
+- Values that setup and `install.sh` write to `.env` no longer appear in the process list.
+- The desktop launcher makes `wardyn.env` private when it takes the admin token from it, and warns about a missing or demo token when local mode is off.
+- The Mac runner package's installer script takes no path from its environment.
+- When a release builds or promotes images, the release tag is written last, after the signature, SBOM and provenance are in place, and is never moved. A manual publish from a branch can no longer write a release tag.
+- Boot and run warnings are new for: an approval webhook on plain `http`, a Kubernetes runner with no denied API server, pod or Service addresses, and an upstream proxy whose host name or address is in the runner's hard deny.
+
+### Changed
+
+- **Agent images without asciinema upload their log while the run is going**, after 5 minutes and then at growing intervals up to 12 hours. A sandbox lost before the first upload still leaves no recording (#4810).
+- A managed desktop applies `site-config.json` when the file or the stored settings changed, instead of every five minutes with an audit row each time. The file still wins over a change made in the console (#4829).
+- An approval request waits at most 1 second for its approval rules, then shows as pending while they go on. A rule that is not decided within its 3 seconds leaves the approval for a person, with an `approval.policy.skip` row (#4775).
+- Repeated refused sign-ins are folded per person, reason and path, so refusals from several sources at once each get one summary row (#4778).
+- The summary row of repeated refused dry runs lists what the later attempts asked for.
+- `max_scope` on a listed approval is the widest scope the server accepts for that kind under the unit's rule.
+- A grant that can only review pull requests is marked as a write in the console.
+- The redirect test in the setup network step answers `422 egress_redirect_refused`, with the reason, for a redirect that runs would refuse.
+- `wardyn_approval_expiry_row_failures_total` is a new metric. It counts approvals that a sweep could not expire; such a row no longer makes the whole sweep read as failed (#4840).
+- The Go client gains `TakeOverApproval`, `HandBackApproval`, `DeclineTakeover` and `CloseStaleApproval` (#4806).
+
+### Fixed
+
+**Runs**
+
+- A database outage no longer fails a run whose start is still in progress on another server. The sweep now waits 75 seconds and ends the run only when no server has shown a sign of life since. A run left behind by a crashed server is therefore failed a few minutes later, not at the next start (#4781).
+- A run whose task its runner never received is now ended once the runner's own report shows that. Before, it could hold its place in the pool until something else ended it.
+- A run kept for its files keeps them when its interrupted setup is cleaned up, or when its agent never started. The run page no longer offers Extend on a lost run that has no end, which would have set one.
+- A revive refused at its last step no longer changes the run's stored secret record.
+- A server restart just after a workload's new run joined the queue no longer leaves a run the workload does not know about, or starts a second one.
+- When a workload's replacement waits in the queue and then fails or is stopped before it ran, the workload goes back to the run still serving, and the next apply tries again. In a pool with no room for both, the old run ends first, so nothing serves until a replacement starts. `wardyn apply` reports a replacement refused at once; one that fails later shows on the workload.
+- Restoring a workload's earlier run, or erasing its owner, can no longer deadlock with a launch of the same workload.
+- A run whose proxy was replaced is held at its model token budget, a child run at its own, where the runner can hold it.
+- Pausing a schedule shows the run that was booked just before the pause.
+- A run whose credentials need a runner with a certain security posture is no longer refused at launch, before a runner is chosen. It is judged once it has its runner.
+- An MCP server stuck in a restart is marked failed after 60 seconds.
+- Reading a sandbox's files or resource use ends at its time limit, also when the command prints nothing.
+- When an idle stop cannot stop the sandbox, the audit row names the sandbox among the failed steps.
+- Saving a workspace again on the same prewrapped image keeps its built image (#4770).
+- A workspace scan counts a repeated secret name once, so many reads of one name no longer push out others.
+- A run's event stream that reconnects after a server restart, before the new server has recorded events for the run, no longer misses the next ones. With several replicas, `ready` is no longer lost or late when a run ends quickly, and a `failed` event leaves out its reason when the replica does not know it.
+- A run's output says `dropped`, not `trimmed`, when a follow-up read starts at output the server dropped.
+- `wardyn sync --watch` keeps both copies when it deletes the same path twice.
+
+**Approvals**
+
+- A dry-run approval rule that cannot be matched, or is slow, no longer stops a live rule. A decision refused late is recorded with the refusal's reason.
+- The reason typed when closing a stale approval is kept in the audit log.
+- Audit rows for a hand-back follow the rows of the take-over it ends, on any replica, and each recording gap has one resume row.
+- An elevation's approval that replaces an ended one deletes the ended row and records its expiry together.
+- Approving a held inbound trust can no longer deadlock with a session cut (#4276).
+- Setup counts failed approval notifications on removed channels too, delays under a second are kept, and the expiry warning is skipped when expiry is off.
+
+**Proxy**
+
+- A model request that Wardyn signs again for AWS stops counting against the run's inspection budget once AWS has answered. Before, long streams could cause other requests to be refused (#4052).
+- A request body is let go together with its share of the memory budget, also after a cancelled HTTP/2 send.
+- A desktop VM's connection to a host the organisation serves counts once against the run's tunnel limit, not twice.
+- The proxy keeps at most 28 MiB of unsent decisions, so they fit its temporary space on Docker.
+
+**Runners and local VMs**
+
+- Repeating a stop that was queued while the runner was offline, and applied when it came back, succeeds. Before, the runner answered each repeat with an error, so the run kept its sandbox entry, the audit log gained a failed `sandbox.orphan.sweep` row as often as once a minute, and a kept run could be refused a new proxy. This needs the runner updated; a kept run already refused one stays refused.
+- A Docker runner that restarts reconnects the runs already going on it. Before, each of them could no longer renew its access to the organisation and lost its network about an hour after the restart, unless another run started on that computer first. Every runner upgrade is such a restart. A run whose proxy was started with another relay address than the runner now uses is not reconnected. The fault dates from 0.10.0.
+- Kubernetes: a terminal opened after the agent's container has ended is refused with a clear message (#4256).
+- Kubernetes: a recorded run's output reads as complete only when the recorder finished its copy, under `kernel.enforce` too. It needs an updated agent image (#4524).
+- Kubernetes: a folder is brought back after the agent exits only when both containers have the same volumes mounted there.
+- Kubernetes: a proxy stop that cannot be confirmed yet, such as on a node that is down, no longer keeps the whole runner offline.
+- Docker: stopping a run works when its proxy was started by an older runner and the run's local record cannot be read. A stop that arrives after a revive is recorded as its own, so the run ends without waiting for its lease, and a proxy stopped while it starts keeps no access to the local model relay (#4712).
+- Docker: the second read of a finished command sends the same headers as the first (#4418).
+- A refused restart of a run's proxy no longer says that the run keeps its proxy when the runner has stopped it, or when its answer never arrived.
+- A run can be revived again after its runner failed once to save the start of the agent.
+- A runner keeps its session when revoking it is refused because it is busy.
+- Runner setup no longer passes `--org-ca-file` to a runner whose version it cannot read, so a rollback cannot fail on it (#4807).
+- The managed Mac runner no longer uses the device-wide organisation when a person's own profile is damaged. It stays idle and says why (#4839).
+- A macOS VM ends when its run ends, also after its runner restarted with macOS VMs off, and reads as stopped only once that is known. A Linux VM's network relay and folder shares are removed in that case too.
+- A runner that stops early in a macOS VM start no longer keeps a VM slot or blocks the run from being created again. The next start removes VM probes and unfinished image conversions it left.
+- `macos-vm` commands and `drive open` count Docker's memory as the runner does, and `macos-vm status` shows how far a base replacement is or why it failed. A refusal for disk space no longer shows the same number as needed and free.
+- A command in a VM ends when its process ends, even if a background process keeps its output open. On a macOS VM, input that one terminal does not read no longer stalls the others. Both need updated guest agents.
+
+**Drives**
+
+- Saving a drive's settings can no longer undo a storage move that another admin made at the same moment. A confirmed move counts the allocations again before it is saved, and is refused when their number changed during the save.
+- A drive can be filled from a repository of a workspace that also has a local folder, and a fill never replaces a file that another run writes meanwhile.
+- `wardyn-runnerd drive open` reports what it did not write back, such as a new file whose name the drive already has, and keeps the folder. It names up to ten files of each kind and counts skipped items. With `--delete` it does the same for files deleted after the write back began (#4813). It compares the files with the bytes it sent before it moves the folder to the Trash, so a later edit is noticed even when size and time match.
+- `wardyn drive set` writes only what differs, so an unchanged file from `drive get` applies again without a write. When a file names an existing drive's ID twice, the last entry stands.
+- `wardyn drive member list` shows the unit that shares a team drive, and the delete help says that its files go for everyone there.
+- The console's drive editor allocates a group again when it is put back after a failed save.
+- The drive preview reads its lines as a launch does: the sign-in subject first, the email second or an empty line, then roles and groups. Its notes name every step of the order in which allocations apply (#4822, #4826).
+- The refusal to move a drive's storage names the console's confirmation as well as the API's (#4783).
+
+**Audit and telemetry**
+
+- Rows that a maintenance command writes to the audit spool beside a running `wardynd` are no longer lost, and a waiting `wardynd` gives up on the file lock after a limit.
+- When someone deletes the audit spool file, a running `wardynd` makes it again with the events still waiting in it, at its next append or drain pass. A restart before that, or another file already at that path, still loses them. The count of waiting events takes in those a maintenance command wrote on the next pass.
+- When the audit row for deleted recordings cannot be written, it is tried again without counting a deletion twice, and a stop waits for that try.
+- Hardened audit triggers are applied again even when a migration deadline closed the database session.
+- When Wardyn cannot queue a run's GitHub token for hand-back, the audit row says `unknown` instead of `queued`.
+- The audit webhook honours a collector's `Retry-After` up to 5 minutes, and still waits its own backoff when that is longer (#4819).
+- The ground-truth sensor keeps its place in the export after a passing read error, starts again when it sees that the export was truncated, and reports the bytes it knows it skipped as `export_skipped_bytes`. Rotate the export by renaming: truncating it in place can still lose lines not yet read, and the start of a new export that fills quickly.
+- The ground-truth sensor counts a batch as delivered only when the control plane confirms it. It retries a 408 or 429 and waits up to 30 seconds when asked to. Its last log line counts events posted, dropped and unconfirmed (#4819).
+- A unit admin can filter the audit feed by a run that history retention deleted.
+- A portal suspension or purge first tried before per-person keys existed can finish. It is recorded under the portal lifecycle, without the admin's name.
+- Purging a person also clears them from the runners they minted for others or set the trust of.
+
+**Recordings**
+
+- A recording download, a support bundle and an audit export no longer fail under a umask that removes the owner's write permission (#4815).
+- A plain log whose first line is ordinary JSON and ends within the first 4 KiB is served as text, not as a terminal recording. A first line of `{"version":2}` still reads as a recording.
+- The run page looks for the run's own recording again for two minutes after the run ends, so a late upload appears without a reload, within the preview's size limit. A failed read is never shown as "no recording".
+
+**Console**
+
+- Setup drops a network test's result when the settings it shows have changed since. A refused or out-of-date test no longer counts, and Network shows as done only when every redirect was reached.
+- Setup no longer reports a redirect as working when runs would refuse it.
+- Editing the From of a saved egress redirect updates its ecosystem.
+- The sign-in banners say connected only when the stored sign-in agrees, and the result still shows when the page loads slowly (#4824).
+- End run no longer reports a failure when no answer came in time. It says that the run may still be ending and reads it again.
+- A killed run's page and the runner revoke dialogs say that no more credentials are issued, instead of saying that they were revoked.
+- The run page says when the audit trail could not be read or is incomplete, keeps what it had, and shows egress and mint counts as "at least" or "Unknown". It also counts failed connections.
+- Kubernetes runs lost to an outage offer Revive.
+- Changing view asks before it drops an unsaved draft, and no longer hangs on an address with a fragment.
+- Signing in again on Compose, Workloads or a preview keeps the page and its draft.
+- A terminal whose lease lapsed reconnects, and a slow clipboard no longer pastes twice.
+- In the desktop viewer, characters typed with AltGr on Windows no longer arrive as Ctrl chords.
+- A desktop file transfer has 30 minutes, not one.
+- The Mac window panel says why the window closed, and asks to open it again only when that is possible.
+- A profile's limits list required image signers and model budgets.
+- Switching one capability's enforcement no longer turns off a kind that the open page does not know.
+- An erasure that could not revoke Azure DevOps tokens says so and lists what finished.
+- An empty tool rule no longer breaks the policy editor, and the policy summary says when traffic checks only alert.
+- The policy written for an MCP server can reach the host that its secret is for.
+- The Azure DevOps token lifetime fields follow a reload, and a notice of a held run that arrives early is no longer lost.
+- The pool form shows an idle stop that never stops as 0, and the biggest run a pool can take comes from one runner.
+- The Walls view shows moving traffic only on the line of a host whose allowed traffic was sampled, and labels the number under "Roads in" as allowed traffic (#4452, #4455).
+- The Walls view no longer calls a run missing when the run list was cut short, and says when its counts may be out of date.
+- New Run no longer lists scheduled and multi-agent runs as planned (#4823).
+- The console now says when a desktop app's screen is recorded, that each person's Azure DevOps sign-in is stored, which stored Git keys a clone uses by itself, and that a member decides some tool-call approvals.
+
+**Command line**
+
+- `wardyn run kill` waits two minutes for a slow teardown instead of failing after 30 seconds. On a timeout, or an answer it cannot read, it says that the kill may still be running (#4799).
+- A sign-in renewal that the CLI has sent is finished even when the command that started it ends first.
+- YAML files keep a date as written.
+- An input upload has ten minutes, so the largest input works on a slow line.
+- `wardyn audit` and `wardyn run logs --follow=false` can show the events of a deleted run that the server still has, when the page asked for has any.
+- `wardyn ssh-key ensure --path` says which commands do not read that key (#4804).
+- Commands that replace a settings or state file write it to disk before the old one goes, so a power loss cannot leave a cut-off file (#4815).
+
+**Install and reset**
+
+- A second `install.sh` run in the same place, or a second desktop install or uninstall on one device, stops with a message while the first is working.
+- Setup never replaces a secrets key it cannot read. Before, it could mint a new key, and the stored secrets were lost.
+- The desktop launcher skips a quoted value that spans lines when it looks for another setting in `wardyn.env`. A setting it reads itself must still close its quote on the same line. It also warns when a managed `site-config.json` cannot be read.
+- The desktop installer and its scheduled job remove a temporary key file that an interrupted install left.
+- `make reset` and `make reset-all` no longer report a stale process id as a running daemon. They leave another checkout's daemon and its records alone, and remove nothing when a host-mode daemon started or stopped while the question about the removal waited (#4792).
+- `make reset-all` stops with nothing removed when Docker does not answer its first questions, or when the list it showed you changed while it waited, a replaced test database included. Once removal has begun, a step that fails or that Docker does not confirm is named and the command exits with an error, so part may already be gone. A control-plane network that other containers still use stays, with a warning. Before, a volume it could not look up was shown as absent and still removed. `make reset` also stops when Docker does not answer before it starts, and does not start the stack again while its Postgres, audit or recordings volume is still there.
+
+**Servers and administration**
+
+- The health check no longer hangs on a slow runner.
+- `wardynd` warns at start when SCIM is off with people still waiting for a purge, and about a `WARDYN_PROXY_STALE_CREDENTIAL_MAX` it does not use.
+- `wardynd` warns at start about a `WARDYN_USER_WORKSPACE_ROOTS_MAP` entry keyed by an email address. Entries match the sign-in subject only, so such an entry does nothing.
+- Restating a locked setting at false, 0 or empty is accepted.
+- Helm: the pod's termination grace period is never below 85 seconds, also after an upgrade that carries over an older value (#4831).
+- Helm: the ServiceMonitor scrapes over HTTPS when `wardynd` serves its own TLS. Before, that scrape failed.
+- A person whose first sign-in stamp failed is placed in the right key domain, from their sign-in record.
+- The recovery rehearsal's manifest names a Mac disk drive that is missing its image.
+
+**Images, agents and tools**
+
+- A run gets a package tool's mirror file for the ecosystems its allowlist names, in runs without a repository or starting folder too. A file of your own that it replaces is kept as `<file>.wardyn-saved`, with a number when that name is taken; one that cannot be kept is left as it is, and the run says so (#4618).
+- Codex CLI: servers a run no longer lists are removed from its configuration, MCP servers on IPv6 addresses are no longer dropped, and a restart no longer writes a table twice (#4617, #4834).
+- A very large tool call no longer ends tool approvals for the session.
+- An over-long line from an MCP server no longer stops the host. It fails the call it answers when that call can be told from the line.
+- The assistant relay notices when the agent program exits or stops reading during a turn.
+- Azure DevOps scopes that the sign-in service returns in their long form are recognised, and a brief storage failure while renewing a sign-in no longer ends it (#4774).
+- The oracle image installs the run's inspection certificate (#4836).
+- Image checks that sign in to Azure Container Registry with a workload identity can read signed images there. Before, Azure's download redirect was refused. The token is not sent to the download host.
+
+**CI and release**
+
+- `make release-patch` publishes a draft only from the run that uploaded its files, and only when it holds exactly the files that version ships. The "Latest" label follows published final releases. An interrupted image promotion says how to finish it.
+- `:latest` on the three agent images that have it moves only to a final release that completed as a whole, the same one for all three when the promotion succeeds.
+- The nightly scan of published images covers the daemon, FIPS daemon, proxy and runner images too.
+- Seven nightly jobs that do not hold a release now open an issue when they fail on `main`, unless one is already open (#4787, #4696).
+- The store tests on Postgres run in two parts, so a slow machine is less likely to hit the job limit (#4761).
+- The Kubernetes conformance job on kind now runs the case in which a narrowed proxy's container restarts (#4821).
+- Nightly jobs now run the Codex sandbox check under gVisor and the Windows-only Go tests on Windows.
+- The forward-port check covers a merged final tag of any 0.x line (#4789).
+
+### Documentation
+
+- The guides now say:
+  - what someone with direct database access can change without an audit row, and when only the copy of the audit checkpoints outside Wardyn shows a rewrite. The `otlp` sink keeps no such copy;
+  - that a missing policy stamp does not date an audit row, what outside services record for a person's own credential, and what erasing a person keeps;
+  - that a portal's direct key fetch does not use `WARDYN_TRUSTED_CA_FILE`, and that a console portal's unit limits launches only;
+  - that the link between a run's proxy and an MCP server's own proxy is plain HTTP, outside the post-quantum protection;
+  - that image signature checks do not cover images Wardyn builds, and that a component's image is checked for the default architecture only;
+  - that `detect_pii` blocks in `block` mode at the default severity, and that a rule's `max_scope` caps a deny too;
+  - that an MCP server in its own sandbox needs a restart after an outage of more than an hour, and what an outage does to a service's lease (#4282);
+  - that a later governance limit closes an open preview, and that turning AWS sign-in injection off is no longer a setting (#4283, #4849);
+  - which programs leave a `noexec` `/tmp` on Docker and how to set `TMPDIR` for the others (#4621);
+  - that a Mac package upgrade restarts the runner only for the person at the console, and that Rosetta cannot be installed in the base image's edit window yet (#4838);
+  - that retention keeps a run's empty lock file until the run is erased (#4753);
+  - which jobs and preview builds can run a branch's code with secrets (#4773).
+- The GPL source offer labels its tables as linux/amd64 scans, says that newer images have no table yet, and is linked from NOTICE (#4666, #4832).
+- **Corrections to earlier release notes** (the last six: #4846):
+  - 0.11.0, governance changes that need a second person: the shared admin token is an exception. It writes a covered change directly and can approve a held one alone, a widening of the assistant settings included. Turning on inbound federation, and its trusts, still need a signed-in person.
+  - 0.11.0, `WARDYN_GOVERNANCE_MIN_APPROVALS`: lowering it, or setting it to 0, applies to new proposals only. A held change keeps the count it was proposed with.
+  - 0.11.0, rollback: writing site configuration on an earlier release also clears the CRL URLs, `mdm_device_cert_required`, `mdm_device_cert_match` and `machine_kind_denials` where that release does not know them. Set them again after you upgrade, and check `GET /api/v1/runners/settings`.
+  - 0.11.0, Mac device CA: setting or clearing it reconnects each connected Mac runner at its next successful check, normally within about 5 seconds. While the server cannot read the setting, the runner keeps its previous one.
+  - 0.10.0, migration `0294`: its trigger checks a marker in the transaction, not who writes.
+  - 0.10.0 release candidates: wherever a note says "rolling upgrade", `wardynd` has none. Stop the old servers first.
+  - 0.9.0: New Run can include more than one harness when an operator declares an image for the set.
+  - 0.8.0: a new sign-in help link must be `https://`, the route is `POST /me/view`, and "Copy my changes" copies the whole document.
+  - 0.7.0 and 0.7.8: docs/MEMBERS.md was replaced by [docs/USERS.md](docs/USERS.md). A console launch with the Barrier control untouched records `confinement_source` `defaulted`.
+  - 0.6.0: the SSH admin override is stamped again at each sign-in and expires after `WARDYN_SSH_ROLE_TTL` (24 hours by default). It does not last until the key is deleted.
+  - 0.5.0: the Integrations Tools tab and the `artifact_mirror` and `host_proxy` entries listed under Added are removals. A `generic` integration cannot be saved, so the migration note's rule for one applies to no save. An interactive run's task is its first prompt; the note that the server ignores it describes earlier releases.
+
+### Known issues
+
+- The macOS VM fixes in this release have not been tried on a real Mac.
+- In the desktop viewer, characters typed with Option on a Mac still arrive with Alt held.
+- Under `wardyn sync --watch`, a path that is deleted as a file and later as a folder cannot be kept, so that delete fails on each pass.
+- During a drive fill, a file that another run adds under another name stays beside the clone, and the fill reports success. Keep other runs off the drive until the fill ends.
+- The agent images are still built from Debian trixie, so the known issue listed for 0.12.0 about CVEs with no fixed Debian version applies to them too.
+
 ## [0.12.0] — 2026-12-23
 
 Runs can start other runs, and pods that another controller starts can run under Wardyn's rules. An agent can start

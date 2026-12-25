@@ -37,6 +37,7 @@ function reachedLater(e: SpooledEgressDecision): boolean {
 export function EgressWidget({
   egress,
   heldCount = 0,
+  incomplete = false,
   onGoAudit,
 }: {
   egress: SpooledEgressDecision[];
@@ -52,6 +53,8 @@ export function EgressWidget({
    *  rows below still render those events as history — it is the NUMBER that
    *  had to become state. */
   heldCount?: number;
+  /** Part of the run's audit trail is missing (WidgetContext.auditGap): an empty list is then not "none". */
+  incomplete?: boolean;
   /** Jump to this run's Audit tab. Optional so the widget stays renderable
    *  without a parent that owns tab state (the phase-2 canvas mounts it the
    *  same way), but the parent SHOULD pass it — see the footer below. */
@@ -68,7 +71,7 @@ export function EgressWidget({
       Icon={Globe}
       right={
         heldCount > 0 && (
-          <Chip tone="warning" title={`${heldCount} held now · ${egress.length} decisions recorded`}>
+          <Chip tone="warning" title={`${heldCount} held now · ${incomplete ? `${RUN_COCKPIT.countsFloor} ` : ""}${egress.length} decisions recorded`}>
             {RUN_COCKPIT.held(heldCount)}
           </Chip>
         )
@@ -77,7 +80,7 @@ export function EgressWidget({
     >
       {visible.length === 0 ? (
         <p className="px-2.5 py-3 text-xs text-muted-foreground">
-          No outbound connections recorded yet.
+          {incomplete ? RUN_COCKPIT.egressIncomplete : "No outbound connections recorded yet."}
         </p>
       ) : (
         <div className="flex flex-col divide-y divide-border">

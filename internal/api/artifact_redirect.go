@@ -29,8 +29,11 @@ import (
 // a token can be injected on the wire (the sandbox never holds it). A zero plan
 // means "no redirect configured" — dispatch is unchanged.
 type artifactRedirectPlan struct {
-	env        map[string]string       // go GOPROXY/GOSUMDB (env-honoring)
-	configB64  string                  // per-tool config files, agent-run materializes
+	env       map[string]string // go GOPROXY/GOSUMDB (env-honoring)
+	configB64 string            // per-tool config files, agent-run materializes
+	// otherEnv and otherB64 are the same for the ecosystems the run's egress does not name (splitMirrorsByReach).
+	otherEnv   map[string]string
+	otherB64   string
 	injections []runner.InjectionGrant // proxy-side token injections (api_key grants)
 	// mitmHosts is "host:port" (net.JoinHostPort) — NOT a bare host — for each
 	// corp mirror to TLS-MITM for token injection, so the proxy's MITM-eligibility
@@ -205,6 +208,20 @@ func artifactBaseURLsFor(sc types.SiteConfig, decisions []redirectDecision) map[
 	return out
 }
 
+// splitMirrorsByReach splits bases (ecosystem -> mirror URL) by whether have, the run's egress host set, names one of
+// the ecosystem's public registries or the mirror itself.
+func splitMirrorsByReach(bases map[string]string, have map[string]bool) (reached, other map[string]string) {
+	reached, other = map[string]string{}, map[string]string{}
+	for eco, to := range bases {
+		if runReachesAny(have, hostrules.PublicRegistryHosts(eco)) || runReachesAny(have, []string{hostrules.HostOf(to)}) {
+			reached[eco] = to
+		} else {
+			other[eco] = to
+		}
+	}
+	return reached, other
+}
+
 // redirectVerdict is what the stored redirects' readers decide about one row. There is one answer per row,
 // from decideRedirects, and every reader takes it: the tool config, the checksum-database setting, the egress,
 // the placement intents, the injection and its audit.
@@ -249,6 +266,23 @@ func decideRedirects(sc types.SiteConfig, have map[string]bool) []redirectDecisi
 		}
 	}
 	return out
+}
+
+// redirectRefusal is why dispatch refuses the stored row findEgressRedirect returns for from, on a run that
+// names that row's public hosts, or "" when it does not.
+func redirectRefusal(sc types.SiteConfig, from string) string {
+	i := slices.IndexFunc(sc.EgressRedirects, func(r types.EgressRedirect) bool { return strings.EqualFold(r.From, from) })
+	if i < 0 {
+		return ""
+	}
+	r := sc.EgressRedirects[i]
+	switch d := decideRedirects(sc, artifactRunHostSet(redirectPublicHosts(r)))[i]; d.verdict {
+	case redirectConflict:
+		return redirectConflictRefusal
+	case redirectSecondPort:
+		return fmt.Sprintf(redirectSecondPortRefusal, d.firstPort, redirectPort(r.To))
+	}
+	return ""
 }
 
 // mirrorRowsFor picks the one row per ecosystem whose To becomes that ecosystem's tool config, under decisions, the
@@ -464,13 +498,12 @@ func (s *Server) planArtifactRedirect(ctx context.Context, run types.AgentRun, s
 	// The run's verdicts decide its tool config and checksum-database setting too, not the stored rows alone: a
 	// row refused on this run supplies neither a mirror nor a GOSUMDB.
 	decisions := decideRedirects(sc, have)
-	files, env := hostrules.EmitArtifactConfig(artifactBaseURLsFor(sc, decisions), artifactGoSumDBOffFor(sc, decisions), proxyURL)
-	if len(env) > 0 {
-		plan.env = env
-	}
-	if len(files) > 0 {
-		plan.configB64 = encodeArtifactConfig(files)
-	}
+	reached, other := splitMirrorsByReach(artifactBaseURLsFor(sc, decisions), have)
+	goSumDBOff := artifactGoSumDBOffFor(sc, decisions)
+	files, env := hostrules.EmitArtifactConfig(reached, goSumDBOff, proxyURL)
+	plan.env, plan.configB64 = env, encodeArtifactConfig(files)
+	files, env = hostrules.EmitArtifactConfig(other, goSumDBOff, proxyURL)
+	plan.otherEnv, plan.otherB64 = env, encodeArtifactConfig(files)
 
 	// Which stored secrets exist: token injection degrades to redirect-only when
 	// the referenced secret is absent (never fail the run on a dangling ref).
@@ -655,6 +688,47 @@ func secondPortTokenRedirects(sc types.SiteConfig, have map[string]bool) map[int
 				out = map[int]int{}
 			}
 			out[i] = p
+		}
+	}
+	return out
+}
+
+// secondPortLosses maps the index of each row in use that secondPortTokenRedirects refuses on some run to whether it
+// is refused on every run that reaches its public hosts. The first row in scope with the same To host decides a row,
+// and it still decides on a run cut down to one host of the row and one host of that first row, so the pairs of hosts
+// stand for every run.
+func secondPortLosses(sc types.SiteConfig) map[int]bool {
+	out := map[int]bool{}
+	site := decideRedirects(sc, nil)
+	byHost := map[string][]types.EgressRedirect{} // the token rows in use so far, by To host
+	for i, r := range sc.EgressRedirects {
+		host := strings.ToLower(hostrules.HostOf(r.To))
+		if site[i].verdict != redirectUsed || (r.TokenSecretRef == "" && r.TokenIntegrationRef == "") || host == "" {
+			continue
+		}
+		rows := append(byHost[host], r)
+		byHost[host] = rows
+		if !slices.ContainsFunc(rows, func(e types.EgressRedirect) bool { return redirectPort(e.To) != redirectPort(r.To) }) {
+			continue
+		}
+		var reach []string
+		for _, e := range rows {
+			reach = append(reach, redirectPublicHosts(e)...)
+		}
+		slices.Sort(reach)
+		reach = slices.Compact(reach)
+		lost, kept := false, false
+		for _, own := range redirectPublicHosts(r) {
+			for _, other := range reach {
+				if lost && kept {
+					break
+				}
+				_, refused := secondPortTokenRedirects(types.SiteConfig{EgressRedirects: rows}, artifactRunHostSet([]string{own, other}))[len(rows)-1]
+				lost, kept = lost || refused, kept || !refused
+			}
+		}
+		if lost {
+			out[i] = !kept
 		}
 	}
 	return out

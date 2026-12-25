@@ -156,7 +156,7 @@ func TestPG_CloseApprovalPolicyStale(t *testing.T) {
 		runID, raise := apInPlaceRun(t, ctx, pool)
 		row := apMustCreate(t, raise, pg, runID, types.ApprovalEgressDomain, "close.example.com")
 		apEditInPlace(t, ctx, pool, runID)
-		got, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com")
+		got, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com", "no longer needed")
 		if err != nil || got.State != types.ApprovalCancelled || got.DecidedBy != "system" || got.Reason != "policy_changed" {
 			t.Fatalf("close = %+v, %v; want CANCELLED by system, policy_changed", got, err)
 		}
@@ -166,7 +166,7 @@ func TestPG_CloseApprovalPolicyStale(t *testing.T) {
 		if ev := st.events; len(ev) == 1 && (ev[0].ActorType != types.ActorHuman || ev[0].Actor != "owner@example.com") {
 			t.Errorf("approval.cancel actor = %s/%s; want the person who closed it", ev[0].ActorType, ev[0].Actor)
 		}
-		if _, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com"); !errors.Is(err, store.ErrAlreadyDecided) {
+		if _, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com", "no longer needed"); !errors.Is(err, store.ErrAlreadyDecided) {
 			t.Errorf("second close: %v; want ErrAlreadyDecided", err)
 		}
 		if len(st.events) != 1 {
@@ -185,7 +185,7 @@ func TestPG_CloseApprovalPolicyStale(t *testing.T) {
 		if err := pg.AbandonRunPolicyGeneration(ctx, runID, 2, nil); err != nil {
 			t.Fatalf("abandon: %v", err)
 		}
-		if _, err := approval.CloseStale(ctx, st, id, types.ActorHuman, "owner@example.com"); !errors.Is(err, types.ErrApprovalPolicyCurrent) {
+		if _, err := approval.CloseStale(ctx, st, id, types.ActorHuman, "owner@example.com", "no longer needed"); !errors.Is(err, types.ErrApprovalPolicyCurrent) {
 			t.Fatalf("close: %v; want ErrApprovalPolicyCurrent", err)
 		}
 		if got := apRead(t, ctx, pg, id); got.State != types.ApprovalPending || got.PolicyChanged {

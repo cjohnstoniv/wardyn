@@ -64,7 +64,8 @@ name: Release images
 # log entry (the standard GitHub-Actions-native keyless recipe) — `cosign
 # sign --yes` picks this up automatically from the ambient Actions OIDC env,
 # no extra flags. Signs by DIGEST (the build-push step's own `digest` output),
-# never by the mutable tag.
+# never by the mutable tag. The build pushes by digest alone, and the release tag
+# is pointed at the digest after it is signed and attested.
 #
 # WHAT THAT DIGEST NOW IS: with the two-platform `platforms:` list below it is
 # the multi-arch INDEX digest, not a single image manifest — so ONE signature
@@ -126,8 +127,8 @@ name: Release images
 # images were built once, by the candidate's nightly (nightly.yml, dispatched on
 # the candidate's branch), which pushed them to the public
 # ghcr.io/cjohnstoniv/staging/<image>:run-<nightly run id>. The `promote` job
-# copies those exact digests to the release tags, then signs, scans and attests
-# them under this workflow's identity. A tag push takes the promote path when the
+# copies those exact digests, signs, scans and attests them under this
+# workflow's identity, then points the release tags at them. A tag push takes the promote path when the
 # newest dispatched nightly on the tag's tree is green and under 23 hours old
 # (R9), and otherwise falls back to the build path (the `agent-images`,
 # `readonly-conformance`, `images` and `images-ui-sandbox` jobs); preflight-green's `path` step decides and writes
@@ -158,8 +159,8 @@ name: Release images
 #
 # Fallback. If promotion cannot be used, dispatch this workflow on the tag with
 # `path: build` and dry_run false: it rebuilds at the tag as before. The CLI
-# binaries and the chart are built here on both paths. Promote is idempotent, so
-# a failed job can simply be re-run.
+# binaries and the chart are built here on both paths. A failed job can simply be
+# re-run, on either path: a release tag that is already there is kept, never moved.
 #
 # Writes. Every step that pushes, signs, attests, uploads to the Release or
 # submits for notarization runs only on a vX.Y.Z tag ref (a tag push, or a
@@ -351,10 +352,9 @@ jobs:
               echo "The images are rebuilt at the tag. To promote instead, dispatch a nightly on the candidate and wait for it to go green, then re-run this workflow."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-      # The nightly RUN's own conclusion is never success: e2e-live (known-fail,
-      # #965 + the OIDC-flow issue nightly.yml's own comment names) and
-      # migration-merge-check (red by design, scripts/test-repo-guards.sh's
-      # guard 1 comment) are red on purpose and carry no error-tolerant step
+      # The nightly RUN's own conclusion need not be success: e2e-live (not watched
+      # until a nightly shows it green) and migration-merge-check (red by design,
+      # scripts/test-repo-guards.sh's guard 1 comment) carry no error-tolerant step
       # override. So the script judges the WATCHED jobs individually instead of
       # the run's conclusion. The list must stay identical to nightly.yml's
       # notify-new-lanes.needs (the set nightly.yml itself treats as "no
@@ -533,11 +533,22 @@ jobs:
           # is exactly what a multi-arch build produces. Building without an
           # exporter still validates every Dockerfile and every RUN step, which is
           # what this rehearsal is for.
-          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          # Pushed by digest under no name, so a failed signature leaves no release tag behind: the last step names it.
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
-          tags: ${{ steps.tags.outputs.tags }}
+      # A re-run after another image failed rebuilds this one; a tag an earlier attempt published keeps its image.
+      - id: image
+        name: Keep the image the release tag already names
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          BUILT: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          digest="$(bash scripts/release-tag-digest.sh "$TAG" "$BUILT")"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       # The pushed index's digest, each linux platform's manifest and each platform image's config digest, for
       # the images built after this job: wardynd and wardyn-runnerd stamp them (internal/runner releaseProxyDigests,
       # releaseProxyConfigDigests) so they can prove a mirror's copy of this image is the release's. The job fails
@@ -546,12 +557,12 @@ jobs:
         name: List the pushed proxy image's digests
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          INDEX: ${{ steps.build.outputs.digest }}
+          INDEX: ${{ steps.image.outputs.digest }}
         run: bash scripts/proxy-image-digests.sh ghcr.io/cjohnstoniv/wardyn-proxy "$INDEX" >> "$GITHUB_OUTPUT"
       - name: Sign the pushed image (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: cosign sign --yes "${IMAGE_REF}"
       # A signature proves WHO built the image and says nothing about what is
       # inside it — yet a green cosign verify is routinely read as "supply chain
@@ -564,7 +575,7 @@ jobs:
       # is exactly where the non-permissive components live.
       - name: SBOM for the pushed digest
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
           SYFT_VERSION: v1.46.0
           SYFT_SHA256: d654f678b709eb53c393d38519d5ed7d2e57205529404018614cfefa0fb2b5ca
         run: |
@@ -607,7 +618,7 @@ jobs:
       - name: Attest the SBOM to the digest
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: cosign attest --yes --type cyclonedx --predicate "sbom-${{ matrix.name }}.cdx.json" "${IMAGE_REF}"
       # Build provenance: how it was built, not merely who signed it. Separate
       # from cosign because this is the format GitHub's own verification consumes.
@@ -616,14 +627,31 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
       - name: Upload the SBOM for the release-assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-${{ matrix.name }}
           path: sbom-${{ matrix.name }}.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
+      # Last of the image's steps, so the release tag only ever names an image that is signed and attested. Copying an
+      # index by digest keeps its digest, which is read back.
+      - name: Point the release tag at the signed image
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          now="$(bash scripts/release-tag-digest.sh "$TAG")"
+          if [ -z "$now" ]; then
+            docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
+            now="$(bash scripts/release-tag-digest.sh "$TAG")"
+          fi
+          [ "$now" = "$DIGEST" ] || { echo "::error::$TAG names $now, want the signed $DIGEST; a published tag is never moved"; exit 1; }
 
 
   # The three published agent images are built, pushed and signed before wardynd and wardyn-runnerd, because those two
@@ -754,15 +782,26 @@ jobs:
           # is exactly what a multi-arch build produces. Building without an
           # exporter still validates every Dockerfile and every RUN step, which is
           # what this rehearsal is for.
-          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          # Pushed by digest under no name, so a failed signature leaves no release tag behind: the last step names it.
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
-          tags: ${{ steps.tags.outputs.tags }}
+      # A re-run after another image failed rebuilds this one; a tag an earlier attempt published keeps its image.
+      - id: image
+        name: Keep the image the release tag already names
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          BUILT: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          digest="$(bash scripts/release-tag-digest.sh "$TAG" "$BUILT")"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - name: Sign the pushed image (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: cosign sign --yes "${IMAGE_REF}"
       # A signature proves WHO built the image and says nothing about what is
       # inside it — yet a green cosign verify is routinely read as "supply chain
@@ -775,7 +814,7 @@ jobs:
       # is exactly where the non-permissive components live.
       - name: SBOM for the pushed digest
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
           SYFT_VERSION: v1.46.0
           SYFT_SHA256: d654f678b709eb53c393d38519d5ed7d2e57205529404018614cfefa0fb2b5ca
         run: |
@@ -818,7 +857,7 @@ jobs:
       - name: Attest the SBOM to the digest
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: cosign attest --yes --type cyclonedx --predicate "sbom-${{ matrix.name }}.cdx.json" "${IMAGE_REF}"
       # Build provenance: how it was built, not merely who signed it. Separate
       # from cosign because this is the format GitHub's own verification consumes.
@@ -827,14 +866,29 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
       - name: Upload the SBOM for the release-assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-${{ matrix.name }}
           path: sbom-${{ matrix.name }}.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
+      - name: Point the release tag at the signed image
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          now="$(bash scripts/release-tag-digest.sh "$TAG")"
+          if [ -z "$now" ]; then
+            docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
+            now="$(bash scripts/release-tag-digest.sh "$TAG")"
+          fi
+          [ "$now" = "$DIGEST" ] || { echo "::error::$TAG names $now, want the signed $DIGEST; a published tag is never moved"; exit 1; }
 
   # The pushed agent images' digests, as one list for the builds after them. A matrix job's output is whatever its last
   # leg wrote, so the images are read back here by their release tag, each as `<name>=<index digest>` and then
@@ -1115,11 +1169,22 @@ jobs:
           # is exactly what a multi-arch build produces. Building without an
           # exporter still validates every Dockerfile and every RUN step, which is
           # what this rehearsal is for.
-          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          # Pushed by digest under no name, so a failed signature leaves no release tag behind: the last step names it.
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: ${{ matrix.build-args }}
-          tags: ${{ steps.tags.outputs.tags }}
+      # A re-run after another image failed rebuilds this one; a tag an earlier attempt published keeps its image.
+      - id: image
+        name: Keep the image the release tag already names
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          BUILT: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          digest="$(bash scripts/release-tag-digest.sh "$TAG" "$BUILT")"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       # What a -fips tag claims is checked on the pushed digest, before it is
       # signed: its binary must be built against the pinned module snapshot, on
       # both platforms. The Dockerfile checks the same line at build time, which
@@ -1128,7 +1193,7 @@ jobs:
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && contains(matrix.build-args, 'GOFIPS140=')
         env:
           BUILD_ARGS: ${{ matrix.build-args }}
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: |
           set -euo pipefail
           pin="$(sed -n 's/^GOFIPS140=//p' <<<"$BUILD_ARGS")"
@@ -1137,7 +1202,7 @@ jobs:
       - name: Sign the pushed image (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: cosign sign --yes "${IMAGE_REF}"
       # A signature proves WHO built the image and says nothing about what is
       # inside it — yet a green cosign verify is routinely read as "supply chain
@@ -1150,7 +1215,7 @@ jobs:
       # is exactly where the non-permissive components live.
       - name: SBOM for the pushed digest
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
           SYFT_VERSION: v1.46.0
           SYFT_SHA256: d654f678b709eb53c393d38519d5ed7d2e57205529404018614cfefa0fb2b5ca
         run: |
@@ -1193,7 +1258,7 @@ jobs:
       - name: Attest the SBOM to the digest
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: cosign attest --yes --type cyclonedx --predicate "sbom-${{ matrix.name }}.cdx.json" "${IMAGE_REF}"
       # Build provenance: how it was built, not merely who signed it. Separate
       # from cosign because this is the format GitHub's own verification consumes.
@@ -1202,14 +1267,29 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
       - name: Upload the SBOM for the release-assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-${{ matrix.name }}
           path: sbom-${{ matrix.name }}.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
+      - name: Point the release tag at the signed image
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          now="$(bash scripts/release-tag-digest.sh "$TAG")"
+          if [ -z "$now" ]; then
+            docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
+            now="$(bash scripts/release-tag-digest.sh "$TAG")"
+          fi
+          [ "$now" = "$DIGEST" ] || { echo "::error::$TAG names $now, want the signed $DIGEST; a published tag is never moved"; exit 1; }
 
   # The vscode/novnc UI-sandbox images (agent-vscode, agent-novnc, #141). Not
   # two more rows on `agent-images` above: both build-args need the agent-base ref
@@ -1231,7 +1311,7 @@ jobs:
   # the digest, so a tag moved after `agent-images` pushed it cannot change the base.
   #
   # Under `workflow_dispatch -f dry_run=true`, though, `agent-images` above pushes
-  # nothing (`push: false`), so the exact-tag ref never exists to pull — a
+  # nothing, so the exact-tag ref never exists to pull — a
   # dispatch off a branch has no `agent-base:<branch-name>` and a dispatch off
   # an existing release tag still has no ref for a tag this job predates. The
   # "Compute the base-image ref" step below switches to agent-base's real,
@@ -1333,20 +1413,31 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') }}
+          # Pushed by digest under no name, so a failed signature leaves no release tag behind: the last step names it.
+          outputs: ${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}
           platforms: linux/amd64,linux/arm64
           provenance: false
           build-args: |
             BASE_IMAGE=${{ steps.base.outputs.ref }}
-          tags: ${{ steps.tags.outputs.tags }}
+      # A re-run after another image failed rebuilds this one; a tag an earlier attempt published keeps its image.
+      - id: image
+        name: Keep the image the release tag already names
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          BUILT: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          digest="$(bash scripts/release-tag-digest.sh "$TAG" "$BUILT")"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - name: Sign the pushed image (keyless, by digest)
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: cosign sign --yes "${IMAGE_REF}"
       - name: SBOM for the pushed digest
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
           SYFT_VERSION: v1.46.0
           SYFT_SHA256: d654f678b709eb53c393d38519d5ed7d2e57205529404018614cfefa0fb2b5ca
         run: |
@@ -1368,21 +1459,36 @@ jobs:
       - name: Attest the SBOM to the digest
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
-          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
         run: cosign attest --yes --type cyclonedx --predicate "sbom-${{ matrix.name }}.cdx.json" "${IMAGE_REF}"
       - name: Attest build provenance
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/cjohnstoniv/${{ matrix.name }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
       - name: Upload the SBOM for the release-assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-${{ matrix.name }}
           path: sbom-${{ matrix.name }}.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
+      - name: Point the release tag at the signed image
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE_REF: ghcr.io/cjohnstoniv/${{ matrix.name }}@${{ steps.image.outputs.digest }}
+          TAG: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          now="$(bash scripts/release-tag-digest.sh "$TAG")"
+          if [ -z "$now" ]; then
+            docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
+            now="$(bash scripts/release-tag-digest.sh "$TAG")"
+          fi
+          [ "$now" = "$DIGEST" ] || { echo "::error::$TAG names $now, want the signed $DIGEST; a published tag is never moved"; exit 1; }
 
   # The desktop sign-in variant (agent-novnc-signin, #2972). It builds FROM the
   # agent-novnc that images-ui-sandbox pushed at the same release tag, and a
@@ -1414,8 +1520,8 @@ jobs:
 
   # The promote path: no build. preflight-green resolved and verified the digests
   # the candidate's nightly staged (see "build once, promote" in the header), and
-  # this job copies each one to the release tags, then signs, scans and attests
-  # that same digest under this workflow's own identity, so verify-release.sh and
+  # this job copies each one by digest, signs, scans and attests it under this
+  # workflow's own identity, then points the release tags at them, so verify-release.sh and
   # docs/VERIFY.md see no difference from the build path.
   #
   # One job for all ten images, not one job per image: each image needs only
@@ -1450,14 +1556,8 @@ jobs:
       # steps below name the same ten images, one step each (an action cannot
       # run in a loop); guard 16 checks that those names match this list.
       IMAGES: |
-        - name: wardynd
-          dockerfile: deploy/compose/Dockerfile.wardynd
-        - name: wardynd-fips
-          dockerfile: deploy/compose/Dockerfile.wardynd
         - name: wardyn-proxy
           dockerfile: deploy/compose/Dockerfile.proxy
-        - name: wardyn-runnerd
-          dockerfile: deploy/compose/Dockerfile.runnerd
         - name: agent-base
           dockerfile: deploy/images/base/Dockerfile
           float-latest: "true"
@@ -1473,6 +1573,12 @@ jobs:
           dockerfile: deploy/images/novnc/Dockerfile
         - name: agent-novnc-signin
           dockerfile: deploy/images/novnc-signin/Dockerfile
+        - name: wardyn-runnerd
+          dockerfile: deploy/compose/Dockerfile.runnerd
+        - name: wardynd
+          dockerfile: deploy/compose/Dockerfile.wardynd
+        - name: wardynd-fips
+          dockerfile: deploy/compose/Dockerfile.wardynd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # An empty or malformed digest would make every later step fail on a ref
@@ -1511,48 +1617,39 @@ jobs:
             "https://github.com/anchore/syft/releases/download/${SYFT_VERSION}/syft_${SYFT_VERSION#v}_linux_amd64.tar.gz"
           echo "${SYFT_SHA256}  ${RUNNER_TEMP}/syft.tar.gz" | sha256sum -c -
           sudo tar -xzf "${RUNNER_TEMP}/syft.tar.gz" -C /usr/local/bin syft
-      # Per image, in this order: copy to the release tags (no rebuild), sign the
-      # digest, SBOM the staged digest, attest the SBOM. The provenance
-      # attestation follows in its own steps.
+      # Per image, in this order: copy the digest under no tag (no rebuild), sign
+      # it, SBOM the staged digest, attest the SBOM. The provenance attestation and
+      # the SBOM upload follow in their own steps, and the last step names all ten.
       #
       # A copy moves the manifest bytes as they are, so the digest cannot change;
-      # the check after each copy is what proves it did not. --force is needed
-      # because cosign copy refuses to move a tag that already holds a different
-      # digest (a re-run of this job finds its versioned tags there). It is safe:
-      # staging is unsigned (nightly.yml signs nothing there), so there is no
-      # release signature on the source for it to overwrite, and the equality
-      # check proves the tag ended up on $DIGEST. This job never writes :latest;
-      # the float-latest job does. The SBOM scans the staged copy of the digest
-      # being promoted: the same bytes as the release tags, and readable in a dry
-      # run, where nothing is copied.
+      # the check after each copy proves the release repository holds it. --force
+      # lets a re-run copy again; it moves no release tag, because none is named.
+      # It is safe: staging is unsigned (nightly.yml signs nothing there), so there
+      # is no release signature on the source for it to overwrite. This job never
+      # writes :latest; the float-latest job does. The SBOM scans the staged copy of
+      # the digest being promoted: the same bytes, and readable in a dry run, where
+      # nothing is copied.
       - name: Promote, sign and attest each image (no rebuild)
         env:
           # Copies, signs and attests only on a vX.Y.Z tag ref and not under dry_run (guard 29).
           DRY_RUN: ${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}
         run: |
           set -euo pipefail
-          RELEASE_TAG="${REF_NAME#v}"
-          RELEASE_TAG="${RELEASE_TAG//\//-}"
-          export RELEASE_TAG
           promote_one() {
-            local NAME="$1" DIGEST IMAGE_REF tag got work sbom
-            local -a tags
+            local NAME="$1" DIGEST IMAGE_REF got work sbom
             DIGEST="$(jq -r --arg n "$NAME" '.[$n] // ""' <<<"$DIGESTS")"
             echo "== ${NAME} ${DIGEST}"
             if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "preflight-green passed no valid staged digest for ${NAME} (got '${DIGEST}')"
               exit 1
             fi
-            tags=("ghcr.io/cjohnstoniv/${NAME}:${RELEASE_TAG}")
             IMAGE_REF="ghcr.io/cjohnstoniv/${NAME}@${DIGEST}"
             sbom="sboms/sbom-${NAME}.cdx.json"
             if [ "$DRY_RUN" != true ]; then
-              for tag in "${tags[@]}"; do
-                cosign copy --force "ghcr.io/cjohnstoniv/staging/${NAME}@${DIGEST}" "$tag"
-                got="$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')"
-                test "$got" = "$DIGEST" || { echo "$tag is $got after the copy, expected $DIGEST"; exit 1; }
-                echo "copied $tag -> $DIGEST"
-              done
+              cosign copy --force "ghcr.io/cjohnstoniv/staging/${NAME}@${DIGEST}" "$IMAGE_REF"
+              got="$(docker buildx imagetools inspect "$IMAGE_REF" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+              test "$got" = "$DIGEST" || { echo "$IMAGE_REF is $got after the copy, expected $DIGEST"; exit 1; }
+              echo "copied $IMAGE_REF"
               cosign sign --yes "${IMAGE_REF}"
             fi
             syft "registry:ghcr.io/cjohnstoniv/staging/${NAME}@${DIGEST}" -o cyclonedx-json > "$sbom"
@@ -1676,22 +1773,45 @@ jobs:
         with:
           name: sbom-promoted
           path: sboms/sbom-*.cdx.json
+          overwrite: true # a rerun of this job, whose tag step can still fail, uploads it again
           if-no-files-found: error
+      # Last, so a release tag only ever names an image that is signed and attested. A re-run finds the tags an
+      # earlier attempt wrote on the same digests. The rows are in dependency order, so if this stops half way, a
+      # tagged wardynd or wardyn-runnerd never waits for the proxy or agent image whose digest it carries.
+      - name: Point the release tags at the signed images
+        if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${REF_NAME#v}"
+          RELEASE_TAG="${RELEASE_TAG//\//-}"
+          names="$(yq -r '.[].name' <<<"$IMAGES")"
+          for name in $names; do
+            tag="ghcr.io/cjohnstoniv/${name}:${RELEASE_TAG}"
+            digest="$(jq -r --arg n "$name" '.[$n]' <<<"$DIGESTS")"
+            now="$(bash scripts/release-tag-digest.sh "$tag")"
+            if [ -z "$now" ]; then
+              docker buildx imagetools create --tag "$tag" "ghcr.io/cjohnstoniv/${name}@${digest}"
+              now="$(bash scripts/release-tag-digest.sh "$tag")"
+            fi
+            [ "$now" = "$digest" ] || { echo "::error::$tag names $now, want the signed $digest; a published tag is never moved. An earlier run promoted another nightly's images: finish that run (gh run rerun <its id> --failed), or build the missing images at the tag (gh workflow run release.yml --ref $REF_NAME -f path=build -f dry_run=false)"; exit 1; }
+          done
 
-  # `:latest` on each float-latest row names the highest FINAL release across every line. Every
+  # `:latest` on each float-latest row names the highest complete FINAL release across every line, one release for
+  # all rows. It runs after release-assets, so its own tag is complete; a tag run whose release-assets did not
+  # succeed never writes. Every
   # :latest write is here. Only a run that can write joins the release-floating-aliases group: preflight-green's
   # `writer` step decides it once, with float-latest.sh's own final-tag shape (a vX.Y.Z tag ref, not a dry run).
   # Two finals' writes never overlap, and an RC, a dry run or an undashed tag such as v1.2, for which
   # float-latest.sh writes nothing, runs in a group of its own and cannot replace a final's pending job. A newer
-  # final can still replace an older final's pending job; its run points :latest at the highest published final,
-  # never just its own tag, so :latest never moves down, and the cancelled job is rerun (RELEASING.md step 6).
+  # final can still replace an older final's pending job; its run points :latest at the highest complete final,
+  # never just its own tag, and the cancelled job is rerun (RELEASING.md step 6).
   # scripts/float-latest.sh holds the rule; scripts/test-release-image-tag.sh tests it.
   float-latest:
     name: Float latest to the highest final release
     runs-on: ubuntu-26.04
-    needs: [preflight-green, agent-images, images, images-ui-sandbox, images-ui-sandbox-signin, promote]
+    needs: [preflight-green, agent-images, images, images-ui-sandbox, images-ui-sandbox-signin, promote, release-assets]
     # !failure() lets this run when the path choice skipped images or promote; any job that FAILED stops it.
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && (needs.preflight-green.outputs.float_writer != 'true' || needs.release-assets.result == 'success') }}
     timeout-minutes: 15
     concurrency:
       group: ${{ needs.preflight-green.outputs.float_writer == 'true' && 'release-floating-aliases' || format('release-floating-aliases-plan-{0}', github.run_id) }}
@@ -1709,8 +1829,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Point each floating alias at the highest published final
+      - name: Point each floating alias at the highest complete final
         env:
+          GH_TOKEN: ${{ github.token }}
           # Writes only on a vX.Y.Z tag ref and not under dry_run (guard 29).
           DRY_RUN: ${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}
           REF_NAME: ${{ github.ref_name }}
@@ -2206,7 +2327,6 @@ jobs:
           path: assets
       - name: Assemble the asset set
         env:
-          RELEASE_PATH: ${{ needs.preflight-green.outputs.path }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -2228,17 +2348,11 @@ jobs:
           chmod +x assets/wardyn-{linux,darwin}-* assets/wardyn-runnerd-{linux,darwin}-* 2>/dev/null || true
           # The runner's per-user service files and installer, one download.
           tar -czf assets/wardyn-runner-units.tar.gz -C deploy runner
+          # Exactly the files this release must hold, by name: one SBOM per image, both charts and the list below.
+          # The SHA256SUMS files are written next.
+          want=$(bash scripts/verify-release.sh --assets "$ver" | grep -v '^SHA256SUMS')
           cd assets
-          # One SBOM per published image, counted from the matrix of the path
-          # that ran. If the matrix grows and this does not, the count assertion
-          # below is what says so.
-          if [ "$RELEASE_PATH" = promote ]; then
-            want=$(yq -r '.jobs.promote.env.IMAGES' ../.github/workflows/release.yml | yq 'length')
-          else
-            want=$(yq '[.jobs.images.strategy.matrix.include[], .jobs["agent-images"].strategy.matrix.include[], .jobs["proxy-image"].strategy.matrix.include[], .jobs["images-ui-sandbox"].strategy.matrix.include[], .jobs["images-ui-sandbox-signin"].strategy.matrix.include[]] | length' ../.github/workflows/release.yml)
-          fi
-          have=$(ls -1 sbom-*.cdx.json | wc -l)
-          test "$have" -eq "$want" || { echo "expected $want image SBOMs, found $have"; ls -1; exit 1; }
+          diff <(sort <<<"$want") <(ls -1 | sort) || { echo "::error::the asset set is not the required one (< required, > collected)"; exit 1; }
           sha256sum ./* > SHA256SUMS
           # Each CLI must carry the SHA-256 that this very SHA256SUMS lists for its
           # platform's runner. -a: the CLI is a binary. This job holds the release
@@ -2281,4 +2395,12 @@ jobs:
                       wardyn-runner-units.tar.gz wardyn-runnerd.pkg wardyn-licenses.tar.gz; do
             grep -qx "$want" <<<"$have" || { echo "MISSING RELEASE ASSET: $want"; exit 1; }
           done
+          # The same list with this version's SBOMs and charts added.
+          all=$(bash scripts/verify-release.sh --assets "${TAG#v}")
+          for name in $all; do
+            grep -qxF "$name" <<<"$have" || { echo "MISSING RELEASE ASSET: $name"; exit 1; }
+          done
+          # The upload replaces files of the same name and leaves any other, so a draft from an earlier run can hold one more.
+          extra=$(comm -13 <(sort -u <<<"$all") <(sort -u <<<"$have") | paste -sd' ')
+          [ -z "$extra" ] || { echo "UNEXPECTED RELEASE ASSET: $extra. Look at each file and delete what does not belong yourself (gh release delete-asset $TAG NAME), then rerun this job"; exit 1; }
           echo "$have"

@@ -33,7 +33,7 @@ const (
 	RunEventPulling      = "pulling"      // the substrate reported an image pull
 	RunEventReady        = "ready"        // STARTING -> RUNNING
 	RunEventIdleStopped  = "idle_stopped" // the idle reaper stopped the run
-	RunEventFailed       = "failed"       // -> FAILED; Reason names the phase
+	RunEventFailed       = "failed"       // -> FAILED; Reason names the phase, "" when not known
 	RunEventEnded        = "ended"        // terminal; State is the terminal state
 )
 

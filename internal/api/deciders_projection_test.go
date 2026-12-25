@@ -33,7 +33,7 @@ func TestDecidersProjectionNamesTheRulesLimits(t *testing.T) {
 		secondHuman any
 	}{
 		{types.DeciderKindEgressDomain, string(types.ScopeOnce), nil},
-		{types.DeciderKindCredential, nil, true},
+		{types.DeciderKindCredential, string(types.ScopeRun), true},
 		{"plain", nil, nil},
 	}
 	for _, c := range cases {

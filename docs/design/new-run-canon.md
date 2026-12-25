@@ -17,7 +17,7 @@ Every string the New Run flow shows lives once in this file and once in the lazy
 | Area | Rule |
 |---|---|
 | Steps | Shape, Run, Harnesses, Files, Tools and access, then Review. The eyebrow reads "Guided setup · N of 5". |
-| Start | Guided setup and the YAML or JSON run document meet at Review. The AI composer card opens the assistant, or says why it can't. One muted roadmap line names what is not built, with no version number. |
+| Start | Guided setup and the YAML or JSON run document meet at Review. The AI composer card opens the assistant, or says why it can't. |
 | Template and Run again | Choosing one loads the saved setup and opens Review. Anything missing is a blocker that links to its step. |
 | Review | Blockers come first: local issues, unsupported document fields, template setup items, the server refusal, missing setup items, then a stale check. Launch stays shut until a check under 60 seconds old matches the draft. |
 | Name dialog | Opening it runs a fresh check. "Checked just now" shows only from that result; "Checking…" shows while it runs. A check that fails or is rate-limited leaves Launch available, since the create is the authority. |
@@ -55,6 +55,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | A "(team)" suffix on a model provider | Providers show their record names. |
 | "Platform team" as an approver | No team routing exists. An approval sentence says "An admin decides each new host." |
 | "Custom harness" as a literal row | The harness roster comes from the server. |
+| The mock's roadmap line ("On the roadmap: scheduled runs and multi-agent runs.") | Deviation (#4823: both are built, so there is nothing for the line to name). |
 | "Available now" on the two application cards (the mock's `APP_AUTOMATION_META`) | Deviation (#3045: both kinds available; no availability meta). |
 | The mock's interactive "kept until its 72-hour maximum lifetime" line and "the main drive is kept until its lifetime ends" | False for runners that keep a drive for a grace period only. |
 
@@ -81,7 +82,6 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `AI_BODY` | deviation (the AI composer card) | Describe what the run needs. The assistant drafts it with your own model credential; you accept each part and launch it yourself. |
 | `AI_FOOT` | deviation (the AI composer card) | Start composing |
 | `TRUST_LINE` | mock | Policy and availability are checked again when you launch. |
-| `ROADMAP` | mock | On the roadmap: scheduled runs and multi-agent runs. |
 
 ### 7.2 Shape
 

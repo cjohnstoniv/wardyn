@@ -284,7 +284,7 @@ func migrateOn(ctx context.Context, db migrationExecutor, allowUnknown bool, fsy
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreHardeningTimeout)
 		defer cancel()
-		restoreAlwaysTriggers(rctx, db, hardened)
+		restoreOnLiveSession(rctx, db, hardened)
 	}()
 
 	for _, name := range names {
@@ -494,6 +494,24 @@ func auditAlwaysTriggers(ctx context.Context, db migrationExecutor) ([]string, e
 		return nil, fmt.Errorf("db: read hardened audit_events triggers: %w", err)
 	}
 	return names, nil
+}
+
+// restoreOnLiveSession is restoreAlwaysTriggers on a session that still works. pgx closes the connection when the
+// caller's deadline fires inside a statement, so a migration cut off mid-file leaves db without one: the restore then
+// dials its own, from the same configuration. It takes no migration lock, which another replica may hold for longer
+// than ctx lasts: the ALTER is idempotent and waits on the table's own lock.
+func restoreOnLiveSession(ctx context.Context, db migrationExecutor, want []string) {
+	if c, ok := db.(*pgxpool.Conn); ok && len(want) > 0 && c.Conn().IsClosed() {
+		fresh, err := pgx.ConnectConfig(ctx, c.Conn().Config())
+		if err != nil {
+			slog.ErrorContext(ctx, "db: the migration's connection was closed and a new one to re-apply the ENABLE ALWAYS audit triggers could not be opened; re-check pg_trigger.tgenabled and re-apply by hand if it is not 'A'",
+				slog.Any("error", err), slog.Any("statements", alwaysTriggerStatements(want)))
+			return
+		}
+		defer fresh.Close(context.WithoutCancel(ctx)) //nolint:errcheck // best-effort close of a one-use session
+		db = fresh
+	}
+	restoreAlwaysTriggers(ctx, db, want)
 }
 
 // restoreAlwaysTriggers re-applies ENABLE ALWAYS to each trigger in want that is no longer 'A'.

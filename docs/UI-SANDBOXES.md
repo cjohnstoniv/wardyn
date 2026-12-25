@@ -23,10 +23,10 @@
 
 ### Three ceilings a graphical desktop raises that an editor does not
 
-- **Nothing inside a relayed app is recorded.** That is true of code-server too,
+- **Nothing inside a relayed app is recorded below the `screen_actions` level.** That is true of code-server too,
   but an unrecorded *graphical desktop* is categorically more: every window,
   every app the user launches, on a tier whose pitch includes "the session is
-  still recorded". The session recording covers the SHELL, not the relayed app.
+  still recorded". The terminal recording covers the SHELL, not the relayed app.
 - **The relayed app's JavaScript runs in the operator's own browser**, which
   Wardyn does not confine at all — outside `wardyn-proxy` and outside any egress
   policy. A desktop is a larger surface for that than an editor.
@@ -113,6 +113,7 @@
 
 - It shows the viewer's email, or their principal, and the run id over the picture only: in the live desktop, a background watch and the recording replay.
 - An admin can require it with `desktop_watermark.required` in site config (Settings → Desktop watermark). Otherwise each viewer may turn it on for one view; the choice is not stored.
+- While it is required, `wardyn window` is refused: its window does not draw it. An open one closes.
 - It deters a casual screen capture. It does not stop one: anyone who can see the screen can still photograph it.
 
 ## The desktop of a Linux VM run
@@ -577,7 +578,7 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
 #### What a preview needs
 
 - The port is from 1024 to 65535, other than 3128, which the run's proxy uses. A declared web app's port is opened as that app, not as a preview.
-- The run is running and not kept, and is not a background task. Its profile does not set `deny_ui_apps` or `deny_interactive`.
+- The run is running and not kept, and is not a background task. Its profile does not set `deny_ui_apps` or `deny_interactive`. Setting either later ends its open streams within about a minute and refuses new requests; the URL may stay listed.
 - The run's `data_out` rule allows content out. A rule that keeps content in refuses with `403` `preview_data_out`.
 - The relay probes the port and never starts anything. A port with no listener answers `502` `preview_not_listening`, and a paused run answers `409` `preview_run_paused`.
 - A support session's door never opens a preview. A helper who is a console person can still open an Organisation row as themselves.
@@ -585,7 +586,7 @@ A preview opens a port a run is already listening on, in its own browser tab, wi
 #### Activity and recording
 
 - Viewing a preview does not keep its run awake and does not wake a paused run. Work the run does to answer a request counts as the run's own activity.
-- Content inside a preview is not recorded, as for relayed apps. Wardyn records that a preview was created, opened, denied and revoked (see [`preview.open`](AUDIT-ACTIONS.md)), never what was sent or shown.
+- Content inside a preview is not recorded. Wardyn records that a preview was created, opened, denied and revoked (see [`preview.open`](AUDIT-ACTIONS.md)), never what was sent or shown.
 
 #### Where the UI origin sits
 
@@ -690,9 +691,10 @@ no UI launcher in this image: /usr/local/bin/wardyn-ui-vscode not found
 
 ## Recording
 
-- **Nothing you do inside a relayed app is recorded.** No keystrokes, no screen,
+- **Nothing you do inside a relayed app is recorded, except a desktop's screen.** No keystrokes,
   no page content, no request or response bodies.
-- The relay is an HTTP proxy over
+- At recording level `screen_actions`, the screen of a desktop app (`novnc`, or one of kind `desktop`) is recorded while someone watches it, unmasked.
+- For any other app, the relay is an HTTP proxy over
   an exec, and none of the recording pipeline is on this path — no tmux session,
   no PTY recorder, no `internal/secretmask` masking, no asciicast upload.
 - What is
@@ -927,7 +929,7 @@ no UI launcher in this image: /usr/local/bin/wardyn-ui-vscode not found
    SSH gateway's existing forward, exactly as everything here does — no
    pod-IP/container-IP dial, no `NetworkPolicy` delta, L0 intact.
 3. **The recording sentence stays literally true.** Content inside a relayed
-   or forwarded app is not recorded ([Recording](#recording)).
+   or forwarded app is not recorded, except a desktop's screen ([Recording](#recording)).
    A new lane must
    get its own distinct audit actions and its own honest bound, never a quiet
    reuse of `session.attach` that would imply a replay exists.

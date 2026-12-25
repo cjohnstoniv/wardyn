@@ -384,17 +384,14 @@ type Config struct {
 	HarnessLoginMemoryMiB int // WARDYN_HARNESS_LOGIN_MEMORY_MIB; ditto — still governance-ceiling capped
 	GroundtruthSensorConfig
 	// AWSSSOProxyInject is proxy-side SSO token injection
-	// (WARDYN_AWS_SSO_PROXY_INJECT,
-	// resolved by ResolveAWSSSOProxyInject at boot): when true a captured-AWS-SSO
-	// Bedrock dispatch stages an inert placeholder in the sandbox's token cache
-	// and authors a proxy-side injection of the real token onto that run's own
-	// portal.sso host, so the session is never resident; when false NEW
-	// dispatches stage the real token in the sandbox's own cache instead (a run
-	// already dispatched keeps its authored lane until it ends).
+	// (WARDYN_AWS_SSO_PROXY_INJECT, resolved by ResolveAWSSSOProxyInject at
+	// boot): a captured-AWS-SSO Bedrock dispatch stages an inert placeholder in
+	// the sandbox's token cache and authors a proxy-side injection of the real
+	// token onto that run's own portal.sso host, so the session is never resident.
 	//
 	// Since 0.10.0 wardynd refuses to boot with it off, so a shipped server
-	// always has it true. See runs_dispatch_sso_inject.go for the default and
-	// docs/ENV.md for the operator-facing contract.
+	// always has it true; false, which stages the real token in the sandbox, is
+	// reached only by tests. See docs/ENV.md for the operator-facing contract.
 	AWSSSOProxyInject bool
 	// AWSSigV4AtProxy is WARDYN_AWS_SIGV4_AT_PROXY (ResolveAWSSigV4AtProxy, default on since 0.11.0): when
 	// true, an AWS sign-in lane whose hosts the proxy can all re-sign dispatches a placeholder
@@ -488,11 +485,11 @@ type Config struct {
 	// HostResolver is how the model-provider write boundary resolves an azure_foundry endpoint host for its
 	// private-address advisory. Nil: the system resolver, bounded to three seconds.
 	HostResolver func(host string) ([]net.IP, error)
-	// AuditCoalesceWindow folds IDENTICAL consecutive auth.fail audit rows —
-	// same boundary, reason, path and peer — into the first row plus one summary
+	// AuditCoalesceWindow folds IDENTICAL auth.fail audit rows — same boundary,
+	// reason and path, whatever is refused between them — into the first row plus one summary
 	// row carrying count/first_seen/last_seen (env WARDYN_AUDIT_COALESCE_WINDOW,
 	// default 5m at the boot flag; 0 or unset = off, one row per refusal exactly
-	// as before). It is a maximum GAP between two consecutive identical rows, not
+	// as before). It is a maximum GAP between two identical rows, not
 	// a cap on a streak's duration: the flood this exists for was one row a
 	// minute forever from a single retrying sidecar, which the 1/sec rate limiter
 	// never trips and which still evicted every real security event out of the

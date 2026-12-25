@@ -223,7 +223,7 @@ func TestRunBuild_AKilledRunBuildsNothing(t *testing.T) {
 // builtImageStore is createDetachStore that also caches a workspace's built image.
 type builtImageStore struct{ *createDetachStore }
 
-func (builtImageStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, *types.ImageBuild) (bool, error) {
+func (builtImageStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, string, *types.ImageBuild) (bool, error) {
 	return true, nil
 }
 
@@ -457,5 +457,15 @@ func TestCreateRunImage_BaseImageWrapFailureFailsTheRunOnTheWorkspaceDoorsAlike(
 	}
 	if rows != 1 {
 		t.Errorf("run.build failure rows = %d, want exactly one", rows)
+	}
+}
+
+// TestWorkspaceRunImage_BaseImageWrapFailureIsAnError: a record or verify session's door answers the failure too,
+// never another image.
+func TestWorkspaceRunImage_BaseImageWrapFailureIsAnError(t *testing.T) {
+	srv, _, _, run, ctx := runBuildFixture(t, newStoppableBuilder())
+	srv.cfg.ImageBuilder = &failingBaseBuilder{}
+	if image, _, err := srv.workspaceRunImage(ctx, run.ID, buildDoorWorkspace()); err == nil {
+		t.Errorf("workspaceRunImage answered %q after the chosen base image failed to wrap, want an error", image)
 	}
 }

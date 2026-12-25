@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -47,5 +49,45 @@ func TestWebhookSink_DrainFlushesBatchSizeAtATime(t *testing.T) {
 	defer mu.Unlock()
 	if len(sizes) != 3 || sizes[0] != 3 || sizes[1] != 3 || sizes[2] != 1 {
 		t.Fatalf("request sizes = %v, want [3 3 1]", sizes)
+	}
+}
+
+// A 429's Retry-After is waited out and the batch delivered; a refusal no retry changes is posted once and counted.
+func TestWebhookSink_RetryFollowsTheCollectorsAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		retryAfter   string
+		posts, drops int64
+		wait         time.Duration
+	}{
+		{http.StatusTooManyRequests, "1", 2, 0, time.Second},
+		{http.StatusRequestTimeout, "", 2, 0, 0},
+		{http.StatusInternalServerError, "", 2, 0, 0},
+		{http.StatusBadRequest, "", 1, 1, 0},
+		{http.StatusForbidden, "", 1, 1, 0},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+				if posts.Add(1) == 1 {
+					rw.Header().Set("Retry-After", tc.retryAfter)
+					rw.WriteHeader(tc.status)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			w, err := NewWebhookSink(WebhookConfig{URL: srv.URL, RetryBaseDelay: "1ms"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			w.deliverWithRetry(t.Context(), []types.AuditEvent{{ID: uuid.New(), Action: "retry.test"}})
+			if posts.Load() != tc.posts || w.Drops() != tc.drops {
+				t.Errorf("posts = %d, drops = %d; want %d, %d", posts.Load(), w.Drops(), tc.posts, tc.drops)
+			}
+			if took := time.Since(start); took < tc.wait {
+				t.Errorf("delivered after %s, want the Retry-After's %s waited out", took, tc.wait)
+			}
+		})
 	}
 }

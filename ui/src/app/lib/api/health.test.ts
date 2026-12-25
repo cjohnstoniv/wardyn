@@ -243,6 +243,22 @@ describe("health.testProxy(url?)", () => {
 // and one field carries three — so the round-trip has to prove both survive,
 // including the one a folded field could not express: a shut door with no
 // allocation, where "ask an admin for an allocation" is the wrong advice.
+describe("health.testRedirect(from, to)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const answer = (body: string, type: string) =>
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 404, headers: { "Content-Type": type } })));
+
+  it("a server without the route cannot test here", async () => {
+    answer("404 page not found", "text/plain");
+    expect((await health.testRedirect("a.example.com", "b.corp.internal")).state).toBe("no_runner");
+  });
+
+  it("a redirect that is no longer saved is an error, not a server without the route", async () => {
+    answer(JSON.stringify({ error: "no egress_redirects entry with that from", reason: "egress_redirect_not_found" }), "application/json");
+    await expect(health.testRedirect("a.example.com", "b.corp.internal")).rejects.toMatchObject({ status: 404 });
+  });
+});
+
 describe("health.whoami() — the user-drive pair", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 

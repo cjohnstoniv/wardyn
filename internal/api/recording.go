@@ -160,6 +160,7 @@ func (b *readWindow) Read(p []byte) (int, error) {
 // storeUpload masks and stores one upload body as part of runID's cast, with guard (nil: none) asked as it commits, and
 // fills rep with what the save replaced. A connection that cannot take a read deadline is refused, never read without one.
 func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, run types.AgentRun, runID uuid.UUID, part int, guard *uploadSeal, rep *recording.SaveReport) error {
+	ownsBodyWindow(r)
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("recording upload: connection takes no read deadline: %w", err)
@@ -602,6 +603,7 @@ func (s *Server) refuseRecordingUpload(w http.ResponseWriter, r *http.Request, c
 // drainUpload reads an upload body the server keeps nothing of to its end, under the same read window and size cap
 // as a stored one, so the recorder sending it gets its answer rather than a connection closed mid-body.
 func drainUpload(w http.ResponseWriter, r *http.Request) error {
+	ownsBodyWindow(r)
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("recording upload: connection takes no read deadline: %w", err)
@@ -792,7 +794,7 @@ func (r *recordingMaskReader) finish(eof bool) error {
 	if i := recording.LogCutAt(held); eof && i >= 0 {
 		_, err := r.masker.Write(held[:i])
 		err = cmp.Or(err, r.masker.CloseCut())
-		r.output.Write(r.mask.Mask(held[i:]))
+		r.output.Write(r.mask.Mask(recording.StoredLogMarker(held[i:])))
 		return err
 	}
 	_, err := r.masker.Write(held)

@@ -514,3 +514,45 @@ func TestMCPHostSendStopsABatchCancelledBetweenWrites(t *testing.T) {
 		t.Fatalf("%d lines written, want 1: the batch went on after its request ended", stdin.n)
 	}
 }
+
+// An answer over the line limit fails its own call, whichever end of it names the call, and the next answer still
+// arrives. The host never holds the whole line.
+func TestMCPHostFailsOnlyTheCallAnOverlongLineAnswers(t *testing.T) {
+	big := strings.Repeat("x", maxServerLine)
+	for name, line := range map[string]string{
+		"id first":     `{"jsonrpc":"2.0","id":7,"result":{"id":9,"text":"` + big + `"}}`,
+		"id last":      `{"result":{"id":9,"text":"` + big + `"},"jsonrpc":"2.0","id":7}`,
+		"with spacing": `{"jsonrpc": "2.0", "id": 7, "result": {"text": "` + big + `"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &host{pending: map[string]chan json.RawMessage{}, streams: map[chan json.RawMessage]struct{}{}}
+			seven, _ := h.await("7")
+			eight, _ := h.await("8")
+			nine, _ := h.await("9")
+			var stderr bytes.Buffer
+			h.readServer(strings.NewReader(line+"\n"+`{"jsonrpc":"2.0","id":8,"result":{}}`+"\n"), &stderr)
+			if len(seven) != 1 || len(eight) != 1 || len(nine) != 0 {
+				t.Fatalf("answers for 7, 8, 9 = %d, %d, %d; want 1, 1, 0", len(seven), len(eight), len(nine))
+			}
+			if a := string(<-seven); !strings.Contains(a, "larger than 16 MiB") || !json.Valid([]byte(a)) {
+				t.Errorf("answer 7 = %s, want an error naming the limit", a)
+			}
+			if a := string(<-eight); a != `{"jsonrpc":"2.0","id":8,"result":{}}` {
+				t.Errorf("answer 8 = %s, want it unchanged", a)
+			}
+			if !strings.Contains(stderr.String(), strconv.Itoa(len(line)+1)) {
+				t.Errorf("stderr = %q, want the line's size", stderr.String())
+			}
+		})
+	}
+	// Neither a message that is no answer nor a line cut from the middle of a nested id names a call.
+	for _, ends := range [][2]string{
+		{`{"jsonrpc":"2.0","id":7,"method":"sampling/createMessage","params":"x`, `x"}`},
+		{`{"jsonrpc":"2.0","method":"notifications/message","params":{"a":"x`, `x","id":7}}`},
+		{`{"result":{"a":"x`, `x","id":7}}`},
+	} {
+		if id := answeredID([]byte(ends[0]), []byte(ends[1])); id != nil {
+			t.Errorf("answeredID(%q, %q) = %s, want none", ends[0], ends[1], id)
+		}
+	}
+}

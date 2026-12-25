@@ -9,6 +9,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -94,6 +95,9 @@ func applyConsolePortalChange(s *Server, r *http.Request, q store.Querier, ch ty
 		return govApplied{}, err
 	}
 	created, err := reg.CreateDelegateQ(ctx, q, d, held.Digest)
+	if errors.Is(err, store.ErrDelegateAudienceTrusted) {
+		return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonDelegateClientIDInvalid, "%s", delegateAudienceTrustedMsg)
+	}
 	if err != nil {
 		return govApplied{}, err
 	}

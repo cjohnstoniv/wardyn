@@ -1493,25 +1493,21 @@ func TestInboundTake_PastTheCapASpentCallerIsStillLimited(t *testing.T) {
 	}
 }
 
-// TestInboundTake_PastTheCapWithEveryBucketSpentDropsOnlyTheOneClosestToRefilled: if no bucket has refilled, one
-// pass drops the one with the most tokens once refilled, and no other. Here that is not the one idle longest: A,
-// idle a second, is at 50 of 100; B, idle 100ms from 90, is at 95.
-func TestInboundTake_PastTheCapWithEveryBucketSpentDropsOnlyTheOneClosestToRefilled(t *testing.T) {
+// TestInboundTake_PastTheCapWithEveryBucketSpentDropsNone: if no bucket has refilled, none is dropped, not even the
+// one closest to full, so more callers than the cap cannot win one of them a fresh burst.
+func TestInboundTake_PastTheCapWithEveryBucketSpentDropsNone(t *testing.T) {
 	now := time.Now()
-	m := map[string]*inboundBucket{}
+	st := uiInboundState{callers: map[string]*inboundBucket{"bob": {tokens: 0.5, last: now}}}
 	for i := range maxInboundEntries {
-		m[fmt.Sprintf("spent-%d", i)] = &inboundBucket{tokens: 0, last: now}
+		st.callers[fmt.Sprintf("spent-%d", i)] = &inboundBucket{tokens: 0, last: now}
 	}
-	m["A"] = &inboundBucket{tokens: 0, last: now.Add(-time.Second)}
-	m["B"] = &inboundBucket{tokens: 90, last: now.Add(-100 * time.Millisecond)}
-	pruneBuckets(m, now, 50, 100)
-	if len(m) != maxInboundEntries+1 {
-		t.Fatalf("map holds %d buckets, want %d: one dropped", len(m), maxInboundEntries+1)
+	if refused, _ := st.take(uuid.New(), "carol", now, ""); refused != "" {
+		t.Fatalf("carol, a new caller, was refused by %q", refused)
 	}
-	if _, ok := m["B"]; ok {
-		t.Error("B, closest to refilled, survived")
+	if refused, _ := st.take(uuid.New(), "bob", now, ""); refused != "caller" {
+		t.Errorf("bob, with his bucket spent, was refused by %q past the cap, want \"caller\"", refused)
 	}
-	if _, ok := m["A"]; !ok {
-		t.Error("A, idle longest but further from refilled, was dropped")
+	if len(st.callers) != maxInboundEntries+2 {
+		t.Errorf("callers holds %d buckets, want %d: none dropped", len(st.callers), maxInboundEntries+2)
 	}
 }

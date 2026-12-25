@@ -171,6 +171,24 @@ func TestBoundAddedGrants_EachAdditionTakesItsOwnBoundedTerms(t *testing.T) {
 	}
 }
 
+// One request that adds and removes the same secret, over a policy grant of the same kind and scope: the removal took
+// the addition out, so the policy's own grant takes the addition's bounded owner-only form, or goes when the ceiling
+// dropped the addition. The run never keeps the wider policy grant.
+func TestBoundAddedGrants_AddAndRemoveOfOneSecretLeavesTheBoundedForm(t *testing.T) {
+	scope := mustJSON(map[string]any{"host": "api.example.com", "secret_name": "a", "require_tls": true})
+	policy := types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope, TTLSeconds: 7200}
+	added := types.GrantSpec{Kind: types.GrantAPIKey, Scope: scope, TTLSeconds: 3600, OwnerOnly: true}
+	bound := added
+	bound.TTLSeconds, bound.RequiresApproval = 600, true
+	got := boundAddedGrants([]types.GrantSpec{policy}, []types.GrantSpec{added}, []types.GrantSpec{bound})
+	if want := []types.GrantSpec{bound}; !reflect.DeepEqual(got, want) {
+		t.Errorf("grants = %+v\nwant %+v", got, want)
+	}
+	if got := boundAddedGrants([]types.GrantSpec{policy}, []types.GrantSpec{added}, nil); len(got) != 0 {
+		t.Errorf("grants after the ceiling dropped the addition = %+v, want none", got)
+	}
+}
+
 // A stored row the ceiling does not clamp as a whole still cannot carry the
 // person's additions past it.
 func TestOverrides_StoredRowAdditionsAreBounded(t *testing.T) {

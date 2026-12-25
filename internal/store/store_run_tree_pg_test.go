@@ -221,13 +221,17 @@ func TestRunAncestorsNearestFirst(t *testing.T) {
 	}
 }
 
+// TestRunLiveDescendantsDeepestFirst also pins what a kill's wait for the tree skips (docs/operations/monitoring.md):
+// an ended child that still holds its sandbox, and a KILLED one with no sandbox reference stored.
 func TestRunLiveDescendantsDeepestFirst(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()
 	st := store.NewPG(pool)
 	chain := treeOf(t, ctx, pool)
 	ended := persistRun(t, ctx, pool, childOf(chain[0], types.RunRunning))
-	setRunState(t, pool, ended.ID, types.RunCompleted)
+	retentionExec(t, pool, `UPDATE agent_runs SET state = 'COMPLETED', sandbox_ref = 'sandbox-0' WHERE id = $1`, ended.ID)
+	unrecorded := persistRun(t, ctx, pool, childOf(chain[0], types.RunRunning))
+	retentionExec(t, pool, `UPDATE agent_runs SET state = 'KILLED', sandbox_ref = '' WHERE id = $1`, unrecorded.ID)
 	held := persistRun(t, ctx, pool, childOf(chain[0], types.RunRunning))
 	retentionExec(t, pool, `UPDATE agent_runs SET state = 'KILLED', sandbox_ref = 'sandbox-1' WHERE id = $1`, held.ID)
 
@@ -244,6 +248,9 @@ func TestRunLiveDescendantsDeepestFirst(t *testing.T) {
 	for _, r := range got {
 		if r.ID == ended.ID {
 			t.Error("a COMPLETED child is listed")
+		}
+		if r.ID == unrecorded.ID {
+			t.Error("a KILLED child with no sandbox reference is listed")
 		}
 	}
 	var sawHeld bool

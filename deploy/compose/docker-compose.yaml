@@ -90,7 +90,9 @@ services:
     environment:
       POSTGRES_USER: wardyn
       POSTGRES_DB: wardyn
-      POSTGRES_PASSWORD: wardyn-dev
+      # Read only when the volume is first initialised. The one-line installer sets the role's
+      # password itself, on new and existing volumes, and writes it to .env (docs/ENV.md).
+      POSTGRES_PASSWORD: "${WARDYN_PG_PASSWORD:-wardyn-dev}"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -182,7 +184,7 @@ services:
       # host-sensor token here (a shared volume) so the tetragon-ingest sidecar
       # recovers when its ~1h token expires instead of going blind. Off when unset.
       WARDYN_GROUNDTRUTH_TOKEN_FILE: "/var/run/wardyn-gt/token"
-      WARDYN_PG_DSN: "postgres://wardyn:wardyn-dev@postgres:5432/wardyn?sslmode=disable"
+      WARDYN_PG_DSN: "postgres://wardyn:${WARDYN_PG_PASSWORD:-wardyn-dev}@postgres:5432/wardyn?sslmode=disable"
       WARDYN_LISTEN: ":8080"
       # Host-side proxy detection, captured by scripts/up.sh (base64 JSON, already
       # credential-masked). DIAGNOSTICS ONLY. Deliberately NOT named HTTP_PROXY/
@@ -321,6 +323,25 @@ services:
       # The same four-eyes rule for Azure DevOps capability escalations. Same
       # default (unset = off) and the same local-mode refusal.
       WARDYN_CAPABILITY_SECOND_HUMAN: "${WARDYN_CAPABILITY_SECOND_HUMAN:-}"
+      # Security switches, each empty = wardynd's own default (docs/ENV.md). This stack always sets an
+      # admin token, so WARDYN_SSO_ONLY=true refuses to start here instead of being ignored.
+      WARDYN_GOVERNANCE_SECOND_HUMAN: "${WARDYN_GOVERNANCE_SECOND_HUMAN:-}"
+      WARDYN_GOVERNANCE_MIN_APPROVALS: "${WARDYN_GOVERNANCE_MIN_APPROVALS:-}"
+      WARDYN_GOVERN_ADMIN_RUNS: "${WARDYN_GOVERN_ADMIN_RUNS:-}"
+      WARDYN_AUDIT_STRICT: "${WARDYN_AUDIT_STRICT:-}"
+      WARDYN_SSO_ONLY: "${WARDYN_SSO_ONLY:-}"
+      WARDYN_API_TOKEN_MAX_TTL: "${WARDYN_API_TOKEN_MAX_TTL:-}"
+      WARDYN_TRUSTED_PROXIES: "${WARDYN_TRUSTED_PROXIES:-}"
+      WARDYN_KEK_REQUIRED: "${WARDYN_KEK_REQUIRED:-}"
+      WARDYN_BROWSER_LOCKDOWN: "${WARDYN_BROWSER_LOCKDOWN:-}"
+      WARDYN_EGRESS_PORT_RULE: "${WARDYN_EGRESS_PORT_RULE:-}"
+      WARDYN_REQUIRE_OPERATOR_SET_EGRESS: "${WARDYN_REQUIRE_OPERATOR_SET_EGRESS:-}"
+      WARDYN_SERVICE_TOKEN_MAX_TTL: "${WARDYN_SERVICE_TOKEN_MAX_TTL:-}"
+      WARDYN_OIDC_SESSION_IDLE_TIMEOUT: "${WARDYN_OIDC_SESSION_IDLE_TIMEOUT:-}"
+      WARDYN_SSH_POST_QUANTUM: "${WARDYN_SSH_POST_QUANTUM:-}"
+      WARDYN_AUDIT_SEAL: "${WARDYN_AUDIT_SEAL:-}"
+      WARDYN_AUDIT_REQUIRE_HYBRID: "${WARDYN_AUDIT_REQUIRE_HYBRID:-}"
+      WARDYN_RUN_MAX_AGE: "${WARDYN_RUN_MAX_AGE:-}"
       WARDYN_PROXY_IMAGE: "${WARDYN_PROXY_IMAGE:-wardyn/wardyn-proxy:local}"
       # internal/runner.ProxySidecarEnvKnobs copies these from wardynd's
       # OWN process env into every proxy sidecar it creates (docker Env / k8s

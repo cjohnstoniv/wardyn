@@ -71,7 +71,7 @@ local_build_needed() {
 # different key than ENV_FILE's: the stored secrets are then still readable with ENV_FILE's.
 # ask_yn comes from setup.sh.
 stale_secrets_wipe_consent() {
-  _ssw_envkey=$(grep -E '^WARDYN_AGE_KEY=' "$1" 2>/dev/null | head -1 | cut -d= -f2-) || true
+  _ssw_envkey=$(env_get "$1" WARDYN_AGE_KEY)
   if [ -n "${WARDYN_AGE_KEY_FILE:-}${WARDYN_PLATFORM_KEY_FILE:-}" ] || { [ -n "${WARDYN_AGE_KEY:-}" ] && [ "${WARDYN_AGE_KEY}" != "${_ssw_envkey}" ]; }; then
     warn "Your shell sets WARDYN_AGE_KEY, WARDYN_AGE_KEY_FILE or WARDYN_PLATFORM_KEY_FILE to a key other than the one in $1; wardynd used it, so the stored secrets may be fine under that file's key."
     warn "Nothing was cleared (WARDYN_FORCE_RESET=1 does not override this). Fix: unset those variables, or export the WARDYN_AGE_KEY from $1, then run make setup again."

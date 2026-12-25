@@ -35,6 +35,10 @@ type RunnerExecution struct {
 // remote Exec/Start, then reacquires through Bind with the exact generation.
 // RetractRunnerExecution takes back a generation the caller shows no Exec or
 // Start carried; one that may have been sent stays.
+//
+// The same transaction stamps the run's watcher heartbeat, so the heartbeat is
+// never older than the generation: RunnerExecutionUnsent reads from it that an
+// inventory began after the generation was issued.
 func (s PG) BeginRunnerExecution(ctx context.Context, runnerID, runID, previous, generation uuid.UUID, operation string) (RunnerExecution, error) {
 	var out RunnerExecution
 	if generation == uuid.Nil || (operation != runnerwire.MethodExec && operation != runnerwire.MethodStart) {
@@ -55,6 +59,9 @@ func (s PG) BeginRunnerExecution(ctx context.Context, runnerID, runID, previous,
 	}
 	current, err := runnerExecutionOpen(ctx, tx, runnerID, runID)
 	if err != nil {
+		return out, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET watcher_heartbeat=clock_timestamp() WHERE id=$1`, runID); err != nil {
 		return out, err
 	}
 	if current.Generation == generation {
@@ -252,6 +259,28 @@ func (s PG) RunnerExecutionOf(ctx context.Context, runID uuid.UUID) (RunnerExecu
 		return out, ErrNotFound
 	}
 	return out, err
+}
+
+// RunnerExecutionUnsent reports whether run id's execution is shown never to have been acted on: its runner's current
+// inventory is complete, holds nothing of the run, and began more than silentFor after the run's last watcher
+// heartbeat, which is never older than the execution (BeginRunnerExecution). A dispatcher silent that long is gone
+// (RunWatcherFresh), and a runner records a sandbox before it creates it, so a hand-off the runner took is in that
+// inventory. A run with a sandbox, or an execution that is bound or that an exit or a runner action names, is never
+// unsent; nor is one whose runner has not reported since. ask is true when only that report is missing: the dispatcher
+// is silent and the inventory lacks the run but began too early to say so, and a session that lasts sends no other.
+func (s PG) RunnerExecutionUnsent(ctx context.Context, runID uuid.UUID, silentFor time.Duration) (unsent, ask bool, err error) {
+	err = s.Pool.QueryRow(ctx, `SELECT i.created_at > a.watcher_heartbeat + $2::interval FROM runner_executions e
+		JOIN agent_runs a ON a.id=e.run_id AND a.runner_id=e.runner_id
+		JOIN runner_inventories i ON i.runner_id=e.runner_id
+		WHERE e.run_id=$1 AND e.exec_id='' AND a.sandbox_ref=''
+		AND i.complete AND a.watcher_heartbeat < now() - $2::interval
+		AND NOT EXISTS (SELECT 1 FROM runner_inventory_observations o WHERE o.runner_id=i.runner_id AND o.run_id=e.run_id)
+		AND NOT EXISTS (SELECT 1 FROM runner_execution_exits x WHERE x.run_id=e.run_id)
+		AND NOT EXISTS (SELECT 1 FROM runner_pending_actions p WHERE p.run_id=e.run_id)`, runID, silentFor.String()).Scan(&unsent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	return unsent, err == nil && !unsent, err
 }
 
 // RunTokenRenewedAt is the run's token renewal stamp, the one the lapsed-token sweep reads.

@@ -36,6 +36,18 @@ const serviceAccountNamespace = "/var/run/secrets/kubernetes.io/serviceaccount/n
 // errRelayServiceIPs: the relay Service must resolve to exactly one ClusterIP (§3.4 item 4).
 var errRelayServiceIPs = errors.New("relay_service_not_one_ip")
 
+// startupK8sEnv is readK8sEnv on this process's own settings, with the hard-deny warning logged.
+func startupK8sEnv() (k8sEnv, error) {
+	e, err := readK8sEnv(os.Environ())
+	if err != nil {
+		return k8sEnv{}, err
+	}
+	if w := e.hardDenyWarning(); w != "" {
+		slog.Warn("wardyn-runnerd: " + w)
+	}
+	return e, nil
+}
+
 // k8sRunnerHooks builds the k8s runner (design K1 §3): the driver in runner mode over the runs
 // namespace, the pod-IP relay with its fence, the own-namespace keystore and the self-lapse
 // options, then the §3.4 startup checks. Each refusal is named.
@@ -53,7 +65,7 @@ func k8sRunnerHooks(ctx context.Context, identity runneridentity.Identity, state
 	if err != nil {
 		return runnerRuntime{}, err
 	}
-	env, err := readK8sEnv(os.Environ())
+	env, err := startupK8sEnv()
 	if err != nil {
 		return runnerRuntime{}, err
 	}

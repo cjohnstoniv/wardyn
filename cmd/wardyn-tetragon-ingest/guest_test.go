@@ -210,7 +210,7 @@ func TestHostMode_EndpointUnchanged(t *testing.T) {
 	got := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got <- r.URL.Path
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
 	s := newEventSink(srv.URL+"/", "tok", 8, 1, 10*time.Millisecond, srv.Client())

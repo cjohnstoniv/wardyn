@@ -263,6 +263,11 @@ wardyn_pick_docker_host() {
   return 0
 }
 
+# The desktop tier's wardynd when nothing names one: the release this tree is, never the moving :latest.
+# scripts/release-commit.sh bumps it.
+# shellcheck disable=SC2034 # read by deploy/desktop/install.sh and wardyn-desktop.sh
+WARDYN_RELEASE_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.12.1
+
 # wardyn_mint_age_key IMAGE FILE — mint the secret-store key with IMAGE into FILE (0600) if nothing is there.
 # Two runs can overlap, and a key that was replaced takes every secret sealed under it along. So the key is
 # written whole beside FILE and linked to that name, which fails on any file or link already there.
@@ -273,7 +278,7 @@ wardyn_mint_age_key() {
   key="$(docker run --rm "$1" -gen-age-key 2>/dev/null | grep -E '^AGE-SECRET-KEY-' | head -1 || true)"
   # Into a directory ln would link inside it. mktemp makes the file 0600.
   if [ -n "${key}" ] && [ ! -d "$2" ]; then
-    if tmp="$(mktemp "$2.XXXXXX")" && printf '%s\n' "${key}" >"${tmp}"; then err="$(ln "${tmp}" "$2" 2>&1)" || true; fi
+    if tmp="$(mktemp "$2.tmp.XXXXXX")" && printf '%s\n' "${key}" >"${tmp}"; then err="$(ln "${tmp}" "$2" 2>&1)" || true; fi
     [ -z "${tmp}" ] || rm -f "${tmp}"
   fi
   if [ -f "$2" ] && [ -s "$2" ]; then return 0; fi
@@ -282,21 +287,41 @@ wardyn_mint_age_key() {
   return 2
 }
 
-# env_get FILE KEY — read the last uncommented KEY= value ("" when absent).
-#
-# The `|| true` is load-bearing, not defensive noise. grep exits 1 when the key
-# is absent, and every caller of this runs under `set -euo pipefail` where
-# PIPEFAIL propagates that through the pipeline — so
-#
-#     v="$(env_get "$f" SOME_KEY)"
-#
-# for an absent key KILLED THE CALLING SCRIPT, silently, at the assignment. It
-# went unnoticed because the pre-existing call sites all used the value inside
-# an `if` condition, which `set -e` exempts. Returning 0-with-empty is what this
-# function's own contract above already promised.
+# env_get FILE KEY — the last uncommented KEY= value in FILE ("" when absent), as docker compose reads it: the line may
+# be indented, follow `export`, or put spaces or a colon where the = is, and the value loses its surrounding spaces, a
+# trailing ` # comment` and one pair of quotes. install.sh, which cannot source this file, holds the same reader and
+# names its limits; change both. An absent key is "" and status 0: callers assign from this under `set -e`.
 env_get() {
   [ -f "$1" ] || return 0
-  { grep -E "^$2=" "$1" 2>/dev/null || true; } | tail -1 | cut -d= -f2-
+  { sed -n "s/^[[:space:]]*\\(export[[:space:]][[:space:]]*\\)\\{0,1\\}$2[[:space:]]*[=:]//p" "$1" 2>/dev/null || true; } | tail -n 1 \
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+          -e 't clr' -e ':clr' \
+          -e '/^["'\'']/{' \
+          -e   's/^\(["'\'']\)\(.*\)\1[[:space:]][[:space:]]*#.*$/\2/' \
+          -e   't done' \
+          -e   's/^\(["'\'']\)\(.*\)\1$/\2/' \
+          -e   'b done' \
+          -e '}' \
+          -e 's/[[:space:]][[:space:]]*#.*$//' \
+          -e ':done' \
+          -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# env_age_key FILE — the WARDYN_AGE_KEY that FILE sets, or "" when no line sets one. Returns 1 when a line sets a value
+# that does not read as an age key, or FILE cannot be read. A caller stops on that and never writes a key of its own:
+# the value may be the only copy of the key every stored secret is sealed under.
+env_age_key() {
+  [ -e "$1" ] || return 0
+  [ -r "$1" ] || return 1
+  _eak=$(env_get "$1" WARDYN_AGE_KEY)
+  case "${_eak}" in
+    *[!0-9A-Za-z-]*) ;;
+    AGE-SECRET-KEY-?*) printf '%s\n' "${_eak}"; return 0 ;;
+  esac
+  # Every uncommented mention, whatever stands before the name, except one that sets nothing.
+  _eak=$(sed -nE 's/^([^#]*[^#A-Za-z0-9_])?WARDYN_AGE_KEY[[:space:]]*[=:]//p' "$1" \
+    | grep -vE "^[[:space:]]*(\"\"|'')?[[:space:]]*(#.*)?\$" || true)
+  [ -z "${_eak}" ]
 }
 
 # env_set FILE KEY VALUE — idempotently set KEY=VALUE, replacing an existing
@@ -319,13 +344,15 @@ env_get() {
 # The tmp is a new file from mktemp (0600), never the fixed name FILE.tmp: a
 # leftover or planted FILE.tmp symlink was followed by `cp -p` and `>`, and the
 # mv then made the link FILE, with the secrets written to its target.
+#
+# awk gets the value through its environment, never as an argument: `ps` shows every local user the arguments.
 env_set() {
   _es_file=$1; _es_key=$2; _es_val=$3
   if [ -f "${_es_file}" ] && grep -qE "^${_es_key}=" "${_es_file}"; then
     _es_tmp=$(mktemp "${_es_file}.XXXXXX") || die "could not create a temporary file beside ${_es_file}"
     cp -p "${_es_file}" "${_es_tmp}" \
-      && awk -v k="${_es_key}=" -v line="${_es_key}=${_es_val}" \
-        'index($0,k)==1{print line; next}{print}' "${_es_file}" > "${_es_tmp}" \
+      && _ES_KEY="${_es_key}=" _ES_LINE="${_es_key}=${_es_val}" \
+        awk 'index($0,ENVIRON["_ES_KEY"])==1{print ENVIRON["_ES_LINE"]; next}{print}' "${_es_file}" > "${_es_tmp}" \
       || { rm -f "${_es_tmp}"; die "could not rewrite ${_es_file}"; }
     mv "${_es_tmp}" "${_es_file}"
   else

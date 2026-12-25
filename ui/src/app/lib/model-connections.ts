@@ -26,6 +26,11 @@ export interface ConnectionRow {
   access: SetupProviderAccess;
 }
 
+/** Whether setup status says this person's stored sign-in for the provider works now. */
+export function providerSignedIn(status: SetupStatus | null, providerId: string): boolean {
+  return !!status?.provider_access?.some((a) => a.provider === providerId && (a.state === "live" || a.state === "expiring"));
+}
+
 /** The rows §5.4 draws: every ENABLED provider with a graded access row, in
  *  the order the server sent them. A disabled provider gets no row here — the
  *  design's own words ("One row per provider enabled for the person's granted

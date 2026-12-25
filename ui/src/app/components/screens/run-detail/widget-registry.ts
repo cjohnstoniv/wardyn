@@ -122,7 +122,8 @@ export type WidgetContext = {
   audit: AuditEvent[];
   /** The Files and Sandbox evidence the status strip states (#3038); undefined until the first read lands. */
   evidence?: EvidenceFacts;
-  /** The oldest and newest audit pages did not meet, so counts read off `audit` are a floor. */
+  /** Part of the trail is missing (its oldest and newest pages did not meet, or its latest read failed), so counts
+   *  read off `audit` and `egress` are a floor and an empty list proves nothing. */
   auditGap?: boolean;
   onGoAudit: () => void;
   /** Opens the run page's Policy tab (the identity row's View link). */
@@ -195,6 +196,7 @@ export const RUN_WIDGETS: Record<WidgetId, WidgetDef> = {
       React.createElement(EgressWidget, {
         egress: ctx.egress,
         heldCount: ctx.heldCount,
+        incomplete: ctx.auditGap,
         onGoAudit: ctx.onGoAudit,
       }),
     defaultLayout: { w: 4, h: 4, minW: 3, minH: 2 },

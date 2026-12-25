@@ -4,7 +4,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -138,16 +137,149 @@ func (b *scanBudget) chargeMore(ctx context.Context, had, n int64) (func(), erro
 	return func() { once.Do(func() { b.retained.Release(n) }) }, nil
 }
 
-// chargedBodyKey marks a request whose body a door already holds charged by readBody:
+// chargedBodyKey marks a request whose body a door already holds charged by readBody (a *chargedBody):
 // scanBufferedBody scans those bytes instead of reading them again, since a second charge
 // would wait on the request's own bytes until scanQueueWait.
 type chargedBodyKey struct{}
 
-// holdChargedBody makes buf, read and charged by the caller, r's body; the caller keeps
-// the charge until r is done.
-func holdChargedBody(r *http.Request, buf []byte) {
-	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(buf)), int64(len(buf))
-	*r = *r.WithContext(context.WithValue(r.Context(), chargedBodyKey{}, buf))
+// holdChargedBody makes buf, read by the caller and charged until release, r's body. The caller ends it (end)
+// when r is done.
+func holdChargedBody(r *http.Request, buf []byte, release func()) *chargedBody {
+	b := &chargedBody{buf: buf, release: release}
+	r.Body, r.ContentLength = b.reader(), int64(len(buf))
+	*r = *r.WithContext(context.WithValue(r.Context(), chargedBodyKey{}, b))
+	return b
+}
+
+// heldBodyOf is the body holdChargedBody keeps on ctx's request; ok is false for none, or one already let go.
+func heldBodyOf(ctx context.Context) (buf []byte, ok bool) {
+	b, _ := ctx.Value(chargedBodyKey{}).(*chargedBody)
+	if b == nil {
+		return nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf, !b.freed
+}
+
+// chargedBody is a body held charged. The upstream's request, its context and its answer point here and not at
+// the bytes, so the bytes go with their charge whatever still holds those: when the door returns (end), or
+// while the answer still streams for a door that calls answer.
+type chargedBody struct {
+	mu       sync.Mutex
+	buf      []byte
+	release  func() // gives the charge back
+	sending  int    // the readers that have not handed out every byte or been closed
+	answered bool
+	freed    bool
+}
+
+// newForwardRequest is http.NewRequestWithContext, which knows a *bytes.Reader's length and sends it again with
+// GetBody, doing the same for a charged body the door has checked whole.
+func newForwardRequest(ctx context.Context, method, url string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	c, ok := body.(*chargedBodyReader)
+	if err != nil || !ok || !c.whole {
+		return req, err
+	}
+	if req.ContentLength = c.size; c.size == 0 {
+		_ = c.Close()
+		req.Body, req.GetBody = http.NoBody, func() (io.ReadCloser, error) { return http.NoBody, nil }
+		return req, nil
+	}
+	req.GetBody = func() (io.ReadCloser, error) { return c.b.reader(), nil }
+	return req, nil
+}
+
+// checked is a reader of a body the door has checked whole (newForwardRequest).
+func (b *chargedBody) checked() *chargedBodyReader {
+	r := b.reader()
+	r.whole, r.size = true, int64(len(b.buf))
+	return r
+}
+
+func (b *chargedBody) reader() *chargedBodyReader {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.freed {
+		return &chargedBodyReader{b: b, closed: true}
+	}
+	b.sending++
+	return &chargedBodyReader{b: b}
+}
+
+// answer says the upstream has answered and the meter has read the body: nothing reads it from its start again.
+func (b *chargedBody) answer() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answered = true
+	b.freeUnused()
+}
+
+// end gives the bytes and their charge back whoever still holds a reader, whose next read fails. A transport may
+// still be sending when the door returns (an early answer, a cancelled send), and a refused send never closes its body.
+func (b *chargedBody) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answered, b.sending = true, 0
+	b.freeUnused()
+}
+
+// freeUnused runs under mu.
+func (b *chargedBody) freeUnused() {
+	if b.answered && b.sending == 0 && !b.freed {
+		b.buf, b.freed = nil, true
+		b.release()
+	}
+}
+
+// chargedBodyReader reads a chargedBody. It is done with the bytes at the last one, not at Close, which an
+// HTTP/2 transport calls only when the answer has ended.
+type chargedBodyReader struct {
+	b            *chargedBody
+	off          int
+	done, closed bool
+	whole        bool // from checked, with the body's size
+	size         int64
+}
+
+func (c *chargedBodyReader) Read(p []byte) (int, error) {
+	c.b.mu.Lock()
+	defer c.b.mu.Unlock()
+	if c.closed {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	if c.done {
+		return 0, io.EOF
+	}
+	if c.b.freed { // by end, with this reader still open
+		return 0, http.ErrBodyReadAfterClose
+	}
+	n := copy(p, c.b.buf[c.off:])
+	if c.off += n; c.off == len(c.b.buf) {
+		c.finish()
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (c *chargedBodyReader) Close() error {
+	c.b.mu.Lock()
+	defer c.b.mu.Unlock()
+	if !c.closed {
+		c.closed = true
+		c.finish()
+	}
+	return nil
+}
+
+// finish runs under b.mu.
+func (c *chargedBodyReader) finish() {
+	if !c.done {
+		c.done = true
+		c.b.sending--
+		c.b.freeUnused()
+	}
 }
 
 // takeSlot waits, bounded by ctx and scanQueueWait, for room in b's scan budget to extract a

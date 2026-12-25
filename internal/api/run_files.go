@@ -45,10 +45,9 @@ const (
 	// quietly returning a short list that reads like the whole truth.
 	runFilesMaxFiles = 500
 	// runFilesMaxOutput bounds the TOTAL bytes read off the exec stream (parse
-	// AND the drain-to-EOF inside parseRunFiles). The 5s ctx above cannot reach
-	// a hijacked docker stream (the client uses ctx for the dial only), so
-	// without a byte bound a chatty sandbox parks this handler forever — the
-	// exact hang the sibling endpoint's runResourcesMaxOutput already closes.
+	// AND the drain-to-EOF inside parseRunFiles). The 5s ctx above
+	// ends the read, but a chatty sandbox could send far more than this in 5s,
+	// as the sibling endpoint's runResourcesMaxOutput bounds too.
 	runFilesMaxOutput = 512 << 10
 	// runFilesMaxLine bounds ONE line of git output. A path is bounded by the
 	// filesystem, but the sandbox's stdout is not something wardynd controls,
@@ -227,11 +226,11 @@ func (s *Server) handleRunFiles(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusInternalServerError, reasonRunFilesNoExecSession, "read workspace files: runner returned no exec session")
 		return
 	}
-	defer func() {
-		if sess.Close != nil {
-			_ = sess.Close() // tears down ONLY this exec, never the sandbox
-		}
-	}()
+	if sess.Close != nil {
+		defer func() { _ = sess.Close() }() // tears down ONLY this exec, never the sandbox
+		// The deadline cannot end a silent docker stream by itself, so its end closes the exec.
+		defer context.AfterFunc(ctx, func() { _ = sess.Close() })()
+	}
 
 	// Streaming contract (runner.ExecSession's doc, and the reason
 	// drainExecStderr exists in the SSH gateway): Stdout and Stderr are

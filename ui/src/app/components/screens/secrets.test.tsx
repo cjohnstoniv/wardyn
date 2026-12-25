@@ -242,6 +242,15 @@ describe("SecretsScreen — Standing chip (SCM ladder rungs 2/3)", () => {
     const plainRow = screen.getByText("other-secret").closest("tr")!;
     expect(within(plainRow).queryByText("Standing")).not.toBeInTheDocument();
   });
+
+  it("the chip says a clone uses the key by itself only for the two names one does", async () => {
+    listSecretsMock.mockResolvedValue(["ssh-key-dev-azure-com", "ssh-key-git-example-com", "git-pat-github-com"]);
+    render(<SecretsScreen />);
+    const chip = async (name: string) => within((await screen.findByText(name)).closest("tr")!).getByText("Standing").closest("[title]");
+    expect(await chip("ssh-key-dev-azure-com")).toHaveAttribute("title", expect.stringMatching(/^Auto-used by workspace runs/));
+    expect(await chip("ssh-key-git-example-com")).toHaveAttribute("title", expect.stringMatching(/any run with a grant that names it/));
+    expect(await chip("git-pat-github-com")).toHaveAttribute("title", expect.stringMatching(/any run with a grant that names it/));
+  });
 });
 
 describe("AddSecretDialog — provider chips", () => {
@@ -408,11 +417,18 @@ describe("AddSecretDialog — locked, host-aware mode", () => {
         initialName="git-pat-ghes-corp-internal"
       />,
     );
-    // The name is a CONVENTION, not a binding: nothing server-side maps a host
-    // to a secret name, so the hint must point at the grant that does bind it
-    // (and must not repeat the host — the fact block above already shows it).
+    // This name is a convention, not a binding, so the hint must point at the grant
+    // that does bind it (and must not repeat the host: the fact block already shows it).
     expect(screen.getByText(/locked — the conventional name for this host/i)).toBeInTheDocument();
     expect(screen.getByText(/git_pat grant that names it/i)).toBeInTheDocument();
+  });
+
+  it("a key a workspace run's SSH clone uses by name says so", () => {
+    render(
+      <AddSecretDialog open onOpenChange={() => {}} lockName host="github.com" lane="ssh" initialName="ssh-key-github-com" />,
+    );
+    expect(screen.getByText(/a workspace run that clones from this host over ssh uses it by this name/i)).toBeInTheDocument();
+    expect(screen.queryByText(/not through the name itself/i)).not.toBeInTheDocument();
   });
 
   it("falls back to a locked-but-generic helper when no host is given", () => {

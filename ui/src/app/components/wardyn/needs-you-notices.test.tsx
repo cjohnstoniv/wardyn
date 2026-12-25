@@ -15,7 +15,7 @@ const { listApprovals, getRun, toast, auth } = vi.hoisted(() => ({
   listApprovals: vi.fn(),
   getRun: vi.fn(),
   toast: Object.assign(vi.fn(), { dismiss: vi.fn() }),
-  auth: { generation: 0 },
+  auth: { generation: 0, resolved: true },
 }));
 vi.mock("sonner", () => ({ toast }));
 vi.mock("../../lib/api/approvals", () => ({ approvals: { listApprovals } }));
@@ -24,7 +24,7 @@ vi.mock("../../lib/api/core", async (original) => ({
   ...(await original<typeof import("../../lib/api/core")>()),
   getAuthGeneration: () => auth.generation,
 }));
-vi.mock("./operator-context", () => ({ useRequestIdentity: () => ({ principal: "dev-sub", authGeneration: 0 }) }));
+vi.mock("./operator-context", () => ({ useRequestIdentity: () => ({ principal: auth.resolved ? "dev-sub" : "…", operatorResolved: auth.resolved, authGeneration: 0 }) }));
 
 import { NeedsYouNotices } from "./needs-you-notices";
 import { NEEDS_YOU } from "./copy/needs-you";
@@ -41,6 +41,7 @@ const ap = {
 beforeEach(() => {
   vi.clearAllMocks();
   auth.generation = 0;
+  auth.resolved = true;
   window.sessionStorage.clear();
   listApprovals.mockResolvedValue([ap]);
 });
@@ -91,6 +92,22 @@ describe("NeedsYouNotices", () => {
     const [title, opts] = toast.mock.calls[0] as [string, { action: { label: string } }];
     expect(title).toMatch(/ is waiting for approval: api\.example\.com$/);
     expect(opts.action.label).toBe("Review");
+  });
+
+  it("a hold read before the person is known is raised once they are", async () => {
+    auth.resolved = false;
+    listApprovals.mockResolvedValue([hold]);
+    getRun.mockResolvedValue({ id: "run-1", created_by: "dev-sub" });
+    const tree = () => (
+      <MemoryRouter>
+        <NeedsYouNotices />
+      </MemoryRouter>
+    );
+    const { rerender } = render(tree());
+    await waitFor(() => expect(listApprovals).toHaveBeenCalledTimes(1));
+    auth.resolved = true;
+    rerender(tree());
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
   });
 
   it("a hold on someone else's run, or one that is not held, raises nothing", async () => {

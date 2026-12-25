@@ -41,6 +41,7 @@ const (
 	macWindowSiteOffMsg        = "Opening a window onto a macOS VM run is turned off for this install. An admin can turn it on in Settings, under macOS virtual machines, or set macos_vm.allow_attended_window in the site config."
 	macWindowNotMacOSMsg       = "Only a macOS VM run has a window."
 	macWindowProfileMsg        = "Your organisation's governance profile doesn't allow an interactive desktop on this run."
+	macWindowWatermarkMsg      = "This install requires the desktop watermark, and a window on your Mac doesn't draw it, so Wardyn won't open one. Watch its desktop from the run page instead."
 	macWindowUnrecordedMsg     = "This run's recording level is Screen and actions, and a window on your Mac isn't recorded, so Wardyn won't open one. Watch its desktop from the run page instead."
 	macWindowOfflineMsg        = "This Mac's runner is offline, so Wardyn can't open a window on it."
 	macWindowRunnerTooOldMsg   = "This Mac's runner can't open a window. Upgrade it to this server's version."
@@ -326,14 +327,24 @@ type macWindowRunnerStore interface {
 	GetRunner(ctx context.Context, id uuid.UUID) (types.Runner, error)
 }
 
-// macWindowSiteRefusal is row 1: the site switch, off when absent. An unreadable site config refuses too.
+// macWindowSiteRefusal is row 1: the site switch, off when absent, and no required desktop watermark, which a window
+// doesn't draw. An unreadable site config refuses too.
 func (s *Server) macWindowSiteRefusal(ctx context.Context) *runRefusal {
 	sc, err := s.cfg.Store.GetSiteConfig(ctx)
 	if err != nil {
 		return runServerError("read site config", err)
 	}
+	return macWindowSiteVerdict(sc)
+}
+
+// macWindowSiteVerdict is macWindowSiteRefusal's answer for a site config already read: nil when the site allows a
+// window. The setup status offers the window by it.
+func macWindowSiteVerdict(sc types.SiteConfig) *runRefusal {
 	if !sc.MacOSVM.AttendedWindowAllowed() {
 		return runError(http.StatusForbidden, reasonMacWindowSiteOff, macWindowSiteOffMsg)
+	}
+	if sc.DesktopWatermark != nil && sc.DesktopWatermark.Required {
+		return runError(http.StatusForbidden, reasonMacWindowWatermark, macWindowWatermarkMsg)
 	}
 	return nil
 }
@@ -402,7 +413,7 @@ func (s *Server) macWindowOwnRunner(ctx context.Context, run types.AgentRun, a m
 }
 
 // macWindowRefusal is nil only when a window may open on run for principal right now. Rows, in order: (1) the site switch
-// macos_vm.allow_attended_window is on (absent is off); (2) a macOS VM run, running (or starting: the preparing row names
+// macos_vm.allow_attended_window is on (absent is off) and the desktop watermark is not required; (2) a macOS VM run, running (or starting: the preparing row names
 // it), not kept; (3) the caller's own runner, strictly: local attach's rule plus no delegated token (macWindowOwnRunner);
 // (4) the run's profile allows an interactive desktop (deny_ui_apps, deny_interactive); (5) its recording level is not
 // Screen and actions; (6) the agent's desktop sign-ins are allowed; (7) the runner is connected (to this replica) and can
@@ -854,7 +865,7 @@ func macWindowStateOf(rf *runRefusal) macWindowView {
 	}
 	state := macWindowStateUnconfirmed
 	switch rf.body.Reason {
-	case reasonMacWindowSiteOff:
+	case reasonMacWindowSiteOff, reasonMacWindowWatermark:
 		state = macWindowStateSiteOff
 	case reasonMacWindowNotYourMac:
 		state = macWindowStateNotYourMac
@@ -934,7 +945,7 @@ func (s *Server) handleMacWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body macWindowBody
-	if err := types.DecodeOneJSON(http.MaxBytesReader(w, r.Body, 4096), &body, false); err != nil && !errors.Is(err, io.EOF) {
+	if err := types.DecodeOneJSON(cappedBody(w, r, 4096), &body, false); err != nil && !errors.Is(err, io.EOF) {
 		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "invalid request body")
 		return
 	}

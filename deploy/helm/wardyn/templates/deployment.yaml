@@ -130,17 +130,10 @@ chart can read.
 {{- $xeLast := dict -}}
 {{- range $i, $e := .Values.extraEnv }}{{ $_ := set $xeLast ($e.name | toString) $i }}{{ end -}}
 {{- /*
-wardynd serves TLS on its public listener when WARDYN_TLS_CERT and WARDYN_TLS_KEY are both non-empty, and answers a
-plaintext probe with 400: the pod would never become ready and the startup probe would restart it. $tlsEff is env, then
-extraEnv (last wins), with an entry set only by a non-empty value or a valueFrom: a name-only extraEnv entry is an empty
-variable in the pod and reads as unset, unlike $eff, whose guards refuse it. An optional valueFrom on the entry that
-wins for either name (the last extraEnv entry, by $xeLast) is refused: a missing key would resolve empty in the pod yet
-read as set here. An earlier entry it replaces never reaches the pod and is not checked. Behind a
-terminating ingress (WARDYN_TLS_TERMINATED) the listener stays plain HTTP and the probes keep the default scheme.
+The chart renders HTTPS probes when wardynd serves its own TLS (wardyn.nativeTLS). An optional valueFrom on the entry
+that wins for WARDYN_TLS_CERT or WARDYN_TLS_KEY (the last extraEnv entry, by $xeLast) is refused: a missing key would
+resolve empty in the pod yet read as set here. An earlier entry it replaces never reaches the pod and is not checked.
 */ -}}
-{{- $tlsEff := dict -}}
-{{- range $k, $v := .Values.env }}{{ $_ := set $tlsEff $k (toString $v) }}{{ end -}}
-{{- range .Values.extraEnv }}{{ if hasKey . "valueFrom" }}{{ $_ := set $tlsEff (.name | toString) "<valueFrom>" }}{{ else }}{{ $_ := set $tlsEff (.name | toString) (toString (.value | default "")) }}{{ end }}{{ end -}}
 {{- range $i, $e := .Values.extraEnv -}}
 {{- $n := $e.name | toString -}}
 {{- if and (has $n (list "WARDYN_TLS_CERT" "WARDYN_TLS_KEY")) (eq (get $xeLast $n) $i) (hasKey $e "valueFrom") -}}
@@ -150,7 +143,7 @@ terminating ingress (WARDYN_TLS_TERMINATED) the listener stays plain HTTP and th
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- $nativeTLS := and (ne (get $tlsEff "WARDYN_TLS_CERT") "") (ne (get $tlsEff "WARDYN_TLS_KEY") "") -}}
+{{- $nativeTLS := include "wardyn.nativeTLS" . -}}
 {{- if hasKey $eff "WARDYN_HA" -}}
 {{- fail "wardyn: WARDYN_HA is set through env or extraEnv. Do not set it by hand: the chart's multi-replica guards read ha.enabled, so a hand-set WARDYN_HA would lift the daemon's single-instance lock without them. Set ha.enabled=true instead." -}}
 {{- end -}}
@@ -286,9 +279,9 @@ spec:
       # serviceAccount.create=false points at an SA whose own automount default
       # is true, and the pod-level field wins over the SA-level one.
       automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
-      # `default 85` carries a --reuse-values upgrade from a chart that had no
-      # such value; see values.yaml for why 85.
-      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 85 }}
+      # Never below 85, whatever a --reuse-values upgrade carries over; see
+      # values.yaml for why 85. NOTES.txt says when a set value was raised.
+      terminationGracePeriodSeconds: {{ max 85 (int .Values.terminationGracePeriodSeconds) }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- with .Values.image.pullSecrets }}

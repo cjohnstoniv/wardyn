@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -224,6 +226,46 @@ func TestRunApprovalSweeper_ReportsNothingWhenNoReauthExpires(t *testing.T) {
 	runApprovalSweeper(ctx, st, 5*time.Millisecond, time.Hour, counter, nil)
 	if got := counter.total(); got != 0 {
 		t.Errorf("the sweep reported %d re-auth expiries with none present", got)
+	}
+}
+
+// wedgedRowStore never expires the row wedged.
+type wedgedRowStore struct {
+	*sweepStore
+	wedged uuid.UUID
+}
+
+func (s wedgedRowStore) DecideApproval(ctx context.Context, id uuid.UUID, d types.ApprovalDecision) (types.ApprovalRequest, error) {
+	if id == s.wedged {
+		return types.ApprovalRequest{}, errors.New("row is wedged")
+	}
+	return s.sweepStore.DecideApproval(ctx, id, d)
+}
+
+// A row that cannot be expired is counted and does not fail the tick: the others expire, and the sweep's health
+// records a success (#4840).
+func TestApprovalSweepTick_OneWedgedRowIsNotAFailedSweep(t *testing.T) {
+	stale := func() types.ApprovalRequest {
+		return types.ApprovalRequest{ID: uuid.New(), RunID: uuid.New(), Kind: types.ApprovalEgressDomain,
+			State: types.ApprovalPending, RequestedAt: time.Now().UTC().Add(-48 * time.Hour),
+			RequestedScope: json.RawMessage(`{"host":"example.com"}`)}
+	}
+	wedged, healthy := stale(), stale()
+	st := wedgedRowStore{sweepStore: &sweepStore{rows: []types.ApprovalRequest{wedged, healthy}}, wedged: wedged.ID}
+	before := approval.ExpireRowFailures()
+	if err := approvalSweepTick(context.Background(), st, time.Hour, nil); err != nil {
+		t.Fatalf("tick = %v, want a finished sweep", err)
+	}
+	if got := st.stateOf(healthy.ID); got != types.ApprovalExpired {
+		t.Errorf("the healthy row is %s, want EXPIRED", got)
+	}
+	if got := approval.ExpireRowFailures() - before; got != 1 {
+		t.Errorf("row failures counted = %d, want 1", got)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := approvalSweepTick(ended, st, time.Hour, nil); err == nil {
+		t.Error("a tick whose context ended reads as finished")
 	}
 }
 

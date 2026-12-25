@@ -37,6 +37,7 @@ From the SDK, `client.UploadRunInput` and `CreateRunRequest.Inputs`. From the CL
 | Limit | Value |
 |---|---|
 | One input | 8 MiB |
+| Upload time, on the server | 60 seconds with no byte arriving, 572 seconds in all (`408` `request_body_timeout`). The CLI waits 10 minutes |
 | Inputs per run | 4, and 16 MiB together |
 | Unbound per person | 32, and 64 MiB together (`429` `run_input_quota`) |
 | Unbound life | 1 hour |

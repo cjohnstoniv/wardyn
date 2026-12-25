@@ -221,6 +221,7 @@ func (s *Server) localAdmittedPlan(r *http.Request, req createRunRequest,
 	p.RequireManagedDevice = requiresManagedDevice(sc)
 	p.MachineKind, p.MachineKindDenials = types.MachineKind(req.MachineKind).Normalize(), machineKindDenialsOf(sc)
 	p.MacOSHostGateLater = true // macOSHostGate, in the capability step, answers a macOS VM off a managed Mac
+	p.PostureLater = true       // no runner is chosen yet: classifyLocalDispatch judges the posture of the one the run gets
 	// A bound folder's runner is the run's too (kindTargets holds the run to it).
 	mountRunner, refusal := boundMountsRunner(p.Spec.Mounts)
 	if refusal != nil {

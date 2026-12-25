@@ -10,7 +10,7 @@ image:
   # :sha-<7> (publish-image.yml); every vX.Y.Z release tag → the bare semver
   # (release.yml, matching .Chart.AppVersion). The empty tag below resolves to
   # .Chart.AppVersion — available on ghcr once that version's tag has been
-  # pushed (a maintainer dispatch with extra_tag backfills older releases).
+  # pushed.
   # Until then, or with a private registry: --set image.tag=latest, or build +
   # push your own (README.md "Build and push wardynd" has the exact commands).
   repository: ghcr.io/cjohnstoniv/wardynd
@@ -66,7 +66,7 @@ ha:
 #
 # /readyz adds a 3-second Postgres ping and takes the pod out of the Service while
 # it fails. It was added in 0.6, and the empty
-# image.tag above resolves to .Chart.AppVersion, which is 0.12.0 — so the default
+# image.tag above resolves to .Chart.AppVersion, which is 0.12.1 — so the default
 # image serves it. An image.tag PINNED at or below 0.5.0 does not: a probe set to
 # /readyz there 404s forever and the rollout hangs. `helm upgrade --reuse-values`
 # keeps the previous release's path, /readyz for a release installed before 0.10.4.
@@ -700,8 +700,8 @@ k8s:
   # anything of the run starts. Needs Tetragon (its CRD) on the cluster, which the chart does not install, and
   # groundtruth.k8s.enabled, so what it enforces is recorded. The runner Role then grants create on
   # tracingpoliciesnamespaced.cilium.io. Tested on Kubernetes 1.37.0 with Tetragon v1.8.0, amd64 nodes only; the loss
-  # guarantee assumes nodes keep ptrace from the agent (kernel.yama.ptrace_scope 1 or above, no CAP_SYS_PTRACE): leave
-  # it off where that cannot be verified. See docs/operations/kubernetes-kernel-enforce.md.
+  # guarantee assumes the agent never holds CAP_SYS_PTRACE (Wardyn drops it): leave it off where that cannot be
+  # verified. See docs/operations/kubernetes-kernel-enforce.md.
   kernelEnforce:
     enabled: false
   # MCP servers that start from a command (transport: stdio), each in a sandbox of its own (WARDYN_MCP_OWN_SANDBOX).
@@ -745,7 +745,7 @@ k8s:
   # into the manifest when this is empty, and it is the same class of leak as the
   # default-ServiceAccount binding the chart already refuses outright.
   # Empty also means run pods sit in the same namespace as wardynd, which is why
-  # the control-plane NetworkPolicy withholds ssh/uiSandbox from wardyn.managed
+  # the control-plane NetworkPolicy withholds http/ssh/uiSandbox from wardyn.managed
   # pods (see networkPolicy.ingress.from).
   runsNamespace: ""
   # Accept the ceiling above. k8s.enabled with an EMPTY runsNamespace, or one naming the release namespace, is refused
@@ -1054,19 +1054,18 @@ networkPolicy:
     # NEVER applied to service.internalPort: the proxy-facing TLS listener has
     # its own rule (this namespace + k8s.runsNamespace), so a peer you add here
     # for the console cannot reach the port credentials are resolved on.
-    # Empty => `podSelector: {}`, i.e. all pods in THIS namespace only; add peers
-    # (e.g. your ingress controller's namespace) to widen. Do NOT widen with a
+    # Empty => all pods in THIS namespace except run pods (labelled
+    # wardyn.managed); add peers (e.g. your ingress controller's namespace) to widen. Do NOT widen with a
     # bare `namespaceSelector: {}` — that means ALL namespaces, not this one.
     #
-    # ssh.enabled / uiSandbox.enabled get a SECOND rule from this same list,
-    # with one rewrite: a bare `podSelector: {}` entry (the "keep the default
-    # same-namespace peer and add mine" idiom) becomes "every pod in this
-    # namespace EXCEPT ones labelled wardyn.managed". SSH and the UI-sandbox
-    # gateway are operator/human surfaces, and with k8s.runsNamespace empty (the
-    # default) a run's agent pod and proxy sidecar are in THIS namespace — so
-    # without that rewrite the catch-all peer hands them both ports. Every other
-    # peer shape you write (ipBlock, namespaceSelector, a podSelector with
-    # labels) is passed through untouched to both rules.
+    # ssh.enabled / uiSandbox.enabled add their ports for this same list. A bare
+    # `podSelector: {}` entry (the "keep the default same-namespace peer and add
+    # mine" idiom) becomes the default: every pod in this namespace EXCEPT ones
+    # labelled wardyn.managed. The console, SSH and the UI-sandbox gateway are
+    # operator/human surfaces, and under k8s.allowRunsInReleaseNamespace a run's
+    # agent pod and proxy sidecar are in THIS namespace; the proxy uses
+    # service.internalPort only. Every other peer shape you write (ipBlock,
+    # namespaceSelector, a podSelector with labels) is passed through untouched.
     from: []
   egress:
     # Additional NetworkPolicy egress rules (e.g. OIDC issuer, SIEM webhooks).
@@ -1092,6 +1091,9 @@ metrics:
     labels: {}
     # Scrape interval (e.g. "30s"). Unset: the Prometheus default applies.
     interval: ""
+    # With wardynd's own TLS (WARDYN_TLS_CERT and WARDYN_TLS_KEY) the scrape uses HTTPS,
+    # and this is the endpoint's tlsConfig: what verifies that certificate (ca, serverName).
+    tlsConfig: {}
   # Opt-in dedicated listener (WARDYN_METRICS_LISTEN) that serves ONLY
   # GET /metrics, in plain HTTP, with NO credential, for a stock Prometheus that
   # scrapes without a bearer token. Off by default. /metrics on the console port
@@ -1126,9 +1128,8 @@ podAnnotations: {}
 # waits for (a run launch, a superseded sign-in's teardown and revokes: up to 50s), then
 # the audit sinks' final flush (the webhook sink's own timeout: 15s). The
 # Kubernetes default of 30s can SIGKILL a teardown mid-KillSandbox, leaving
-# the run KILLED with its sandbox still up and no run.kill row. Keep it at 85
-# or above. 0 is not supported: the template's `| default` treats an explicit
-# 0 the same as unset and falls back to the chart default.
+# the run KILLED with its sandbox still up and no run.kill row. The chart
+# raises any lower value to 85, and the install notes say so (0 counts as unset).
 terminationGracePeriodSeconds: 85
 
 # Pod-level security context. distroless:nonroot runs as uid/gid 65532.

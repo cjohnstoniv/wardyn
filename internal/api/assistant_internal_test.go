@@ -54,6 +54,8 @@ func TestAssistantInternalRefusals(t *testing.T) {
 		"records":         `{"session_id":"` + s.ID.String() + `","kind":"state","payload":{"state":"records","records":[]}}`,
 		"a reset":         `{"session_id":"` + s.ID.String() + `","kind":"state","payload":{"turn":"reset"}}`,
 		"a server kind":   `{"session_id":"` + s.ID.String() + `","kind":"` + types.AssistantEventToolRecord + `","payload":{"name":"read"}}`,
+		"Records":         `{"session_id":"` + s.ID.String() + `","kind":"state","payload":{"State":"records","Records":[]}}`,
+		"a Turn reset":    `{"session_id":"` + s.ID.String() + `","kind":"state","payload":{"Turn":"reset"}}`,
 		"records on text": `{"session_id":"` + s.ID.String() + `","kind":"text","payload":{"text":"hi","records":[]}}`,
 	} {
 		if w := post(body); w.Code != http.StatusBadRequest {

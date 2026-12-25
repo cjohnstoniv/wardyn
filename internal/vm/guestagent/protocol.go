@@ -42,8 +42,8 @@ func agentHTTP2Config() *http.HTTP2Config {
 		MaxReceiveBufferPerConnection: streams * perStream}
 }
 
-// newAgentServer is the guest agent's HTTP server for h: cleartext HTTP/2 with agentHTTP2Config's windows. ServePort
-// and the test rigs build theirs here, so a test of the windows runs the server the port serves.
+// newAgentServer is the guest agent's HTTP server for h: cleartext HTTP/2 with agentHTTP2Config's windows. ServePort,
+// a macOS guest's sessions and the test rigs build theirs here, so a test of the windows runs the server they serve.
 func newAgentServer(h http.Handler) *http.Server {
 	var protocols http.Protocols
 	protocols.SetUnencryptedHTTP2(true)

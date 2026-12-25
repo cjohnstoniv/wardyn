@@ -202,6 +202,21 @@ func (r *execNeverStartedRunner) stopCount() int {
 	return r.stops
 }
 
+// A kept run whose agent never started keeps its files: the watcher neither moves it nor stops its sandbox.
+func TestStartCompletionWatcher_ExecNeverStartedLeavesAKeptRun(t *testing.T) {
+	run := newFinalizeRun()
+	lost := time.Now()
+	run.LostAt = &lost
+	st := &dispatchTestStore{run: run, state: types.RunRunning}
+	rn := &execNeverStartedRunner{fakeRunner: &fakeRunner{}}
+	srv := newFinalizeTailServer(t, st, &raceBroker{}, rn, &syncAudit{})
+	srv.startCompletionWatcher(run.ID, "ref-never-started", "exec-1")
+	time.Sleep(200 * time.Millisecond) // the watcher's goroutine reports to nobody
+	if got := st.State(); got != types.RunRunning || rn.stopCount() != 0 {
+		t.Errorf("state %q with %d sandbox stops, want RUNNING and none", got, rn.stopCount())
+	}
+}
+
 // TestStartCompletionWatcher_ExecNeverStartedFailsRunDirectly: a Wait error
 // wrapping runner.ErrExecNeverStarted is proof the
 // agent exec will never reach a terminal state on its own — it must NOT be

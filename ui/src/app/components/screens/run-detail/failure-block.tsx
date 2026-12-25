@@ -197,8 +197,8 @@ function heldLines(held: HeldCredentials | undefined): string[] {
     );
 }
 
-// A run its runner's revocation ended KILLED (RN-Q29): no operator killed it. The org revoked its credentials
-// at once and can no longer reach the computer, which stops the run's network itself, now if it was connected
+// A run its runner's revocation ended KILLED (RN-Q29): no operator killed it. Its credentials stop at once,
+// and the org can no longer reach the computer, which stops the run's network itself, now if it was connected
 // and when it next connects if not. What the run wrote stays there, and only the computer's owner can clear
 // it, so the list says that, and where to read who revoked the runner.
 function revokedRunnerCopy(online: boolean, name: string): EndingCopy {
@@ -218,7 +218,7 @@ function killedCopy(
   otherStop = false,
   confirmReadFailed = false,
 ): EndingCopy {
-  // The stop waits in the offline runner's queue: credentials are gone, the sandbox is not yet.
+  // The stop waits in the offline runner's queue: no more credentials are issued, the sandbox is not gone yet.
   if (evidence === "queued") {
     return {
       happened: (elapsed) => LOCAL_RUN.KILL_QUEUED(elapsed, runner),

@@ -17,7 +17,7 @@ import (
 )
 
 // closeStaleApprovals is the fake service with CloseStale: it answers closed, or err, and counts its calls and keeps
-// the last closer it was given.
+// the last closer and reason it was given.
 type closeStaleApprovals struct {
 	*fakeApprovals
 	closed types.ApprovalRequest
@@ -25,11 +25,12 @@ type closeStaleApprovals struct {
 	calls  int
 	byType types.ActorType
 	by     string
+	reason string
 }
 
-func (c *closeStaleApprovals) CloseStale(_ context.Context, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
+func (c *closeStaleApprovals) CloseStale(_ context.Context, id uuid.UUID, byType types.ActorType, by, reason string) (types.ApprovalRequest, error) {
 	c.calls++
-	c.byType, c.by = byType, by
+	c.byType, c.by, c.reason = byType, by, reason
 	if c.err != nil {
 		return types.ApprovalRequest{}, c.err
 	}
@@ -63,6 +64,9 @@ func TestCloseStaleRoute(t *testing.T) {
 	}
 	if closer.byType != types.ActorSystem || closer.by != adminTokenPrincipal {
 		t.Errorf("closer = %s/%s; want the admin token's actor, as its deny has", closer.byType, closer.by)
+	}
+	if closer.reason != "closed" {
+		t.Errorf("reason = %q; want the one the caller typed", closer.reason)
 	}
 
 	current := &closeStaleApprovals{fakeApprovals: fa, err: types.ErrApprovalPolicyCurrent}
@@ -134,7 +138,7 @@ type closeStaleOver struct {
 	by     string
 }
 
-func (c *closeStaleOver) CloseStale(_ context.Context, _ uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
+func (c *closeStaleOver) CloseStale(_ context.Context, _ uuid.UUID, byType types.ActorType, by, _ string) (types.ApprovalRequest, error) {
 	c.byType, c.by = byType, by
 	return c.closed, nil
 }

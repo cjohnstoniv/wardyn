@@ -172,9 +172,28 @@ func (d *Driver) SnapshotSandbox(ctx context.Context, ref string, req runner.Sna
 	return runner.SnapshotCut{ID: p.id, CutStart: p.cutStart, CutEnd: p.cutEnd}, nil
 }
 
+// vmSnapSteps names a snapshot's one-shot steps, as vmPrepName takes them.
+var vmSnapSteps = []string{"snap", "flatten"}
+
+// removeSnapSteps removes the step containers a runner lost during a snapshot left: each holds a name the next
+// snapshot of this run needs, and may still write to the target clearLeftovers clears.
+func (d *Driver) removeSnapSteps(ctx context.Context, runID uuid.UUID) error {
+	var errs []error
+	for _, what := range vmSnapSteps {
+		name := vmPrepName(runID, what)
+		if _, err := d.cli.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true}); err != nil && !isNotFound(err) {
+			errs = append(errs, fmt.Errorf("docker: remove %s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // cutSnapshot makes the empty target, freezes the guest's filesystems, starts the copy and thaws them.
 func (d *Driver) cutSnapshot(ctx context.Context, ref string, v *vmRun, id uuid.UUID) (*pendingSnap, error) {
 	vc := d.vmConfig()
+	if err := d.removeSnapSteps(ctx, v.runID); err != nil {
+		return nil, err
+	}
 	if err := d.clearLeftovers(ctx, v.runID, false); err != nil {
 		return nil, err
 	}

@@ -253,7 +253,7 @@ describe("MemberGettingStarted", () => {
     await screen.findByRole("heading", { name: "Approvals you can decide" });
     const hint = await screen.findByText(/You decide —/);
     expect(hint.textContent).not.toMatch(/always/i);
-    expect(hint.textContent).toMatch(/stay with your admin/);
+    expect(hint.textContent).toMatch(/credential and most tool-call approvals, stay with your admin/);
   });
 
   it("a redacted has_runs:true with an EMPTY own-runs list does NOT mark 'Your first run' done", async () => {

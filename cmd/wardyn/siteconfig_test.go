@@ -660,6 +660,22 @@ func TestSiteConfigSet_WarnsTheRecordingLevelWasNotApplied(t *testing.T) {
 	}
 }
 
+// The SDK sends the document without the assistant block, and `set` says so only when the file's block is not the
+// stored one.
+func TestSiteConfigSet_WarnsTheAssistantSettingsWereNotApplied(t *testing.T) {
+	var got types.SiteConfig
+	_, stderr, err := runSiteConfigSet(t, applyServer(t, &got).URL, `{"assistant":{"compose":true}}`)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got.Assistant != nil || !strings.Contains(stderr, "assistant settings in this file were not applied") {
+		t.Errorf("wire body = %+v, stderr = %q; want no assistant block and a warning", got, stderr)
+	}
+	if _, quiet, err := runSiteConfigSet(t, applyServer(t, &got).URL, `{"assistant":{"compose":false}}`); err != nil || strings.Contains(quiet, "assistant settings") {
+		t.Errorf("apply of the all-off block onto none stored: %v, stderr = %q; want silence", err, quiet)
+	}
+}
+
 // TestSiteConfigFieldsAfter066MatchesServer pins #2325: the CLI's copy of the
 // carry-forward list had drifted to 4 keys against the server's 10, so `set`
 // printed no "left as the server already has it" note for the other six. The

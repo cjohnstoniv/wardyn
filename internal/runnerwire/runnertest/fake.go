@@ -49,6 +49,8 @@ type Fake struct {
 	FencedPause bool
 	// EndErr, when set, is what EndSandbox answers, as an end that failed on the runner.
 	EndErr error
+	// StartErr, when set, is what StartSandbox answers, and nothing starts.
+	StartErr error
 	// KillErr, when set, is what KillSandbox answers, and the sandbox stays.
 	KillErr error
 	// PolicyGens is the policy generation of each fence-aware stop_proxy, end and replace_proxy the fake was
@@ -312,11 +314,16 @@ func (f *Fake) notePause(gen int64) bool {
 }
 
 func (f *Fake) StartSandbox(_ context.Context, ref string) error {
-	f.note("start", ref)
 	f.mu.Lock()
-	delete(f.StoppedRef, ref)
+	err := f.StartErr
+	if err == nil {
+		delete(f.StoppedRef, ref)
+	}
 	f.mu.Unlock()
-	return nil
+	if err == nil {
+		f.note("start", ref)
+	}
+	return err
 }
 
 func (f *Fake) CanReplaceProxy(_ context.Context, ref string) error {

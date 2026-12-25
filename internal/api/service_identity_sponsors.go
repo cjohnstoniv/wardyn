@@ -254,6 +254,7 @@ func (s *Server) handleRemoveServiceSponsor(w http.ResponseWriter, r *http.Reque
 	if writeServiceSponsorError(w, r, err) {
 		return
 	}
+	s.sponsorsChanged()
 	after := removal.After
 	ended, left, runsErr := s.endRunsOfRemovedSponsor(r, after, person)
 	stateErr := s.withServiceState(r, &after)

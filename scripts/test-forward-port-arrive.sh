@@ -568,13 +568,16 @@ want4 0 "a tag merged on a sub-train is no tag merge" 0 both "$T4S"
 want4 0 "the base has no helper: skipped with a warning" 0 both "$T4H" "$BASE4H"
 hasin "::warning::neither" "no helper"
 
-# a v0.11.N tag merge is listed like a v0.10.N one
-git checkout -q rel; printf '0.11.1\n' >VERSION; commit "release: 0.11.1"; git tag -a -m v0.11.1 v0.11.1
-git checkout -q -b train4v "$B4"; tm4 v0.11.1; T4V="$(head_sha)"
+# a tag of any v0.N line is listed like a v0.10.N one
+T4V=()
+for v in 0.11.1 0.12.1 0.20.0; do
+  git checkout -q rel; printf '%s\n' "$v" >VERSION; commit "release: $v"; git tag -a -m "v$v" "v$v"
+  git checkout -q -b "train4-$v" "$B4"; tm4 "v$v"; h="$(head_sha)"; T4V+=("$h")
+  rc=0; "$ARRIVE" --tag-merges "$B4" "$h" >"$out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] && grep -qxF "$h"$'\t'"v$v" "$out" && grep -qxF '# end 1' "$out" || fail "--tag-merges did not list the v$v tag merge: exit $rc: $(cat "$out")"
+done
 git checkout -q main
-rc=0; (cd "$CI4" && git checkout -q --detach "$T4V" && "$ARRIVE" --tag-merges "$B4" "$T4V") >"$out" 2>&1 || rc=$?
-[ "$rc" = 0 ] && grep -qxF "$(git rev-parse "$T4V")"$'\tv0.11.1' "$out" && grep -qxF '# end 1' "$out" || fail "--tag-merges did not list the v0.11.1 tag merge: exit $rc: $(cat "$out")"
-echo "ok: --tag-merges lists a v0.11.N tag merge"
+echo "ok: --tag-merges lists a tag merge of any v0.N line"
 
 # the list of tag merges: a failing git leaves nothing on stdout, and the step stops before it runs go
 mkshim 'case "$1" in rev-list) exit 128 ;; esac'
@@ -594,7 +597,7 @@ want4 1 "a helper cut down to exit 0 lists nothing" 0 both "$T4T" "$BASE4T"
 hasin "did not end with '# end 0'" "truncated helper"
 
 # the same list as the dco step's own loop
-for h in "$T4A" "$T4B" "$T4N" "$T4S"; do
+for h in "$T4A" "$T4B" "$T4N" "$T4S" "${T4V[@]}"; do
   git checkout -q --detach "$h"
   mine="$("$ARRIVE" --tag-merges "$B4" "$h" | { grep -v '^# end ' || true; } | tr '\t' ' ')"
   rm -rf "$TMP/rt3"; mkdir -p "$TMP/rt3"
@@ -602,7 +605,7 @@ for h in "$T4A" "$T4B" "$T4N" "$T4S"; do
   theirs="$(sed -n 's/^tag merge \([0-9a-f]*\) (v\(.*\)) on .*/\1 v\2/p' "$out")"
   [ "$mine" = "$theirs" ] || fail "the tag merges differ between the helper and the dco step on $h: '$mine' vs '$theirs'"
 done
-echo "ok: --tag-merges lists the same tag merges as the dco step (none, one, two, a side-train tag)"
+echo "ok: --tag-merges lists the same tag merges as the dco step (none, one, two, a side-train tag, later v0.N lines)"
 cd "$REPO"
 
 # ---- a tag that changes 720 of 800 files: the run stays inside a minute

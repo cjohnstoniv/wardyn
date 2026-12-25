@@ -18,7 +18,7 @@ func TestMacOSStartTokens(t *testing.T) {
 			t.Errorf("%q is a start failure", r)
 		}
 	}
-	if got, want := MacOSDiskShortMessage(85<<30+5, 40<<30), "macos: MacOSDiskShort: 85 GB reserved, 40 GB free"; got != want {
+	if got, want := MacOSDiskShortMessage(119<<30+1<<29, 119<<30+1<<28), "macos: MacOSDiskShort: 120 GB reserved, 119 GB free"; got != want {
 		t.Errorf("disk short = %q, want %q", got, want)
 	}
 	if got, want := MacOSDiskShortMessage(85<<30, -1), "macos: MacOSDiskShort: 85 GB reserved, 0 GB free"; got != want {

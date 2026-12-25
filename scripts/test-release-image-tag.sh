@@ -87,7 +87,7 @@ runbase true
 [ "$(cat "$WORK/out")" = "ref=ghcr.io/cjohnstoniv/agent-base:latest" ] || fail "dry run base ref: $(cat "$WORK/out")"
 ! grep -q cosign "$WORK/stublog" || fail "a dry run verified a signature it cannot have"
 
-# publish-image.yml: :latest moves forward only, and extra_tag never writes a v* tag.
+# publish-image.yml: :latest moves forward only, and a branch run never writes a release tag.
 PI="$ROOT/.github/workflows/publish-image.yml"
 awk '
   /^      - name: Compute image tags$/ { want = 1; next }
@@ -106,47 +106,35 @@ STUB
 chmod +x "$WORK/stub/git"
 sha=1111111111111111111111111111111111111111
 newer=2222222222222222222222222222222222222222
-runtags() { # TIP EXTRA_TAG [REF_TYPE] -> sets out, rc
+runtags() { # TIP [REF_TYPE] -> sets out, rc
   out="$WORK/out"; : >"$out"; rc=0
-  PATH="$WORK/stub:$PATH" TIP="$1" EXTRA_TAG="$2" REF_TYPE="${3:-branch}" REF_NAME="${REFN:-main}" SHA="$sha" GITHUB_OUTPUT="$out" bash "$WORK/tags.sh" >"$WORK/stdout" 2>&1 || rc=$?
+  PATH="$WORK/stub:$PATH" TIP="$1" REF_TYPE="${2:-branch}" REF_NAME="${REFN:-main}" SHA="$sha" GITHUB_OUTPUT="$out" bash "$WORK/tags.sh" >"$WORK/stdout" 2>&1 || rc=$?
 }
-runtags "$sha" ""
+runtags "$sha"
 [ "$rc" -eq 0 ] && grep -q 'wardynd:latest$' "$out" || fail "main's tip did not get :latest (rc $rc): $(cat "$WORK/stdout")"
-runtags "$newer" ""
+runtags "$newer"
 [ "$rc" -eq 0 ] || fail "a stale commit failed the step instead of skipping :latest (rc $rc)"
 ! grep -q 'wardynd:latest$' "$out" || fail "a commit that is not main's tip was given :latest"
 grep -q "wardynd:sha-1111111$" "$out" || fail "the sha tag was dropped for a stale commit"
-runtags "" ""
+runtags ""
 [ "$rc" -ne 0 ] || fail "an unreadable main tip still published"
-# extra_tag is an allow-list (0.0.x to 0.4.x). Every other spelling is refused, whatever the ref.
-for bad in 0.10.0 0.10.0-rc.18 0.5.0 v0.4.4 latest sha-1111111 main "x y"; do
-  runtags "$sha" "$bad"
-  [ "$rc" -ne 0 ] || fail "extra_tag='$bad' was accepted"
-done
-# `latest` on a stale (non-tip) ref is refused as an extra_tag, not just skipped as the computed tag.
-runtags "$newer" latest
-[ "$rc" -ne 0 ] || fail "extra_tag=latest on a ref that is not main's tip was accepted"
-runtags "$newer" 0.10.0
-[ "$rc" -ne 0 ] || fail "extra_tag=0.10.0 on a stale ref was accepted"
-for ok in 0.4.4 0.0.1 0.3.12; do
-  runtags "$sha" "$ok"
-  [ "$rc" -eq 0 ] && grep -q "wardynd:$ok\$" "$out" || fail "the $ok backfill tag was refused (rc $rc): $(cat "$WORK/stdout")"
-done
+# A dispatch takes no input, so a run on a branch has no way to name another tag.
+[ "$(yq -r '.on.workflow_dispatch.inputs // {} | length' "$PI")" -eq 0 ] || fail "publish-image.yml's dispatch takes an input: a branch run could publish current code under a release tag"
 # A tag ref: only a 0.0.x to 0.4.x one publishes; release.yml owns the rest (v0.10.0, v0.10.0-rc.18 would write 0.10.0 / 0.10.0-rc.18).
 for badref in v0.10.0 v0.10.0-rc.18 v0.5.1 v1.0.0 nightly; do
-  REFN="$badref" runtags "$sha" "" tag
+  REFN="$badref" runtags "$sha" tag
   [ "$rc" -ne 0 ] || fail "tag ref $badref was published by publish-image.yml"
   ! grep -q . "$out" || fail "tag ref $badref wrote tags before refusing: $(cat "$out")"
 done
-REFN=v0.4.4 runtags "$sha" "" tag
+REFN=v0.4.4 runtags "$sha" tag
 [ "$rc" -eq 0 ] && grep -q 'wardynd:0.4.4$' "$out" || fail "tag ref v0.4.4 was refused (rc $rc)"
 ! grep -q 'wardynd:latest$' "$out" || fail "a tag ref was given :latest"
 
 # The per-commit image carries the commit it was built from: the tags step outputs it (empty on a tag ref, which keeps
 # the bare version), the build passes it as the REVISION build arg, and a later step runs the pushed image and checks it.
-runtags "$sha" ""
+runtags "$sha"
 grep -qx "revision=$sha" "$out" || fail "a branch build did not output revision=$sha: $(cat "$out")"
-REFN=v0.4.4 runtags "$sha" "" tag
+REFN=v0.4.4 runtags "$sha" tag
 grep -qx 'revision=' "$out" || fail "a tag ref did not output an empty revision: $(cat "$out")"
 grep -Eq '^            REVISION=\$\{\{ steps\.tags\.outputs\.revision \}\}$' "$PI" || fail "publish-image.yml does not pass REVISION from the tags step to the build"
 grep -q '^      - name: Check the image reports its revision$' "$PI" || fail "publish-image.yml has no step that checks the built image's revision"
@@ -161,7 +149,7 @@ grep -q 'run_in_image /host/wardyn-linux-amd64' "$PI" || fail "the image check d
 # pushes by digest under no name. The sign and retag steps' own scripts run here with docker and cosign stubbed: the
 # signature goes on the built digest, each name is then pointed at that digest and read back, and a failed signature,
 # a failed copy or a name that resolves to another digest fails the step.
-runtags "$sha" ""
+runtags "$sha"
 names="$(awk '/^tags<<TAGEOF$/ { on = 1; next } /^TAGEOF$/ { on = 0 } on' "$out")"
 [ "$names" = "ghcr.io/cjohnstoniv/wardynd:sha-1111111
 ghcr.io/cjohnstoniv/wardynd:latest" ] || fail "the tags step does not list the per-commit tag and then :latest for main's tip: $(cat "$out")"
@@ -228,6 +216,96 @@ pub retag.sh CREATE_FAIL=1
 [ "$rc" -ne 0 ] || fail "the retag step carried on past a failed copy"
 pub retag.sh INSPECT_DIGEST=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 [ "$rc" -ne 0 ] || fail "the retag step accepted a name that resolves to another digest"
+
+# release.yml names an image last, on both paths: the build or the copy goes in by digest under no name, and the release
+# tag is written only after the signature, the SBOM attestation, the provenance and the SBOM upload. A tag that is
+# already there is never moved. The steps' own scripts run here against a stub registry, one file per tag.
+mkdir -p "$WORK/rel" "$WORK/reg"
+cat >"$WORK/rel/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >>"$STUBLOG"
+case "$3" in
+  create) [ -z "${CREATE_FAIL:-}" ] || exit 1; echo "${6##*@}" >"$REG/$(tr "/:" "__" <<<"$5")" ;;
+  inspect)
+    f="$REG/$(tr '/:' '__' <<<"$4")"
+    [ -z "${READ_FAIL:-}" ] || { echo "ERROR: $4: unexpected status: 503" >&2; exit 1; }
+    [ -f "$f" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
+    cat "$f" ;;
+esac
+STUB
+cp "$WORK/pub/cosign" "$WORK/rel/cosign"
+chmod +x "$WORK/rel/docker"
+other=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+xtag=ghcr.io/cjohnstoniv/x:1.2.3
+reg() { echo "$REGDIR/$(tr '/:' '__' <<<"$1")"; } # the stub registry's file for a tag
+REGDIR="$WORK/reg"
+rel() { # SCRIPT [VAR=value...]: runs one step's script from the repository root against the stub registry -> sets rc
+  local s="$1"; shift
+  : >"$WORK/publog"; : >"$WORK/out"; rc=0
+  (cd "$ROOT" && env PATH="$WORK/rel:$PATH" STUBLOG="$WORK/publog" REG="$REGDIR" GITHUB_OUTPUT="$WORK/out" \
+    GITHUB_WORKFLOW_REF=cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v1.2.3 GITHUB_SHA="$sha" "$@" \
+    bash -e "$WORK/$s") >"$WORK/pubout" 2>&1 || rc=$?
+}
+relstep() { J="$1" N="$2" yq -r '.jobs[strenv(J)].steps[] | select(.name == strenv(N)) | .run' "$WF"; }
+OUTPUTS="\${{ inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v') && format('type=image,name=ghcr.io/cjohnstoniv/{0},push-by-digest=true,name-canonical=true,push=true', matrix.name) || '' }}"
+for j in proxy-image agent-images images images-ui-sandbox images-ui-sandbox-signin; do
+  bw="$(J="$j" yq -r '.jobs[strenv(J)].steps[] | select(.id == "build") | .with' "$WF")"
+  ! grep -Eq '^(tags|push):' <<<"$bw" || fail "release.yml's $j pushes its image under a tag before it is signed: $bw"
+  [ "$(yq -r '.outputs' <<<"$bw")" = "$OUTPUTS" ] || fail "release.yml's $j does not push by digest under no name: $bw"
+  order="$(J="$j" yq -r '.jobs[strenv(J)].steps[] | .name // .id // "-"' "$WF" | sed -n '/^Build and push$/,$p' | grep -vE '^(List the pushed proxy|Assert the pushed digest)' | cut -d' ' -f1-3 | paste -sd'|')"
+  [ "$order" = 'Build and push|Keep the image|Sign the pushed|SBOM for the|Attest the SBOM|Attest build provenance|Upload the SBOM|Point the release' ] \
+    || fail "release.yml's $j must build, sign, attest, upload the SBOM, then tag, with nothing after it; got: $order"
+  # Everything after the Keep step works on the digest that step chose, so the SBOM and the signature are the tagged image's.
+  uses="$(J="$j" yq -o=json '.jobs[strenv(J)].steps' "$WF" | grep -c 'steps\.build\.outputs\.digest' || true)"
+  [ "$uses" -eq 1 ] || fail "release.yml's $j reads the build's digest in $uses steps, want only the Keep step"
+  relstep "$j" 'Keep the image the release tag already names' >"$WORK/rel-keep.sh"
+  relstep "$j" 'Point the release tag at the signed image' >"$WORK/rel-tag.sh"
+  rm -f "$REGDIR"/*
+  rel rel-keep.sh TAG="$xtag" BUILT="$digest"
+  [ "$rc" -eq 0 ] && [ "$(cat "$WORK/out")" = "digest=$digest" ] || fail "release.yml's $j does not go on with the built digest when there is no tag (rc $rc): $(cat "$WORK/pubout")"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest"
+  [ "$rc" -eq 0 ] && [ "$(cat "$(reg "$xtag")")" = "$digest" ] || fail "release.yml's $j did not point the tag at the signed digest (rc $rc): $(cat "$WORK/pubout")"
+  # A re-run built another digest: the published one is kept if this workflow signed it at this commit, else it stops.
+  rel rel-keep.sh TAG="$xtag" BUILT="$other"
+  [ "$rc" -eq 0 ] && [ "$(cat "$WORK/out")" = "digest=$digest" ] || fail "release.yml's $j re-run does not keep the published image (rc $rc): $(cat "$WORK/pubout")"
+  grep -qx "cosign verify ${xtag%:*}@$digest --certificate-identity https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v1.2.3 --certificate-github-workflow-sha $sha --certificate-oidc-issuer https://token.actions.githubusercontent.com" "$WORK/publog" \
+    || fail "release.yml's $j kept a published image without checking its signature: $(cat "$WORK/publog")"
+  rel rel-keep.sh TAG="$xtag" BUILT="$other" COSIGN_FAIL=1
+  [ "$rc" -ne 0 ] && [ ! -s "$WORK/out" ] || fail "release.yml's $j went on with a published image this workflow did not sign"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest"
+  [ "$rc" -eq 0 ] && ! grep -q 'imagetools create' "$WORK/publog" || fail "release.yml's $j wrote a tag that already names its digest (rc $rc)"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$other" IMAGE_REF="${xtag%:*}@$other"
+  [ "$rc" -ne 0 ] && [ "$(cat "$(reg "$xtag")")" = "$digest" ] || fail "release.yml's $j moved a published tag (rc $rc)"
+  rm -f "$REGDIR"/*
+  rel rel-keep.sh TAG="$xtag" BUILT="$digest" READ_FAIL=1
+  [ "$rc" -ne 0 ] || fail "release.yml's $j took an unreadable registry for a missing tag"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" READ_FAIL=1
+  [ "$rc" -ne 0 ] && [ ! -e "$(reg "$xtag")" ] || fail "release.yml's $j tagged past an unreadable registry"
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" CREATE_FAIL=1
+  [ "$rc" -ne 0 ] || fail "release.yml's $j tag step carried on past a failed copy"
+done
+# The promote path: one copy, by digest; one tag write, in the last step.
+[ "$(yq -r '.jobs.promote.steps[-1].name' "$WF")" = 'Point the release tags at the signed images' ] || fail "the promote job does not write the release tags last"
+[ "$(yq -r '.jobs.promote.steps[-2].name' "$WF")" = 'Upload the SBOMs for the release-assets job' ] || fail "the promote job does not upload the SBOMs before it writes the release tags"
+others="$(yq -r '.jobs.promote.steps | .[0:-1] | map(.run // "") | .[]' "$WF" | grep -v '^ *#')"
+! grep -qE 'RELEASE_TAG|imagetools create' <<<"$others" || fail "the promote job names a release tag before its last step"
+[ "$(grep 'cosign copy' <<<"$others" | sed 's/^ *//')" = 'cosign copy --force "ghcr.io/cjohnstoniv/staging/${NAME}@${DIGEST}" "$IMAGE_REF"' ] || fail "the promote job does not copy each image by digest alone"
+relstep promote 'Point the release tags at the signed images' >"$WORK/rel-promote.sh"
+images="$(yq -r '.jobs.promote.env.IMAGES' "$WF")"
+digests="$(yq -r '.[].name' <<<"$images" | jq -Rn --arg d "$digest" '[inputs | {(.): $d}] | add')"
+promote() { rel rel-promote.sh REF_NAME=v1.2.3 IMAGES="$images" DIGESTS="$digests" "$@"; }
+rm -f "$REGDIR"/*
+promote
+[ "$rc" -eq 0 ] && [ "$(cat "$REGDIR"/* | grep -cx "$digest")" -eq 10 ] || fail "the promote job did not write ten release tags (rc $rc): $(cat "$WORK/pubout")"
+promote
+[ "$rc" -eq 0 ] && ! grep -q 'imagetools create' "$WORK/publog" || fail "a promote re-run failed on, or rewrote, the tags of an earlier attempt (rc $rc)"
+echo "$other" >"$(reg ghcr.io/cjohnstoniv/agent-base:1.2.3)"
+promote
+[ "$rc" -ne 0 ] && [ "$(cat "$(reg ghcr.io/cjohnstoniv/agent-base:1.2.3)")" = "$other" ] || fail "the promote job moved a published tag (rc $rc)"
+grep -qF 'gh run rerun <its id> --failed' "$WORK/pubout" && grep -qF 'gh workflow run release.yml --ref v1.2.3 -f path=build -f dry_run=false' "$WORK/pubout" \
+  || fail "a promote run that meets another promotion's tag does not say how to finish the release: $(cat "$WORK/pubout")"
+# In dependency order: a stop half way leaves no wardynd or wardyn-runnerd named without the images whose digests it carries.
+[ "$(yq -r '.[].name' <<<"$images" | tail -n 3 | sort | paste -sd' ')" = 'wardyn-runnerd wardynd wardynd-fips' ] || fail "the promote job tags wardynd or wardyn-runnerd before the images they carry the digests of"
 
 # Publisher guard: a job that holds packages or id-token write (its own permissions block, or the workflow's when it has
 # none) must not execute a file taken out of the image on the runner. The image is unsigned until that job signs it, so
@@ -389,14 +467,10 @@ id: tags
 env:
 REF_TYPE: ${{ github.ref_type }}
 REF_NAME: ${{ github.ref_name }}
-EXTRA_TAG: ${{ inputs.extra_tag }}
 SHA: ${{ needs.gate.outputs.sha }}
 run: |
 set -euo pipefail
 backfill='^0\.[0-4]\.[0-9]+$'
-if [ -n "${EXTRA_TAG:-}" ] && ! [[ "$EXTRA_TAG" =~ $backfill ]]; then
-echo "::error::extra_tag must be a 0.0.x to 0.4.x backfill tag (got ${EXTRA_TAG}); release tags come from release.yml"; exit 1
-fi
 if [ "$REF_TYPE" = "tag" ] && ! [[ "${REF_NAME#v}" =~ $backfill ]]; then
 echo "::error::refusing to publish tag ref ${REF_NAME}: release.yml owns release image tags; only 0.0.x to 0.4.x backfills run here"; exit 1
 fi
@@ -412,9 +486,6 @@ fi
 fi
 if [ "$REF_TYPE" = "tag" ]; then
 tags+=("ghcr.io/cjohnstoniv/wardynd:${REF_NAME#v}")
-fi
-if [ -n "${EXTRA_TAG:-}" ]; then
-tags+=("ghcr.io/cjohnstoniv/wardynd:${EXTRA_TAG}")
 fi
 {
 echo "tags<<TAGEOF"
@@ -720,13 +791,21 @@ case "$1" in
   *) exit 99 ;;
 esac
 STUB
-chmod +x "$FL/bin/git" "$FL/bin/curl" "$FL/bin/cosign"
+cat >"$FL/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "gh $*" >>"$FL/calls"
+[ "$1 $2 $3 $4" = "api --paginate repos/cjohnstoniv/wardyn/releases?per_page=100 --jq" ] || exit 99
+[ ! -f "$FL/releases.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+while read -r t draft pre; do printf '[{"tag_name":"%s","draft":%s,"prerelease":%s}]' "$t" "$draft" "$pre"; done <"$FL/releases" | jq -r "$5"
+STUB
+chmod +x "$FL/bin/git" "$FL/bin/curl" "$FL/bin/cosign" "$FL/bin/gh"
 
 d() { printf 'sha256:%063d%s' 0 "$1"; }
 D1="$(d 1)"; D2="$(d 2)"; D3="$(d 3)"; D4="$(d 4)"; D5="$(d 5)"
 IMG=ghcr.io/cjohnstoniv
-fl_reset() { rm -rf "$FL/reg" "$FL/signed" "$FL/tags" "$FL/copies" "$FL/calls" "$FL/out" "$FL/err"; mkdir -p "$FL/reg" "$FL/signed"; : >"$FL/tags"; unset FL_COPY_WRONG; }
+fl_reset() { rm -rf "$FL/reg" "$FL/signed" "$FL/tags" "$FL/copies" "$FL/calls" "$FL/out" "$FL/err" "$FL/releases" "$FL/releases.fail"; mkdir -p "$FL/reg" "$FL/signed"; : >"$FL/tags"; : >"$FL/releases"; unset FL_COPY_WRONG; }
 fl_tag() { printf '%s\n' "$@" >>"$FL/tags"; }
+fl_release() { printf '%s false false\n' "$@" >>"$FL/releases"; } # published final Releases
 fl_image() { # IMAGE VERSION DIGEST: the version's tag in the registry, signed by the run for v<VERSION>
   mkdir -p "$FL/reg/$1"; echo "$3" >"$FL/reg/$1/$2"; echo "v$2" >>"$FL/signed/$3"
 }
@@ -749,8 +828,8 @@ fl_copies() { # NAME EXPECTED_LINE...: $FL/copies holds exactly these lines (non
   [ "$got" = "$want" ] || fail "float-latest $n: copies [$got], want [$want]"
 }
 fl_copy_line() { echo "copy --force $IMG/$1@$2 $IMG/$1:latest"; }
-fl_case1() { fl_reset; fl_tag v0.10.9 v0.11.0; fl_image agent-base 0.10.9 "$D1"; fl_image agent-base 0.11.0 "$D2"; fl_latest agent-base "$D2"; }
-fl_case2() { fl_case1; fl_tag v0.11.1; fl_image agent-base 0.11.1 "$D3"; }
+fl_case1() { fl_reset; fl_tag v0.10.9 v0.11.0; fl_release v0.11.0; fl_image agent-base 0.10.9 "$D1"; fl_image agent-base 0.11.0 "$D2"; fl_latest agent-base "$D2"; }
+fl_case2() { fl_case1; fl_tag v0.11.1; fl_release v0.11.1; fl_image agent-base 0.11.1 "$D3"; }
 
 # 1 an older-line final does not float
 fl_case1; fl_run false v0.10.9 agent-base; fl_rc 1 0
@@ -767,12 +846,12 @@ fl_out 3 "target=v0.11.1 $D3 action=keep"; fl_copies 3
 fl_case2; fl_tag v0.10.10; fl_image agent-base 0.10.10 "$D4"; fl_run false v0.10.10 agent-base; fl_rc 4 0
 fl_out 4 "target=v0.11.1 $D3 action=move"; fl_copies 4 "$(fl_copy_line agent-base "$D3")"
 # 4b numeric order: v0.10.10 is above v0.10.9
-fl_reset; fl_tag v0.10.9 v0.10.10; fl_image agent-base 0.10.9 "$D1"; fl_image agent-base 0.10.10 "$D4"; fl_latest agent-base "$D1"
+fl_reset; fl_tag v0.10.9 v0.10.10; fl_release v0.10.10; fl_image agent-base 0.10.9 "$D1"; fl_image agent-base 0.10.10 "$D4"; fl_latest agent-base "$D1"
 fl_run false v0.10.9 agent-base; fl_rc 4b 0
 fl_out 4b "PLAN agent-base latest=$D1 target=v0.10.10 $D4 action=move"; fl_copies 4b "$(fl_copy_line agent-base "$D4")"
-# 5 a tag whose image is not published yet is skipped
+# 5 a tag with no image and no Release yet is skipped
 fl_case2; fl_tag v0.11.2; fl_run false v0.11.1 agent-base; fl_rc 5 0
-fl_out 5 "skip agent-base:0.11.2: not published"; fl_copies 5 "$(fl_copy_line agent-base "$D3")"
+fl_out 5 "skip v0.11.2: its Release is not published"; fl_copies 5 "$(fl_copy_line agent-base "$D3")"
 # 6 an RC ref skips before any read
 fl_case2; fl_run false v0.11.2-rc.1 agent-base; fl_rc 6 0
 [ "$(cat "$FL/out")" = "float-latest: v0.11.2-rc.1 is a prerelease tag: skipped, no write" ] || fail "float-latest 6: stdout [$(cat "$FL/out")]"
@@ -783,36 +862,59 @@ fl_out 6b "PLAN agent-base latest=$D2 target=v0.11.1 $D3 action=move"; fl_out 6b
 # 7 a dry run writes nothing
 fl_case2; fl_run true v0.11.1 agent-base; fl_rc 7 0
 fl_out 7 "action=move"; fl_out 7 "DRY RUN: no write"; fl_copies 7
-# 8 a candidate whose digest is signed by another tag's run fails closed, with nothing written for any image
+# 8 a target whose digest is signed by another tag's run fails closed, with nothing written for any image
 fl_case2; rm -f "$FL/signed/$D3"; echo v0.11.0 >"$FL/signed/$D3"
 fl_image agent-codex-cli 0.11.1 "$D5"; fl_latest agent-codex-cli "$D2"
 fl_run false v0.10.9 agent-codex-cli agent-base; fl_rc 8 1
 fl_err 8 "agent-base:0.11.1"; fl_copies 8
 # 9 a registry answer other than 200 or 404 fails closed
 fl_case2; echo 500 >"$FL/reg/agent-base/0.11.1.code"; fl_run false v0.10.9 agent-base; fl_rc 9 1; fl_copies 9
-# 10 nothing published at or above the run's tag
+# 10 the target has no such image: no older release stands in for it
 fl_reset; fl_tag v0.11.0 v0.11.1; fl_image agent-base 0.11.0 "$D2"; fl_run false v0.11.1 agent-base; fl_rc 10 1
-fl_err 10 "no published final at or above v0.11.1"; fl_copies 10
+fl_err 10 "agent-base:0.11.1: no such image"; fl_copies 10
 # 11 a copy that lands on another digest fails
 fl_case2; FL_COPY_WRONG=1; fl_run false v0.11.1 agent-base; fl_rc 11 1; fl_err 11 "after the copy, expected $D3"
 # 12 a final ref that is not a tag on origin
 fl_case1; fl_run false v0.12.0 agent-base; fl_rc 12 1; fl_err 12 "v0.12.0 is not a tag on origin"; fl_copies 12
-# 13 each image is decided on its own
+# 13 an image that already names the target is left alone
 fl_case2; fl_image agent-codex-cli 0.11.1 "$D5"; fl_latest agent-codex-cli "$D5"
 fl_run false v0.11.1 agent-base agent-codex-cli; fl_rc 13 0
 fl_out 13 "PLAN agent-base latest=$D2 target=v0.11.1 $D3 action=move"; fl_out 13 "PLAN agent-codex-cli latest=$D5 target=v0.11.1 $D5 action=keep"
 fl_copies 13 "$(fl_copy_line agent-base "$D3")"
 # 14 no DRY_RUN is a usage error
 fl_case2; fl_run "" v0.11.1 agent-base; fl_rc 14 2; fl_copies 14
+# 15 a newer final published its signed images and then failed, so it has no Release (a draft, a pre-release or none): an
+# older line's release floats every image to itself
+fl_failed() { fl_case1; fl_tag v0.11.1; fl_image agent-base 0.11.1 "$D3"; fl_image agent-codex-cli 0.11.1 "$D5"; fl_image agent-codex-cli 0.11.0 "$D4"; fl_latest agent-codex-cli "$D4"; }
+for rel in "" "v0.11.1 true false" "v0.11.1 false true"; do
+  fl_failed; [ -z "$rel" ] || echo "$rel" >>"$FL/releases"; fl_run false v0.10.9 agent-base agent-codex-cli; fl_rc 15 0
+  fl_out 15 "skip v0.11.1: its Release is not published"; fl_out 15 "PLAN agent-base latest=$D2 target=v0.11.0 $D2 action=keep"
+  fl_out 15 "PLAN agent-codex-cli latest=$D4 target=v0.11.0 $D4 action=keep"; fl_copies 15
+done
+# 16 that failed final had moved one alias of two: both go back to the one complete release
+fl_failed; fl_latest agent-codex-cli "$D5"; fl_run false v0.10.9 agent-base agent-codex-cli; fl_rc 16 0
+fl_copies 16 "$(fl_copy_line agent-codex-cli "$D4")"
+# 17 a newer final whose own run moved every alias, its Release still a draft, keeps them
+fl_failed; echo "v0.11.1 true false" >>"$FL/releases"; fl_latest agent-base "$D3"; fl_latest agent-codex-cli "$D5"
+fl_run false v0.10.9 agent-base agent-codex-cli; fl_rc 17 0; fl_out 17 "PLAN agent-base latest=$D3 target=v0.11.1 $D3 action=keep"; fl_copies 17
+# 18 the aliases never split: an image the highest complete final lacks stops the job, with nothing written
+fl_case2; fl_image agent-codex-cli 0.11.0 "$D4"; fl_run false v0.11.1 agent-base agent-codex-cli; fl_rc 18 1
+fl_err 18 "agent-codex-cli:0.11.1: no such image"; fl_copies 18
+# 19 an unreadable release list fails closed
+fl_case2; : >"$FL/releases.fail"; fl_run false v0.10.9 agent-base; fl_rc 19 1; fl_err 19 "release list"; fl_copies 19
+# 20 an unreadable :latest fails closed
+fl_case2; echo 500 >"$FL/reg/agent-base/latest.code"; fl_run false v0.11.1 agent-base; fl_rc 20 1; fl_copies 20
 
 # The wiring in release.yml. (The two ui-sandbox jobs share their steps by a YAML anchor, so the one allowed line is read twice: sort -u.)
 # The group is the shared one only for a run that can write (preflight-green's writer step decides; test-repo-guards.sh guard 38 runs it).
 fl_group="\${{ needs.preflight-green.outputs.float_writer == 'true' && 'release-floating-aliases' || format('release-floating-aliases-plan-{0}', github.run_id) }}"
 [ "$(yq -r '.jobs["float-latest"].concurrency.group' "$WF")" = "$fl_group" ] || fail "float-latest job's concurrency group is not exactly the writer-only release-floating-aliases expression"
 [ "$(yq -r '.jobs["float-latest"].concurrency["cancel-in-progress"]' "$WF")" = false ] || fail "the float-latest group cancels in-progress runs"
-for j in preflight-green images promote; do
+for j in preflight-green images promote release-assets; do
   [ "$(yq -r '.jobs["float-latest"].needs | contains(["'"$j"'"])' "$WF")" = true ] || fail "float-latest does not need $j"
 done
+[ "$(yq -r '.jobs["float-latest"].if' "$WF")" = "\${{ !cancelled() && !failure() && (needs.preflight-green.outputs.float_writer != 'true' || needs.release-assets.result == 'success') }}" ] \
+  || fail "float-latest can write :latest for a tag whose release-assets job did not succeed"
 [ "$(yq -r '.jobs["float-latest"].steps[-1].env.DRY_RUN' "$WF")" = "\${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}" ] || fail "the float-latest step's DRY_RUN is not the tag-ref and dry_run guard"
 yq -r '.jobs["float-latest"].steps[-1].run' "$WF" >"$FL/step.sh"
 grep -qF 'scripts/float-latest.sh "$REF_NAME"' "$FL/step.sh" || fail "the float-latest step does not run scripts/float-latest.sh with REF_NAME"

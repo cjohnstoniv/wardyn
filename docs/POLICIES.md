@@ -3,7 +3,7 @@
 - Every governed run resolves to one `RunPolicySpec` — the whole configuration surface.
 - This is the field list; [`examples/policies/`](../examples/policies/) is the worked set, and `wardyn policy render -f <file>` converts YAML→JSON and rejects a misspelled field before you launch.
 - The spec is the same object everywhere: `--policy-file`, `policy set -f`, an inline policy on a create-run request, and `WARDYN_DEFAULT_POLICY`.
-- Unknown fields are refused (`DisallowUnknownFields`), so JSON carries no comments — use YAML if you want them.
+- Unknown fields are refused (`DisallowUnknownFields`), so JSON carries no comments — use YAML if you want them. The CLI keeps a YAML date as written, and refuses a number with a leading zero or binary (`0600`, `0b101`).
 - Source of truth: `types.RunPolicySpec` ([`internal/types/policy.go`](../internal/types/policy.go)); the legal values below are what `validatePolicySpec` ([`internal/api/policy.go`](../internal/api/policy.go)) enforces at write time. A guard test fails if a field here drifts from the struct.
 
 ## See the policy a run got
@@ -613,7 +613,7 @@ What the check does and does not settle:
 - `wait_for_review`'s one built-in user today is a workspace's confined record replay ([`docs/TRY-IT.md`](TRY-IT.md) "record a session, rerun it as a governed unit"): `launchRecordRun` sets it for exactly that session, never for a learning (open-egress) one.
 - Approving a hold there does more than release the parked connection.
 - The decision funnels through the same chokepoint every approval does (`decide`, [`internal/api/approvals.go`](../internal/api/approvals.go)),
-  - which — only for an `egress_domain` approval raised during a `workspace record` run — writes a required `egress:<host>` row into that workspace's own requirements contract (`learnVerifyEgress`).
+  - which — only for an `egress_domain` approval raised during a `workspace record` run — writes a required `egress:<host>` row into that workspace's own requirements contract (`learnVerifyEgress`). Only a security admin, an admin or the workspace's owner sets that row; anyone else's approval holds for that run alone.
 
 > [!WARNING]
 > That row is permanent and workspace-wide, and its reach is not the next replay alone.
@@ -1000,7 +1000,7 @@ A policy-bound approval records the assigned run generation or sealed MCP policy
 - Wardyn then closes the approval as `CANCELLED` with reason `policy_changed` and writes an `approval.cancel` row when the audit store takes it. The agent's next attempt asks again.
 - The database rejects the same decision from any writer, a wardynd from before this release included, with SQLSTATE `WA001`. An older writer's rejected update closes nothing and writes no `approval.cancel` row: the approval stays pending.
 - **A stale approval still shows as pending.** `GET /approvals` sets `policy_changed` on it, and the console turns Approve and Deny off.
-- The console offers Close on it instead, to a person who could have decided it. Close posts `POST /approvals/{id}/close-stale`, which runs a deny's checks, the four-eyes rule included, and closes the approval as above only while it is still stale. It never denies it.
+- The console offers Close on it instead, to a person who could have decided it. Close posts `POST /approvals/{id}/close-stale`, which runs a deny's checks, the four-eyes rule included, and closes the approval as above only while it is still stale. It never denies it. The reason the person types is kept as `comment` on the `approval.cancel` audit row.
 - An approval that is current again by then, because a revive or edit was undone, stays pending and the close answers `409` with reason `approval_policy_current`. The console reads the list again and the approval shows its Approve and Deny buttons.
 - A server from before this release has no such route and answers `404`. The console then leaves the approval as it is and never sends a deny instead.
 - This release's server closes it when an authorised person decides it.
@@ -1365,6 +1365,7 @@ What `approve_each` does not cover or costs:
 - A run names stored components by `components[].id`. It carries at most 8.
 - A definition holds `hosts` (up to 32), `secrets` (up to 8) and plain `config` variables (up to 32 keys). It may carry a `description`: one plain line of up to 500 characters that New Run shows on the component's card.
 - A definition may carry an `image`: the image a run must use to attach the component. A reference with a tag or a digest asks for that image, and one without asks for any tag or digest of its repository. A run whose image does not meet it is refused `component_image_unmet`. The requirement never changes the run's image.
+- That requirement is held against the organisation's default image for the run. On a runner of another architecture, that image's `@arm64` or `@amd64` entry in `WARDYN_AGENT_IMAGES` starts instead and is not checked again. An image named in the run is never swapped this way.
 - Each secret names one stored secret and one delivery:
 
 | `delivery.mode` | What the secret does | The grant it becomes |
@@ -1500,6 +1501,8 @@ An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool
   it, or on the ceiling's entry for it: a policy under that ceiling keeps the kind.
 - An SSH port forward to the desktop's VNC port is outside the relay. A ceiling that blocks copy out should list its
   `ui_apps`: a policy under a ceiling with no list may declare any app.
+- With `copy_out` blocked, the relay takes 32-bit pixels only, which the console's viewer and noVNC ask for. A client
+  that asks for another size is disconnected.
 - The desktop page comes from the sandbox, so these rules stop ordinary copy and paste; they are not a boundary against
   a run built to get data out.
 
@@ -1520,6 +1523,10 @@ An admin can pin tools when attaching the server: `mcp.tool_pins` maps each tool
   ceiling's `strict` and `end`.
 - A run's network pauses at its allowance, unless the terms are strict, and comes back by itself within about two and
   a half minutes of Wardyn checking the run again.
+- When Wardyn refuses a renewal for good, such as for a run that has ended, a Kubernetes runner's proxy stops the
+  network at once.
+- Any other proxy that already serves stops asking then, and serves until its allowance runs out. After that it stays
+  paused, or stops under strict terms. Ending the run's sandbox stops it sooner.
 - A strict run's network stops at its allowance. If its allowance has run out when its token lapses, about 65 minutes
   after its last renew, the run is ended then. That holds whether or not Wardyn recorded an outage, and with every
   identity provider, SPIRE included.
@@ -1606,6 +1613,7 @@ Walls for folders from a person's computer (#2990): `wardyn sync` folders and co
 - `deny_pull` closes the sync doors back to your computer. Plain `sftp`, commands and port forwards are [`data_out`](#data_out)'s.
 - The size limits count each sync session on its own: a new `wardyn sync` session, or a new pass of a folder from your computer, starts again at zero.
 - `deny` is applied by `wardyn sync` and the runner, as `WARDYN_SYNC_DENY` is: `wardyn sync` and the runner skip a matching path. The server only relays sftp bytes and cannot stop a modified client.
+- A malformed `deny` pattern, such as one with an unclosed `[`, and a named class such as `[[:alpha:]]` are refused.
 - At most 64 patterns count together with the deployment's. A policy write is not refused for passing 64 with `WARDYN_SYNC_DENY`; a run whose patterns pass 64 with it has its sync refused instead.
 - Walls that cannot be read refuse the bring-back (503 `local_folder_walls_unreadable`) and the sync channel (a sentence and exit status 1), and keep the run's sandbox for a later pass back. A run with no walls kept has none.
 - Audit: `run.local_folder.deny`, with the `wall`, its `layer`, the unit `name` and `locked`, is written by the sync channel (its `deny_pull` guard, `deny_remote` and its size limits), a computer-folder pass's size limits, and the bring-back under `deny_pull`.
@@ -1627,6 +1635,8 @@ In-kernel controls for the run. A layer below can only turn enforcement on, neve
   - a non-interactive run resolved to autonomy level `L1` under a governance profile's rubric has it derived down to `hold` regardless of what was requested,
   - and the 201 carries a warning saying so (an agent with no tool-approval lane is refused instead)
   - See [three-roles.md § Three roles, and who sets the walls](operations/three-roles.md#three-roles-and-who-sets-the-walls) for the rubric that decides it.
+- A held call is shown to the approver whole. One over 32 KiB can't be approved: it is refused, and the agent is told to split it. A rule can still allow it.
+- Held calls are asked about one at a time: the agent's next call waits until the first is decided.
 - The level never rewrites `tool_rules`, but it decides whether they take effect.
 - A background Claude Code run whose resolved policy holds, denies or sets `approve_each` on any tool is routed through the tool gate automatically. So is one where the person set a tool rule or default.
   - Tools the rules do not name keep running without a prompt: when the policy has no `*` rule of its own, the routed run's default is `*: allow`, with provenance `posture`. A policy `*` rule stays in force.
@@ -2209,7 +2219,7 @@ So an entry a pattern matches is judged one of two ways:
 | `detect_secrets` | `bool` | `false` | Exact match against the resolved `workspace_secret_names` corpus and every `env_secret` and `file_secret` value placed in the run. See [Placed secrets](#placed-secrets). |
 | `detect_secret_patterns` | `bool` | `false` | Regex catalog of well-known secret *formats*, Wardyn's and gitleaks v8's; the generic ones are report-only (`info`). Higher precision than entropy; false-positives on example keys. |
 | `detect_entropy` | `bool` | `false` | Shannon-entropy detector. High false-positive rate in code; emits medium severity so a strict `block_min_severity` can exclude it. |
-| `detect_pii` | `bool` | `false` | Regex/Luhn PII detector. Best-effort visibility signal, never a control. |
+| `detect_pii` | `bool` | `false` | Best-effort regex/Luhn PII detector, with misses and false hits. Its findings block in `block` mode: e-mail and phone are `low`, SSN, card and IBAN `medium`. A `block_min_severity` of `high` only records them. |
 | `detector_sidecar_url` | `string` | (unset) | Out-of-process detector URL the proxy POSTs each span to; its host must also be in this same policy's `allowed_domains` (or `allow_all_egress`). See [`detector_sidecar_url`](#detector_sidecar_url). |
 | `detector_sidecar_format` | `string` | (unset) | `presidio` makes `detector_sidecar_url` an unmodified Presidio analyzer's `/analyze`. Unset is Wardyn's own format. It needs `detector_sidecar_url`, and in `block` mode a `block_min_severity` of `medium` or higher. See [`detector_sidecar_url`](#detector_sidecar_url). |
 | `classified_markers` | `[]string` | `[]` | Literal markers (`INTERNAL ONLY`, `CONFIDENTIAL//NOFORN`) whose presence flags a classified-content leak. Case-insensitive substring match. |

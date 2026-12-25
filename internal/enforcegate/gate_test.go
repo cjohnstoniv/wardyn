@@ -177,6 +177,18 @@ func TestGate_AgentPassThrough(t *testing.T) {
 	}
 }
 
+// The agent cannot trace the gate: the kernel refuses a process of the gate's user its memory and environment, by the
+// check a ptrace attach makes. The agent itself stays readable to its own user.
+func TestGate_TheAgentCannotTraceIt(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root holds CAP_SYS_PTRACE")
+	}
+	line := "cat /proc/self/environ >/dev/null || exit 3; cat /proc/$PPID/environ >/dev/null 2>&1 && exit 4; exit 0"
+	if code := exitCode(gateCmd(t, enforcing(t), false, "gate", "-sentinel", "s", "--", "sh", "-c", line).Run()); code != 0 {
+		t.Errorf("exit %d, want 0 (3: the agent is not readable to itself, 4: the gate is readable to the agent)", code)
+	}
+}
+
 // Loss: the policy stopping kills the agent and exits ExitLost within an interval or two.
 func TestGate_LossStopsTheAgent(t *testing.T) {
 	toggle := enforcing(t)

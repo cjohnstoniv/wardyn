@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -153,12 +154,46 @@ func bootHybrid(ctx, rootCtx context.Context, orgURL, enrolToken string, secrets
 // call because run() sits at the gocyclo cap. The URL bootHybrid dials was
 // already vetted by validateHybridPosture (validateBootPosture, before
 // connectAndMigrate).
-func checkPostureAndBootHybrid(ctx, rootCtx context.Context, f *bootFlags, localMode, oidcConfigured bool,
-	secrets bootKeyStore, st federation.Store, rec audit.Recorder) (*federation.Forwarder, error) {
-	if err := validateMemberModePosture(*f.memberMode, localMode, oidcConfigured); err != nil {
+func checkPostureAndBootHybrid(ctx, rootCtx context.Context, f *bootFlags, localMode bool, authn *oidc.Authenticator,
+	mappings oidc.RoleMappingSource, secrets bootKeyStore, st federation.Store, rec audit.Recorder) (*federation.Forwarder, error) {
+	everyoneAdmin, err := memberModeEveryoneAdmin(ctx, *f.memberMode, authn, mappings)
+	if err != nil {
 		return nil, err
 	}
+	if err := validateMemberModePosture(*f.memberMode, localMode, authn != nil, everyoneAdmin, *f.adminToken); err != nil {
+		return nil, err
+	}
+	warnMemberModeShortToken(*f.memberMode, *f.adminToken)
 	return bootHybrid(ctx, rootCtx, *f.orgURL, *f.orgEnrolToken, secrets, st, rec)
+}
+
+// memberModeEveryoneAdmin reports whether member mode is on while every sign-in derives admin: no operator
+// allowlist, and no role mapping in WARDYN_OIDC_ROLE_MAP or stored in the console. Stored mappings alone keep
+// boot going, with a warning, since removing the last one makes everyone an admin again. Such an install gets here
+// only with WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST: validateOperatorPosture runs first and does not read the store.
+func memberModeEveryoneAdmin(ctx context.Context, memberMode bool, authn *oidc.Authenticator, mappings oidc.RoleMappingSource) (bool, error) {
+	if !memberMode || authn == nil || authn.HasOperatorEmails() || !authn.MergedMapEmpty(nil) {
+		return false, nil
+	}
+	rows, err := mappings.ListRoleMappings(ctx)
+	if err != nil {
+		return false, err
+	}
+	if authn.MergedMapEmpty(rows) {
+		return true, nil
+	}
+	slog.WarnContext(ctx, "wardynd: WARDYN_USER_DESKTOP is set and only the role mappings stored in the console keep people who sign in from being admins; "+
+		"set WARDYN_OIDC_ROLE_MAP or WARDYN_OIDC_OPERATOR_EMAILS, and unset WARDYN_ALLOW_OIDC_NO_OPERATOR_LIST")
+	return false, nil
+}
+
+// warnMemberModeShortToken warns of a short admin token in member mode. On another bind boot already refuses one
+// (adminTokenStrengthRefusal); a loopback bind is exempt there, and member mode is where a local person is not the admin.
+func warnMemberModeShortToken(memberMode bool, adminToken string) {
+	if n := len(strings.TrimSpace(adminToken)); memberMode && n > 0 && n < minAdminTokenLen {
+		slog.Warn("wardynd: WARDYN_USER_DESKTOP is set and WARDYN_ADMIN_TOKEN is short: anyone on this computer who guesses it is an admin; "+
+			"set a longer one (e.g. `openssl rand -hex 32`)", slog.Int("bytes", n), slog.Int("want_bytes", minAdminTokenLen))
+	}
 }
 
 // orgFederationStatusFunc adapts a possibly-nil forwarder (bootHybrid returns

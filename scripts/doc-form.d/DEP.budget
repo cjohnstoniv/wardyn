@@ -1,7 +1,7 @@
 # Prose-word budgets (scripts/doc-form.sh): path=N share=S. N is the base prose words, so growth fails.
 # deploy/compose/README.md 2277 adds 14: the demo/default policy switch names the idle auto-stop difference.
 # 0.9.4 L12 +36: empty WARDYN_OIDC_EMAIL_DOMAINS clears the default; the Dex recipe also sets WARDYN_LOCAL_MODE=false (#2152, #2345).
-deploy/compose/README.md=2378 share=35 # 2378 measured (+89: what a member may write, and the pull-first image path); earlier: 2289 measured, -24 (docs fix), measured: the team-mode release note and filler lead-ins came out
+deploy/compose/README.md=2409 share=35 # 2409 measured (+31: export bytes a restarted sensor did not read); earlier: 2378 measured (+89: what a member may write, and the pull-first image path); earlier: 2289 measured, -24 (docs fix), measured: the team-mode release note and filler lead-ins came out
 # deploy/images/README.md 4625 adds 146: the multi-CLI harnesses image (local build only) and its set launcher.
 # deploy/images/README.md 4654 measured after DS1-S4.
 # deploy/images/README.md 4704 adds 50 over 4654 (the Azure CLI component): measured at merge.
@@ -17,7 +17,7 @@ deploy/images/README.md=5223 share=35 # 5223 measured (+14: which images bake th
 # #1987: docs/operations/build-images.md 1836 adds 16 over 1820, measured: the run_harnesses UPDATE grant once WARDYN_MULTI_AGENT_TASKS is on.
 # docs/operations/build-images.md 1932 adds 96 over 1836, measured (0.10 rc.11 wave 2): new refusals and the one-line install's image steps.
 # docs/operations/build-images.md 1953 adds 26 over 1927, measured (0.10.2 baseline): the multiarch target refuses a staged AWS CLI zip.
-docs/operations/build-images.md=2249 share=35 # 2249 measured (+20: the one-line install leaves no source checkout, so Git must fetch the tag); earlier: 2229 measured (+21: the installer image-build offer); earlier: 2208 measured (+59: a private non-ACR mirror needs a static credential; an ACR mirror read with the pod workload identity, Key Vault's or imageAdmission.azureWorkloadIdentity); earlier: 2149 measured (+39: a copy that kept the release digest is proven at once); earlier: 2110 measured (+100: pinning a mirrored proxy image by digest for the az sign-in); earlier: 2010 measured (+57: the installer pin never signs in); earlier: the toolchain-env history lines and one internal tag cut (-5)
+docs/operations/build-images.md=2325 share=35 # 2325 measured (+76: only the temporary folder of Go moves off a noexec /tmp, and TMPDIR for another tool); earlier: 2249 measured (+20: the one-line install leaves no source checkout, so Git must fetch the tag); earlier: 2229 measured (+21: the installer image-build offer); earlier: 2208 measured (+59: a private non-ACR mirror needs a static credential; an ACR mirror read with the pod workload identity, Key Vault's or imageAdmission.azureWorkloadIdentity); earlier: 2149 measured (+39: a copy that kept the release digest is proven at once); earlier: 2110 measured (+100: pinning a mirrored proxy image by digest for the az sign-in); earlier: 2010 measured (+57: the installer pin never signs in); earlier: the toolchain-env history lines and one internal tag cut (-5)
 # docs/ENVBUILD.md 3190 adds 1122 over 2068 (0.9 F-1516 B7): the build record, rebuild and refresh sections.
 # docs/ENVBUILD.md 3220 adds 30 over 3190 (0.9.3 FIN-B), measured: one bullet saying a base that exists only on this host cannot be refreshed.
 # docs/ENVBUILD.md 3249 adds 29: the swap-lost-at-launch bullet (0.9.3 FIN-B2).
@@ -27,4 +27,4 @@ docs/operations/build-images.md=2249 share=35 # 2249 measured (+20: the one-line
 # ENVBUILD.md 3384 adds 51, measured: the images a reclaim after a swap keeps, and the failed swap write that keeps the new tag
 # ENVBUILD.md 3619 adds 235 over 3384, measured: the reuse of a per-run build (keys, scope, what still runs every time)
 # docs/ENVBUILD.md 3735 adds 116 over 3619, measured at 2026-11-25: the reuse image sweep, what it removes and what it keeps
-docs/ENVBUILD.md=3772 share=35 # 3772 measured (+30: the build refuses a named ref and devcontainer path, git:// is unauthenticated, and the stale release scope goes); earlier: 3742 measured at the merge of the 0.10.6 notes and the lost-cut backport into the 0.11 line (+7 over 3735: their doc lines)
+docs/ENVBUILD.md=3861 share=35 # 3861 measured (+9: 0.12.1 lanes joined); earlier: 3852 measured (+80: images are pulled back by digest, clones are https only, and the local tag names are never pulled); earlier: 3772 measured (+30: the build refuses a named ref and devcontainer path, git:// is unauthenticated, and the stale release scope goes); earlier: 3742 measured at the merge of the 0.10.6 notes and the lost-cut backport into the 0.11 line (+7 over 3735: their doc lines)

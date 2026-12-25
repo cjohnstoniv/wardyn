@@ -68,6 +68,7 @@ want_rc0()  { [[ "${rc}" -eq 0 ]] || fail "${CASE}: rc ${rc}, want 0: ${out}"; }
 want_rcne() { [[ "${rc}" -ne 0 ]] || fail "${CASE}: rc 0, want non-zero: ${out}"; }
 want_text() { grep -qF -- "$1" <<<"${out}" || fail "${CASE}: output lacks '$1': ${out}"; }
 want_pass() { grep -q 'PASS' <<<"${out}" || fail "${CASE}: no PASS line: ${out}"; want_text "$1"; }
+want_private() { ! grep -qF -- marker <<<"${out}" || fail "${CASE}: the probe printed what docker exec returned"; }
 want_nopass() { ! grep -q 'PASS' <<<"${out}" || fail "${CASE}: unexpected PASS line: ${out}"; }
 
 run_case "P1 stopped container" "false" 0 "unused"
@@ -76,16 +77,16 @@ want_text "not found or not running"; want_nopass
 ! grep -q '^exec ' "${STUB}/calls" || fail "P1: the probe reached docker exec on a stopped container"
 pass "P1 a stopped container fails before any exec"
 
-run_case "P2 stopped between check and exec" $'true\nfalse' 1 "Error response from daemon: container abc is not running"
-want_rcne; want_text "docker exec could not run wardyn-git-helper (exit 1)"; want_nopass
+run_case "P2 stopped between check and exec" $'true\nfalse' 1 "Error response from daemon: container abc-marker is not running"
+want_rcne; want_text "docker exec could not run wardyn-git-helper (exit 1)"; want_nopass; want_private
 pass "P2 a container that stops before the exec is not a pass"
 
-run_case "P3 docker's own exit code" "true" 126 "OCI runtime exec failed: exec failed: unable to start container process"
-want_rcne; want_nopass
+run_case "P3 docker's own exit code" "true" 126 "OCI runtime exec failed: exec failed: marker"
+want_rcne; want_nopass; want_private
 pass "P3 docker's own exit code is not a pass"
 
-run_case "P4 unrecognised error text" "true" 0 "wardyn-git-helper: unexpected failure talking to the proxy"
-want_rcne; want_text "FAIL"; want_text "Could not confirm credential chain behavior"; want_nopass
+run_case "P4 unrecognised error text" "true" 0 "wardyn-git-helper: unexpected failure talking to the proxy: minted-marker"
+want_rcne; want_text "FAIL"; want_text "Could not confirm credential chain behavior"; want_nopass; want_private
 pass "P4 unrecognised error text is a failure"
 
 run_case "P5 brokered refusal" "true" 0 "${line_brokered}"
@@ -102,7 +103,7 @@ pass "P7 a raised approval passes"
 
 run_case "P8 minted" "true" 0 $'username=x-access-token\npassword=minted-marker'
 want_rc0; want_pass "Credential minted"
-! grep -qF minted-marker <<<"${out}" || fail "P8: the probe printed the minted token"
+want_private
 pass "P8 a minted credential passes"
 
 echo "test-workspace-probes: PASS"

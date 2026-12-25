@@ -254,8 +254,8 @@ var workloadIntentImageKeys = []string{"image", "allowed_image"}
 
 // redactWorkloadIntentForRead projects a stored workload intent down to its reader's tier, as
 // redactWorkspaceForRead does a workspace: below full, the host axis goes and the egress axis stays. The
-// host axis in an intent is an inline workspace mount's source (a host path), the image coordinates, and
-// the secret names content inspection resolves. Like redactProfileForRead it deletes or blanks decoded
+// host axis in an intent is an inline workspace mount's source (a host path), the image coordinates (each extra
+// container's too), and the secret names content inspection resolves. Like redactProfileForRead it deletes or blanks decoded
 // keys, so a field a newer intent carries is kept, and it fails closed: a part that does not decode is
 // withheld whole.
 func redactWorkloadIntentForRead(raw json.RawMessage, tier workspaceReadTier) json.RawMessage {
@@ -269,6 +269,19 @@ func redactWorkloadIntentForRead(raw json.RawMessage, tier workspaceReadTier) js
 	for _, k := range workloadIntentImageKeys {
 		if _, ok := intent[k]; ok {
 			intent[k] = json.RawMessage(`""`)
+		}
+	}
+	if raw, ok := intent["containers"]; ok {
+		var containers []map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &containers); err != nil {
+			delete(intent, "containers")
+		} else {
+			for _, c := range containers {
+				if _, ok := c["image"]; ok {
+					c["image"] = json.RawMessage(`""`)
+				}
+			}
+			intent["containers"] = mustJSON(containers)
 		}
 	}
 	if pol, ok := intent["inline_policy"]; ok {
@@ -362,20 +375,21 @@ func (s *Server) launchClaimed(r *http.Request, ws store.WorkloadStore, claimed 
 	if err != nil {
 		return none, err
 	}
+	launch := &store.WorkloadLaunch{Workload: claimed.ID, Claim: claimed.ClaimToken, Generation: claimed.Generation, Binding: binding}
 	cw := newQueueRefusalCapture()
-	s.handleCreateRun(cw, cr)
+	s.handleCreateRun(cw, cr.WithContext(store.WithWorkloadLaunch(cr.Context(), launch)))
 	if cw.status != http.StatusCreated {
 		reason, msg, _ := cw.refused()
 		if reason == "" {
 			reason = reasonInternalError
 		}
-		return s.refuseWorkloadLaunch(r, ws, claimed, reason, workloadRefusalMsg(reason, msg), pin)
+		return s.refuseCreatedLaunch(r, ws, claimed, launch, reason, workloadRefusalMsg(reason, msg), pin)
 	}
 	var created createRunResponse
 	if err := json.Unmarshal(cw.body, &created); err != nil {
 		return none, fmt.Errorf("read the launched run: %w", err)
 	}
-	prev, err := s.recordWorkloadRun(r, ws, claimed, binding, created.ID)
+	prev, err := s.recordWorkloadRun(r, ws, claimed, launch, created.ID)
 	if err != nil {
 		return s.untakenWorkloadLaunch(r, ws, claimed, created.ID, err)
 	}
@@ -435,7 +449,7 @@ func workloadCreateRequest(r *http.Request, wl store.Workload) (*http.Request, e
 }
 
 // refuseWorkloadLaunch records the claimed launch's refusal, which leaves the current run running, and
-// answers it, with a pin mismatch's two digests in its audit row. A claim that lapsed and was taken by another launch records nothing.
+// answers it (refusedWorkloadLaunch). A claim that lapsed and was taken by another launch records nothing.
 func (s *Server) refuseWorkloadLaunch(r *http.Request, ws store.WorkloadStore, wl store.Workload, reason, msg string, pin *policyPinCheck) (client.WorkloadLaunch, error) {
 	ctx := r.Context()
 	err := ws.RecordWorkloadRefusal(ctx, wl.ID, wl.ClaimToken, store.WorkloadRefusal{Generation: wl.Generation, Reason: reason, Message: msg, At: s.cfg.Now().UTC()})
@@ -445,15 +459,7 @@ func (s *Server) refuseWorkloadLaunch(r *http.Request, ws store.WorkloadStore, w
 	case err != nil:
 		return client.WorkloadLaunch{}, err
 	}
-	actorType, actor := workloadActorOf(r)
-	data := map[string]any{"name": wl.Name, "owner": wl.Owner, "generation": wl.Generation, "reason": reason}
-	if pin != nil && reason == reasonWorkloadPolicyPinMismatch {
-		// The pin the launch was held to and the digest its policy resolved to (stepPolicyPin).
-		data["policy_pin"] = pin.want
-		data["policy_digest"] = pin.got
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, actorType, actor, "workload.launch_refused", workloadTarget(wl), "denied", mustJSON(data)))
-	return client.WorkloadLaunch{State: client.WorkloadRefused, Reason: reason, Message: msg}, nil
+	return s.refusedWorkloadLaunch(r, wl, nil, reason, msg, pin), nil
 }
 
 // endWorkloadRun ends runID, a run that is no longer wl's own, as the caller of r: the run a newer launch

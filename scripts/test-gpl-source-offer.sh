@@ -195,4 +195,23 @@ printf '{"source":{"type":"image","metadata":{}},"artifacts":[{"name":"asciinema
 offer >/dev/null || fail "an artifact with no version must not stop the generator"
 echo "ok  versionless artifact does not truncate the offer"
 
+# 6f. the real noVNC Dockerfile builds libvncserver1 from Debian's source with patches: its section, and that of the
+#     image built FROM it, names the package, its source and each patch, beside the base's repack.
+mkdir -p "$M/deploy/images/novnc" "$M/deploy/images/novnc-signin"
+cp -r "$ROOT/deploy/images/novnc/Dockerfile" "$ROOT/deploy/images/novnc/patches" "$M/deploy/images/novnc/"
+cp "$ROOT/deploy/images/novnc-signin/Dockerfile" "$M/deploy/images/novnc-signin/"
+matrix agent-novnc agent-novnc-signin > "$M/.github/workflows/release.yml"
+sbom agent-novnc 2.4.0-1; sbom agent-novnc-signin 2.4.0-1
+out="$(offer)" || fail "the generator must succeed with a package built from patched source"
+for img in agent-novnc agent-novnc-signin; do
+  sec="$(section "$out" "$img")"
+  for want in 'Modified by Wardyn: `asciinema`' 'Modified by Wardyn: `libvncserver1`' '`+wardyn1` to its version' 'apt-get source libvncserver=<the version without the suffix>' \
+    '- `deploy/images/novnc/patches/libvncserver-1-tight-tpixel-32bpp.patch`' '- `deploy/images/novnc/patches/libvncserver-2-tight-refuse-24bpp.patch`' 'build steps in `deploy/images/novnc/Dockerfile`'; do
+    grep -qF -- "$want" <<<"$sec" || fail "$img section must say: $want"
+  done
+done
+rm "$M"/deploy/images/novnc/patches/*.patch
+if offer >/dev/null; then fail "a patched build with no patch file must be refused"; fi
+echo "ok  package built from patched source described, with its patches"
+
 echo "test-gpl-source-offer: PASS"

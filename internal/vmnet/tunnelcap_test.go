@@ -193,6 +193,33 @@ func TestOpaqueTunnelsStopAtTheBound(t *testing.T) {
 	waitFor(t, "the admitted tunnel", func() bool { return h.tunnelCount() == bound+1 })
 }
 
+// Port-80 connections are held to the bound too, counted apart: idle ones refuse the next port-80 flow with
+// the same reason, and take no slot of the tunnels.
+func TestWebConnectionsStopAtTheirOwnBound(t *testing.T) {
+	h := startHoldProxy(t)
+	rl, g, addr := capRelay(t, h, 1)
+	idle, err := g.Dial(addr, 80, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	if c, err := g.Dial(addr, 80, 3*time.Second); err == nil {
+		c.Close()
+		t.Fatal("a port-80 connection past the bound was accepted")
+	}
+	waitFor(t, "tunnel-limit report", func() bool {
+		_, _, rs := h.snapshot()
+		return len(rs) == 1 && rs[0].Reason == reasonTunnelLimit && rs[0].Port == 80
+	})
+	c, err := g.Dial(addr, 2000, 3*time.Second)
+	if err != nil {
+		t.Fatalf("a tunnel beside a full port 80: %v", err)
+	}
+	defer c.Close()
+	_ = idle.Close()
+	waitFor(t, "the port-80 slot to free", func() bool { return rl.web.Load() == 0 })
+}
+
 func TestOpaquePendingAskHoldsASlot(t *testing.T) {
 	h := startHoldProxy(t)
 	h.gate = make(chan struct{})

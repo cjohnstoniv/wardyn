@@ -745,7 +745,7 @@ func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		resetBuild, staleImage = false, ""
 		sourcesChanged = !slices.EqualFunc(ws.Sources, req.Sources, workspaceSourceContentEqual)
 		stampEgressEdit := false
-		imageChanged = !baseImageEqual(ws.BaseImage, req.BaseImage)
+		prevImage, prevImageID := ws.BaseImage, ws.BaseImageID
 		ws.Name, ws.Sources, ws.BaseImage = req.Name, req.Sources, normalizeRecommended(req.BaseImage)
 		// Three-tier: the edited composition upserts+attaches through the library
 		// exactly as create does — the hydrated read makes attachments
@@ -763,6 +763,7 @@ func (s *Server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ws.Attachments, ws.BaseImageID = atts, baseImageID
+		imageChanged = baseImageChanged(prevImage, req.BaseImage, prevImageID, baseImageID)
 		if sourcesChanged {
 			// New CONTENT: everything reviewed against the old sources is stale.
 			// (Tier-1 contracts are untouched — they live on the sources.)
@@ -885,6 +886,17 @@ func baseImageEqual(a, b *types.WorkspaceBaseImage) bool {
 		return a == b
 	}
 	return a.Kind == b.Kind && a.Image == b.Image && slices.Equal(a.Steps, b.Steps)
+}
+
+// baseImageChanged reports whether an edit moves a workspace to another image. The attached rows decide when there are
+// two: a row is one image, and a base naming a ready prewrapped image attaches that image's row whatever kind the
+// request spells (readyPrewrappedBase). So a save of the same choice is a change once its image became prewrapped, and
+// none when it is read back with that row's kind. With a row missing on either side the choices are compared.
+func baseImageChanged(prev, req *types.WorkspaceBaseImage, prevID, id *uuid.UUID) bool {
+	if prevID != nil && id != nil {
+		return *prevID != *id
+	}
+	return !baseImageEqual(prev, req)
 }
 
 // handleSetWorkspaceLLMCred binds (or clears) the operator-owned model/harness

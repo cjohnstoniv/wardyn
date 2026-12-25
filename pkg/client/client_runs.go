@@ -118,6 +118,9 @@ type KillRunResponse struct {
 // revocation, and credential revocation.
 // Returns 202/Accepted with the final state on success.
 // Returns 404/APIError when the run does not exist.
+// The answer comes after teardown and revocation, which the server can take 45 seconds over, longer for a
+// run with child runs: an HTTPClient with a Timeout needs one longer than that. A call that times out has
+// not stopped the kill; GetRun says what state the run is in.
 func (c *Client) KillRun(ctx context.Context, id uuid.UUID) (KillRunResponse, error) {
 	var out KillRunResponse
 	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/kill", nil, &out)

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/federation"
 )
 
@@ -133,19 +134,7 @@ func (l *localSocket) writePointer() error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(l.pointerDir, ".pointer-") // 0600
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(b)
-	err = errors.Join(err, f.Close())
-	if err == nil {
-		err = os.Rename(f.Name(), l.pointerPath())
-	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-	}
-	return err
+	return atomicfile.Write(l.pointerPath(), b, 0o600)
 }
 
 func (l *localSocket) pointerPath() string { return filepath.Join(l.pointerDir, l.runnerID+".json") }

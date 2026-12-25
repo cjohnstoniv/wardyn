@@ -360,7 +360,7 @@ func TestNilAuthenticatorSites_PendingIsConfigured(t *testing.T) {
 			return logOf(func() { cli.warnWithoutSSO(a != nil) })
 		}, "CLI sign-in stays off"},
 		{"validateMemberModePosture", func(a *oidc.Authenticator) string {
-			if err := validateMemberModePosture(true, false, a != nil); err != nil {
+			if err := validateMemberModePosture(true, false, a != nil, false, ""); err != nil {
 				return err.Error()
 			}
 			return ""

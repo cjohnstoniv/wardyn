@@ -65,7 +65,7 @@ func (s *buildEventStore) SetRunImageAdmission(context.Context, uuid.UUID, *type
 func (s *buildEventStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
 	return types.AgentRun{ID: id, State: types.RunPending}, nil
 }
-func (s *buildEventStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, *types.ImageBuild) (bool, error) {
+func (s *buildEventStore) SetWorkspaceBuiltImage(context.Context, uuid.UUID, string, string, string, string, *types.ImageBuild) (bool, error) {
 	return true, nil
 }
 

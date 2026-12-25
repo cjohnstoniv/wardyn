@@ -203,6 +203,25 @@ func TestMoveImport_ManyShortLinksTripTheBound(t *testing.T) {
 	}
 }
 
+// TestMoveImport_RefusesCarriedRootOnHostFolder: the same holds for a host folder the spec mounts, writable or not;
+// a mount beside the carried root does not refuse the move.
+func TestMoveImport_RefusesCarriedRootOnHostFolder(t *testing.T) {
+	set := runner.CarriedSet{Roots: []string{"/work"}}
+	for _, m := range []runner.Mount{{Source: "/srv/repo", Target: "/work/repo"}, {Source: "/srv/repo", Target: "/work", ReadOnly: true}} {
+		f := newImportFake()
+		spec := importSpec()
+		spec.Mounts = []runner.Mount{{Source: "/srv/ref", Target: "/workspace/ref"}, m}
+		stream, _ := importStream(t, 10)
+		_, _, err := newTestDriver(f).ImportSandbox(context.Background(), spec, set, 16<<10, stream)
+		if !errors.Is(err, runner.ErrMoveCreate) || !strings.Contains(err.Error(), "mounted at "+m.Target) || len(f.containers) != 0 {
+			t.Errorf("mount %+v = %v, %d containers; want ErrMoveCreate naming it and nothing created", m, err, len(f.containers))
+		}
+	}
+	if root, ok := carriedRootOver(set, "/workspace/ref"); ok {
+		t.Errorf("a mount beside the root refused %s", root)
+	}
+}
+
 // TestMoveImport_RefusesCarriedRootOnDrive: a carried root at or under the target of a drive of the spec, or above a
 // target the set does not leave out, is refused before anything is created, since every such drive existed before
 // the move; a root the set leaves out whole, one above a target it leaves out, or one that only shares a prefix with a

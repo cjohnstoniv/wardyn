@@ -238,7 +238,7 @@ Those tags are **signed but not attested**, and their signature is under a diffe
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 
-- [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) defaults to `:latest`, so a desktop install runs this lane unless `WARDYN_INSTALL_IMAGE` pins the release digest (its own error path prints that command).
+- The desktop tier does not use this lane: [`deploy/desktop/install.sh`](../deploy/desktop/install.sh) and its launcher default to their own release's tag.
 - If you need an SBOM and provenance for what you run, run a release tag.
 
 ## If verification fails

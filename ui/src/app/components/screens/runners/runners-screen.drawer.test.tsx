@@ -249,6 +249,8 @@ describe("Admin -> Runners drawer and revoke", () => {
       await user.click(await screen.findByRole("button", { name: "laptop-7" }));
       const drawer = await screen.findByRole("dialog");
       await user.click(within(drawer).getByRole("button", { name: "Revoke" }));
+      // The confirm uses the killed-run page's words.
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent("Wardyn issues them no more credentials");
       let landRead!: (rows: RunnerView[]) => void;
       listMock.mockImplementation(() => new Promise<RunnerView[]>((r) => { landRead = r; }));
       await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke runner" }));

@@ -38,27 +38,29 @@ func (s *Server) reconcileFinalizeHint(ctx context.Context, runID uuid.UUID, to 
 }
 
 // reconcileFinalizeExit is reconcileFinalizeHint for a run finalized from the agent's own status st, which may
-// know the exit the agent made: the run stores it, as the completion watcher stores what it saw.
-func (s *Server) reconcileFinalizeExit(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason string, st runner.Status) {
-	s.reconcileFinalizeWith(ctx, runID, to, ref, reason, st.FailureHint, nil, st.ExitCode)
+// know the exit the agent made: the run stores it, as the completion watcher stores what it saw. It reports whether
+// this call ended the run.
+func (s *Server) reconcileFinalizeExit(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason string, st runner.Status) bool {
+	return s.reconcileFinalizeWith(ctx, runID, to, ref, reason, st.FailureHint, nil, st.ExitCode)
 }
 
 // strandedSnapshot is what a sweep read when it judged a run stranded. The end lands only while the run still
-// holds it (UpdateRunStateIfStranded); checkWatcher also needs the watcher still stale.
+// holds it (UpdateRunStateIfStranded).
 type strandedSnapshot struct {
-	ref, execID  string
-	checkWatcher bool
+	ref, execID string
+	claimed     time.Time     // the heartbeat the sweep's claim wrote, which must still be the last; zero asks for none
+	staleAfter  time.Duration // how old the watcher's last heartbeat must be; 0 asks for no age
 }
 
 // runStrandedEnder is the optional store write that holds a stranded run's end to its snapshot.
 type runStrandedEnder interface {
-	UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, from, to types.RunState, ref, execID string, checkWatcher bool, staleAfter time.Duration) (bool, error)
+	UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, from, to types.RunState, ref, execID string, claimed time.Time, staleAfter time.Duration) (bool, error)
 }
 
 // reconcileFinalizeStranded is reconcileFinalize for a run a sweep judged stranded from snap: the end is
-// dropped when the run has moved on since the sweep read it.
-func (s *Server) reconcileFinalizeStranded(ctx context.Context, runID uuid.UUID, to types.RunState, reason string, snap strandedSnapshot) {
-	s.reconcileFinalizeWith(ctx, runID, to, snap.ref, reason, "", &snap, nil)
+// dropped when the run has moved on since the sweep read it. It reports whether this call ended the run.
+func (s *Server) reconcileFinalizeStranded(ctx context.Context, runID uuid.UUID, to types.RunState, reason string, snap strandedSnapshot) bool {
+	return s.reconcileFinalizeWith(ctx, runID, to, snap.ref, reason, "", &snap, nil)
 }
 
 // casRunStateStranded is casRunState for a stranded end: with a snapshot, and a store that can hold the write
@@ -73,19 +75,19 @@ func (s *Server) casRunStateStranded(ctx context.Context, runID uuid.UUID, from,
 	if from == types.RunRunning && to.IsTerminal() {
 		release = s.FenceRunStarts(ctx, runID)
 	}
-	applied, err := ender.UpdateRunStateIfStranded(ctx, runID, from, to, snap.ref, snap.execID, snap.checkWatcher, watcherLeaseStaleAfter)
+	applied, err := ender.UpdateRunStateIfStranded(ctx, runID, from, to, snap.ref, snap.execID, snap.claimed, snap.staleAfter)
 	release()
 	s.runStateMoved(runID, from, to, applied)
 	return applied, err
 }
 
 // reconcileFinalizeWith is reconcileFinalizeHint that also holds the end to snap, when it is not nil, and stores
-// exit, the agent's exit when this end knows it, on the run it ends.
-func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason, hint string, snap *strandedSnapshot, exit *int) {
+// exit, the agent's exit when this end knows it, on the run it ends. It reports whether this call ended the run.
+func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason, hint string, snap *strandedSnapshot, exit *int) bool {
 	// The run's lock is held from the read below through the tail's computer folder pass (lockRunEnd).
 	ctx, unlock, locked := s.lockRunEnd(ctx, runID, endHoldSweep)
 	if !locked {
-		return
+		return false
 	}
 	defer unlock()
 	// Bound the whole tail: the sweep loop and the boot pass call
@@ -97,23 +99,23 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: reconcile get run failed",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
-		return
+		return false
 	}
 	// A run its runner holds is ended by the runner, which this must not race: one with a sandbox there
 	// (an interactive run has no execution row: dispatch never Execs its task) and one handed a task (its durable exit
-	// receipt). One with neither (a crash between create and dispatch) has nothing on the runner to
-	// report, so it is finalized here like any other run that was never dispatched.
-	if cur.Placement == types.PlacementLocal && cur.RunnerID != nil && (cur.SandboxRef != "" || s.runnerReceived(ctx, runID)) {
-		return
+	// receipt). One with neither (a crash between create and dispatch, or before the task was sent) has nothing on the
+	// runner to report, so it is finalized here like any other run that was never dispatched.
+	if cur.Placement == types.PlacementLocal && cur.RunnerID != nil && (cur.SandboxRef != "" || s.runnerReceived(ctx, runID, *cur.RunnerID)) {
+		return false
 	}
 	if isTerminalRunState(cur.State) {
-		return // already finalized (e.g. a concurrent kill won)
+		return false // already finalized (e.g. a concurrent kill won)
 	}
 	if runIsKept(cur) {
-		return // stopped on purpose and kept; the lease sweep owns its end
+		return false // stopped on purpose and kept; the lease sweep owns its end
 	}
 	if snap != nil && (cur.SandboxRef != snap.ref || cur.AgentExecID != snap.execID) {
-		return // the run moved on since the sweep read it: its dispatcher recorded a sandbox or an exec
+		return false // the run moved on since the sweep read it: its dispatcher recorded a sandbox or an exec
 	}
 	// The exit is stored with the move, and only when it is the agent's (agentExitOf). A run whose kernel policy was
 	// lost did not exit "99" by itself, and one whose policy record cannot be read, or is absent, may not have either,
@@ -129,10 +131,10 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: reconcile finalize failed",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
-		return
+		return false
 	}
 	if !applied {
-		return // someone else won the transition
+		return false // someone else won the transition
 	}
 	s.runTraceRootStranded(ctx, cur)
 	if hint == "" {
@@ -158,4 +160,5 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	// record run's evidence is captured from whatever audit events landed.
 	s.finalizeRunTail(ctx, runID, ref, "run.reconcile", "success",
 		map[string]any{"to": string(to), "reason": reason})
+	return true
 }

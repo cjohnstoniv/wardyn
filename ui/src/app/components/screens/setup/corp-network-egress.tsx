@@ -13,8 +13,7 @@ import * as React from "react";
 import { ChevronsUpDown, Check, Loader2, RotateCw } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import type { EgressRedirect, SiteConfig } from "../../../lib/types";
-import { health as healthApi, type ProxyTestResult } from "../../../lib/api/health";
-import { getErrorMessage } from "../../../lib/format";
+import type { ProxyTestResult } from "../../../lib/api/health";
 import { T, EGRESS_SUGGEST, ECOSYSTEM_CONFIG_FILE } from "../../../lib/integrations";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
@@ -25,7 +24,7 @@ import { Field } from "../../wardyn/form-primitives";
 import { Mono } from "../../wardyn/code-block";
 import { Chip } from "../../wardyn/primitives";
 import { SITE } from "../../wardyn/copy";
-import { keepCurrentRedirects } from "./steps";
+import type { HeldTest } from "./steps";
 
 // Display-compaction for a redirect endpoint: drop the scheme, never touch
 // the host, elide only the MIDDLE of a long path once the whole thing exceeds
@@ -66,6 +65,11 @@ export type ProbeUiState =
   // probeLine (it names endpoints this run will not try).
   | { kind: "running"; elapsedSec: number; custom?: boolean }
   | { kind: "done"; result: ProxyTestResult };
+
+export function probeUiState(t: HeldTest | undefined): ProbeUiState {
+  if (t?.run !== undefined) return { kind: "running", elapsedSec: 0, custom: t.custom };
+  return t?.result ? { kind: "done", result: t.result } : { kind: "idle" };
+}
 
 export function useElapsedTimer(running: boolean): number {
   const [sec, setSec] = React.useState(0);
@@ -207,6 +211,9 @@ function RedirectRowExpanded({
   const [from, setFrom] = React.useState(r.from);
   const [to, setTo] = React.useState(r.to);
   const [token, setToken] = React.useState(r.token_secret_ref ?? "");
+  // A new From is a new source: its ecosystem is derived as for a new row, and the Go checksum choice does not carry over.
+  const newFrom = from.trim() !== r.from;
+  const ecosystem = newFrom ? rowEcosystem(from.trim()) : r.ecosystem;
   return (
     <div className="space-y-2.5 bg-primary/5 p-3">
       <div className="flex items-center gap-2">
@@ -231,8 +238,8 @@ function RedirectRowExpanded({
           writes a tool config file; everything else is network-only, and
           needs nothing more (the mock's expanded-row mechanism line). */}
       <p className="text-meta leading-snug text-muted-foreground">
-        {r.ecosystem && ECOSYSTEM_CONFIG_FILE[r.ecosystem]
-          ? `Runs also get a generated ${ECOSYSTEM_CONFIG_FILE[r.ecosystem]} pointing at the mirror — the network substitution covers anything that ignores it.`
+        {ecosystem && ECOSYSTEM_CONFIG_FILE[ecosystem]
+          ? `Runs also get a generated ${ECOSYSTEM_CONFIG_FILE[ecosystem]} pointing at the mirror — the network substitution covers anything that ignores it.`
           : T.NET_ONLY_TIP}
       </p>
       <div className="flex items-center gap-2">
@@ -249,6 +256,8 @@ function RedirectRowExpanded({
               ...r,
               from: from.trim(),
               to: to.trim(),
+              ecosystem,
+              go_checksum_db_off: newFrom ? undefined : r.go_checksum_db_off,
               token_secret_ref: bareToken || undefined,
               token_integration_ref: bareToken ? undefined : r.token_integration_ref,
             });
@@ -344,8 +353,9 @@ function FromCombobox({ id, value, onChange }: { id?: string; value: string; onC
 // The mock's ecosystem behavior: a redirect emits a per-tool config file only
 // when `from` is exactly one of the well-known ecosystem registries; anything
 // else (free text, a bare host/IP, a container registry) is network-only.
-function ecosystemFor(from: string): string | undefined {
-  return EGRESS_SUGGEST.find(([url]) => url === from)?.[1];
+function rowEcosystem(from: string): string | undefined {
+  const eco = EGRESS_SUGGEST.find(([url]) => url === from)?.[1];
+  return eco === "container images" ? undefined : eco;
 }
 
 // The server's duplicate-From key (internal/api/site_config.go: lowercased, trimmed, the whole string, path
@@ -358,11 +368,6 @@ const duplicateKey = (raw: string): string => raw.trim().toLowerCase();
 // collision would silently shadow one row's probe result with the other's.
 // The plan's own correction rejects index-keying (`:409-415` shifts every
 // later row's verdict); disabling Add on the collision is the smaller fix.
-// Whether r's From still points at the To r names in saved: a test result counts only for the redirect it tested,
-// so a test still running when its To is saved anew is dropped, not recorded as the new target's verdict (#3517).
-export const isSavedRedirect = (saved: readonly EgressRedirect[], r: EgressRedirect): boolean =>
-  saved.some((s) => s.from === r.from && s.to === r.to);
-
 const ADD_REDIRECT_COLLISION = "A redirect already exists for this From — edit that row instead of adding a duplicate.";
 
 function AddRedirectForm({
@@ -392,10 +397,9 @@ function AddRedirectForm({
     const f = trimmedFrom;
     const t = to.trim();
     if (!f || !t || collision) return;
-    const eco = ecosystemFor(f);
     // #492: a refused save (a 412 from another tab's write, or any failure)
     // keeps what the operator typed — mutate() already toasted why.
-    if (!(await onAdd({ from: f, to: t, token_secret_ref: token.trim() || undefined, ecosystem: eco && eco !== "container images" ? eco : undefined }))) return;
+    if (!(await onAdd({ from: f, to: t, token_secret_ref: token.trim() || undefined, ecosystem: rowEcosystem(f) }))) return;
     setFrom("");
     setTo("");
     setToken("");
@@ -422,7 +426,7 @@ function AddRedirectForm({
   );
 }
 
-/** The notice both Corporate network tabs show while no document has loaded and the last read failed. */
+/** The notice both Corporate network tabs show while the last read of the saved settings failed. */
 export function SiteConfigLoadFailed({ onReload }: { onReload?: () => unknown }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -443,8 +447,8 @@ export function EgressTab({
   onReload,
   mutate,
   operator,
-  initialProbes,
-  onProbeResult,
+  tests,
+  onTest,
   testAllSignal = 0,
   onTestAllConsumed,
 }: {
@@ -453,10 +457,9 @@ export function EgressTab({
   onReload?: () => unknown;
   mutate: (next: SiteConfig, errorMessage: string) => Promise<boolean>;
   operator: boolean;
-  /** Each redirect's last result from a PRIOR visit to this step, keyed by `from` (see setup-screen.tsx's corpGate) — seeds each row back to what it last observed. */
-  initialProbes: Record<string, ProxyTestResult>;
-  /** Reports a redirect's terminal probe result upward, with the redirect it tested (stored by `from`), so it survives leaving/re-entering the step and can gate Next (see steps.ts's corpNetworkGate). */
-  onProbeResult: (r: EgressRedirect, result: ProxyTestResult) => void;
+  /** Each redirect's test that counts for the settings as saved, by `from` (steps.ts's currentTests). */
+  tests: Record<string, HeldTest | undefined>;
+  onTest: (r: EgressRedirect) => unknown;
   /** Bumped by the footer's "Test all redirects" gate action (corp-network-step.tsx) — each increment fires testAll once this tab is mounted. */
   testAllSignal?: number;
   /** Fired the moment a bumped testAllSignal is consumed, so the OWNER (which
@@ -471,27 +474,6 @@ export function EgressTab({
   const seeded = siteConfig !== null;
   const canEdit = operator && seeded;
   const [expandedFrom, setExpandedFrom] = React.useState<string | null>(null);
-  // Seeded once at mount only (the lazy-initializer form runs exactly once) —
-  // same rationale as HostProxyTab's `test` state and the file's existing
-  // seededRef pattern: a later reload must never stomp in-progress state.
-  // Keyed by `from` — the same identity redirectProbes/initialProbes already
-  // use — not array index: an index is positional, so removing a redirect
-  // shifts every LATER row into the slot the deleted row's verdict still
-  // occupies, showing the wrong row as tested.
-  const [testStates, setTestStates] = React.useState<Record<string, ProbeUiState>>(() => {
-    const seeded: Record<string, ProbeUiState> = {};
-    redirects.forEach((r) => {
-      const prior = initialProbes[r.from];
-      if (prior) seeded[r.from] = { kind: "done", result: prior };
-    });
-    return seeded;
-  });
-  // The redirects as last saved: a save that landed sets it at once, ahead of the reload that brings new props.
-  const savedRef = React.useRef(redirects);
-  React.useEffect(() => {
-    savedRef.current = siteConfig?.egress_redirects ?? [];
-  }, [siteConfig]);
-
   // B2: `egress_redirects` is compiled into the sidecar at dispatch, so every
   // save here (add / edit / remove) says when it applies — the same note the
   // upstream-proxy saves carry. One site, because every row action routes here.
@@ -500,27 +482,12 @@ export function EgressTab({
   const setRedirects = async (next: EgressRedirect[]) => {
     const ok = await mutate({ ...(siteConfig ?? {}), egress_redirects: next }, "Failed to save the egress redirect");
     if (ok) {
-      savedRef.current = next;
       toast.success("Egress redirects saved", { description: SITE.SAVE_NOTE });
-      setTestStates((s) => keepCurrentRedirects(siteConfig, { egress_redirects: next }, s) ?? s);
     }
     return ok;
   };
 
-  const runTest = async (r: EgressRedirect) => {
-    setTestStates((s) => ({ ...s, [r.from]: { kind: "running", elapsedSec: 0 } }));
-    try {
-      const result = await healthApi.testRedirect(r.from, r.to);
-      if (!isSavedRedirect(savedRef.current, r)) return;
-      setTestStates((s) => ({ ...s, [r.from]: { kind: "done", result } }));
-      onProbeResult(r, result);
-    } catch (e) {
-      // See the proxy tab's runTest: a failed request is not a "blocked" verdict.
-      toast.error(`Could not test the ${r.from} redirect`, { description: getErrorMessage(e) });
-      if (isSavedRedirect(savedRef.current, r)) setTestStates((s) => ({ ...s, [r.from]: { kind: "idle" } }));
-    }
-  };
-  const testAll = () => redirects.forEach((r) => runTest(r));
+  const testAll = () => redirects.forEach((r) => void onTest(r));
   // The footer's gate action lands as a bumped counter: the step switches to
   // this tab and increments, and the freshly-mounted tab fires the sweep. A
   // ref here would NOT do — this component unmounts whenever the step's tab
@@ -562,9 +529,9 @@ export function EgressTab({
                 <div key={r.from} className={i > 0 ? "border-t border-border" : undefined}>
                   <TickingRow
                     r={r}
-                    testState={testStates[r.from] ?? { kind: "idle" }}
+                    testState={probeUiState(tests[r.from])}
                     onExpand={() => setExpandedFrom(r.from)}
-                    onTest={() => runTest(r)}
+                    onTest={() => onTest(r)}
                     onRemove={() => setRedirects(redirects.filter((row) => row.from !== r.from))}
                     operator={operator}
                   />
@@ -583,7 +550,8 @@ export function EgressTab({
       )}
       {/* No forced visit any more (steps.ts), so no check icon dressed as an
           answer the operator never gave — just the quiet fact. */}
-      {operator && !seeded && (loadFailed ? <SiteConfigLoadFailed onReload={onReload} /> : <p className="text-sm text-muted-foreground">{SITE.PROXY_LOADING}</p>)}
+      {operator && loadFailed && <SiteConfigLoadFailed onReload={onReload} />}
+      {operator && !seeded && !loadFailed && <p className="text-sm text-muted-foreground">{SITE.PROXY_LOADING}</p>}
       {redirects.length === 0 && (!operator || seeded) && (
         <p className="max-w-[560px] text-body leading-snug text-muted-foreground">{T.EGRESS_SEEN_EMPTY}</p>
       )}
@@ -597,8 +565,7 @@ export function EgressTab({
 }
 
 // RedirectRow's elapsed-seconds ticker needs its own interval while THAT row
-// is running — lifted into a tiny wrapper so EgressTab's testStates map stays
-// a plain record of terminal results; each row ticks its OWN clock locally
+// is running — lifted into a tiny wrapper so the held tests carry no clock; each row ticks its OWN clock locally
 // (useElapsedTimer only resets when `running` flips, so a sibling row's Test
 // All click re-rendering this one doesn't touch it) — no need to write the
 // live count back into the shared map for that to work.

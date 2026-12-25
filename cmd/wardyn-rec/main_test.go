@@ -214,16 +214,17 @@ func TestRun_OutDir(t *testing.T) {
 	}
 }
 
-// TestRun_UploadURL verifies that -upload-url PUTs the log to the given server.
+// TestRun_UploadURL verifies that -upload-url PUTs the log to the given server, with no credential:
+// a run token in the environment is not sent.
 func TestRun_UploadURL(t *testing.T) {
 	var received []byte
-	var receivedToken string
+	var receivedAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
 			http.Error(w, "want PUT", http.StatusMethodNotAllowed)
 			return
 		}
-		receivedToken = r.Header.Get("Authorization")
+		receivedAuth = r.Header.Get("Authorization")
 		var err error
 		received, err = io.ReadAll(r.Body)
 		if err != nil {
@@ -234,13 +235,13 @@ func TestRun_UploadURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	t.Setenv("WARDYN_RUN_TOKEN", "tok-abc")
 	castDir := t.TempDir()
 	args := []string{
 		"-cast-dir", castDir,
 		"-run", "run-upload",
 		"-asciinema", "definitely-not-a-real-binary-xyz",
 		"-upload-url", srv.URL + "/recording",
-		"-run-token", "tok-abc",
 		"--", "echo", "wardyn-upload",
 	}
 	if err := run(args); err != nil {
@@ -249,8 +250,8 @@ func TestRun_UploadURL(t *testing.T) {
 	if !strings.Contains(string(received), "wardyn-upload") {
 		t.Errorf("uploaded body = %q, want to contain 'wardyn-upload'", received)
 	}
-	if receivedToken != "Bearer tok-abc" {
-		t.Errorf("Authorization = %q, want 'Bearer tok-abc'", receivedToken)
+	if receivedAuth != "" {
+		t.Errorf("Authorization = %q, want none", receivedAuth)
 	}
 }
 
@@ -349,7 +350,7 @@ func TestUploadCast_BoundedTimeout(t *testing.T) {
 	}
 
 	start := time.Now()
-	uerr := uploadCast(cast, "http://"+ln.Addr().String()+"/recording", "")
+	uerr := uploadCast(cast, "http://"+ln.Addr().String()+"/recording")
 	elapsed := time.Since(start)
 	if uerr == nil {
 		t.Fatal("uploadCast: want an error (the server never responds), got nil")

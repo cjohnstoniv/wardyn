@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -342,11 +343,12 @@ const orgCAFileSince = "0.10.0"
 
 // takesOrgCAFile reports whether a runnerd reporting version v takes --org-ca-file. A development build
 // reports "0.9.8+<rev>[-dirty]" and a release candidate "0.9.9-rc.1", which older cannot read, so the
-// build metadata and then the pre-release are cut off first.
+// build metadata and then the pre-release are cut off first. An empty or unreadable version does not take
+// it: the kept binary of a rollback may reject it, and a setup without it keeps the CA file set before.
 func takesOrgCAFile(v string) bool {
 	core, _, _ := strings.Cut(v, "+")
 	core, _, _ = strings.Cut(core, "-")
-	return !older(core, orgCAFileSince)
+	return releaseParts(core) != nil && !older(core, orgCAFileSince)
 }
 
 // runRunnerdSetup runs `wardyn-runnerd setup --org <org>`. A token goes over a pipe as file descriptor 3,
@@ -368,7 +370,7 @@ func runRunnerdSetup(cmd *cobra.Command, bin, org, name, token string) error {
 	}
 	rc := exec.CommandContext(cmd.Context(), bin, args...)
 	rc.Stdin, rc.Stdout, rc.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-	rc.Env = withoutCLICredentials(os.Environ())
+	rc.Env = withoutCredentials(os.Environ())
 	if token != "" {
 		r, w, err := os.Pipe()
 		if err != nil {
@@ -387,15 +389,21 @@ func runRunnerdSetup(cmd *cobra.Command, bin, org, name, token string) error {
 	return rc.Run()
 }
 
-// withoutCLICredentials is env without the CLI's bearers (WARDYN_TOKEN, WARDYN_ADMIN_TOKEN and
-// WARDYN_ASSISTANT_TOKEN), so runnerd's own claim step never sees a CLI credential, and without
-// ANTHROPIC_API_KEY, which cliutil.ScrubChildEnv also keeps from every child.
-func withoutCLICredentials(env []string) []string {
+// runnerdWithheld are the variables wardyn-runnerd is not handed: each holds a credential of the CLI or of the
+// control plane, and runnerd reads none of them (ANTHROPIC_API_KEY as cliutil.ScrubChildEnv keeps it from every
+// child). TestRunnerdEnvWithholdsEveryCredentialVariable fails on a WARDYN_ one that is missing.
+var runnerdWithheld = []string{
+	"ANTHROPIC_API_KEY", "WARDYN_ADMIN_TOKEN", "WARDYN_AGE_KEY", assistantTokenEnv, "WARDYN_DIRECTORY_CLIENT_SECRET",
+	"WARDYN_GIT_HELPER_SECRET", "WARDYN_GROUNDTRUTH_TOKEN", "WARDYN_OIDC_CLIENT_SECRET", "WARDYN_ORG_ENROLMENT_TOKEN",
+	"WARDYN_PG_DSN", "WARDYN_PG_MIGRATE_DSN", "WARDYN_REHEARSE_PG_DSN", "WARDYN_RUN_TOKEN", "WARDYN_SCIM_TOKEN",
+	"WARDYN_SCIM_TOKEN_NEXT", "WARDYN_TOKEN",
+}
+
+// withoutCredentials is env without runnerdWithheld, so runnerd's own claim step never sees a CLI credential.
+func withoutCredentials(env []string) []string {
 	kept := make([]string, 0, len(env))
 	for _, kv := range env {
-		switch k, _, _ := strings.Cut(kv, "="); k {
-		case "WARDYN_TOKEN", "WARDYN_ADMIN_TOKEN", assistantTokenEnv, "ANTHROPIC_API_KEY":
-		default:
+		if k, _, _ := strings.Cut(kv, "="); !slices.Contains(runnerdWithheld, k) {
 			kept = append(kept, kv)
 		}
 	}

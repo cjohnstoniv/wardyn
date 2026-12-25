@@ -313,7 +313,7 @@ func (d *Driver) ProbeWindowsVM(ctx context.Context) (WinVMConfig, error) {
 	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: "wardyn-vmprobe-" + uuid.NewString()[:8],
 		Config: &container.Config{Image: vc.QEMUImage, User: vc.user(), Cmd: []string{"wardyn-winvm-disk", "probe", qemu.OVMFCode, qemu.OVMFVars},
-			Labels: map[string]string{labelManaged: "true", labelComponent: "vmprobe"}},
+			Labels: d.probeLabels()},
 		HostConfig: host,
 	})
 	if err != nil {

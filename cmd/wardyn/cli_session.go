@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zalando/go-keyring"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/cliprofile"
 	"github.com/cjohnstoniv/wardyn/internal/filelock"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -282,21 +283,7 @@ func (f fileStore) save(items map[string]cliItem) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(f.dir, "."+cliSessionFile+".*")
-	if err != nil {
-		return err
-	}
-	_, werr := tmp.Write(body)
-	cerr := tmp.Chmod(0o600)
-	if err := errors.Join(werr, cerr, tmp.Close()); err != nil {
-		_ = os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), f.path()); err != nil {
-		_ = os.Remove(tmp.Name())
-		return err
-	}
-	return nil
+	return atomicfile.Write(f.path(), body, 0o600)
 }
 
 // lockRefresh takes <dir>/cli.lock, waiting up to cliLockWait. Every write of a stored item happens under
@@ -416,7 +403,12 @@ func (s *storedSession) refresh(ctx context.Context, st sessionStore) error {
 	req := types.CLISessionRefreshRequest{Secret: s.item.Secret,
 		Proof: cliProof(key, s.origin, route, s.item.SessionID, s.item.Secret, time.Now())}
 	var g types.CLISessionGrant
-	err = cliCall(ctx, s.origin, http.MethodPost, route, "", req, &g)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf(errRenew, s.origin, err)
+	}
+	// The server rotates the secret as it answers, so a renewal once sent is not cut short by the request that
+	// needed it: an unread answer signs this computer out. cliCall's own timeout bounds it.
+	err = cliCall(context.WithoutCancel(ctx), s.origin, http.MethodPost, route, "", req, &g)
 	var ae *sdk.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusUnauthorized && ae.Reason == "cli_session_invalid" {
 		// The secret, the key and the tokens are of no further use: only the session id and why stay.

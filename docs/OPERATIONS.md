@@ -119,7 +119,7 @@ copy is permanent.
     Kubernetes runs' output to `recording`.
 - **Recording-on Kubernetes output.**
   - **The Helm chart's default records nothing** until you set `env.WARDYN_RECORDING_STORE=pg` or turn on `persistence`; `wardyn setup status` shows it in the "Session recording" row.
-  - The session recorder copies what it records to the agent container's log, as its stdout. The runner asks with `WARDYN_REC_STDOUT=1`; the copy opens with the line `wardyn-rec: terminal output follows`, which Wardyn drops.
+  - The session recorder copies what it records to the agent container's log, as its stdout. The runner asks with `WARDYN_REC_STDOUT=1`; the copy opens with `wardyn-rec: terminal output follows`, which Wardyn drops.
   - That output is masked, streamed and kept as a Docker run's is, for the same readers. The run's recording replay keeps its own rule (the owner or an operator).
   - The copy sits unmasked in the container's log on its node until the pod is deleted, as an unrecorded run's output does. The unmasked cast is already in the pod beside it.
   - Anyone with `pods/log` on the namespace can read the copy, not only `pods/exec`. A cluster log collector may ship it off the node and keep it after the pod is deleted. Before 0.11.0-rc.12 a recorded run's terminal output was in neither place.
@@ -958,7 +958,8 @@ commands are the ones in "Back them up" and "Restore them", and in
     - a migration that fails loudly by design (0059's colliding `home_override`, 0060's out-of-set
       `api_tokens.role`) and a boot whose own deadline expires mid-run both reach it,
     - the latter on a context the boot cannot cancel, because by then the trigger-defining files have already
-      committed their `CREATE TRIGGER` and the hardening would otherwise be unrecoverable:
+      committed their `CREATE TRIGGER` and the hardening would otherwise be unrecoverable, and on a new connection
+      when the deadline closed the migration's own in the middle of a file:
     - the next boot reads the reverted `'O'` as the shipped state and finds those files already recorded applied.
   - Every migration that redefines an audit trigger ends in `CREATE TRIGGER`, which always yields `'O'`, so without
     that the 0.7 upgrade would have quietly stripped the hardening off a 0.6.x deployment that had installed it.
@@ -978,7 +979,8 @@ commands are the ones in "Back them up" and "Restore them", and in
   - An empty environment value is ignored, so `WARDYN_AUDIT_SPOOL=` keeps the default path. Only the flag `-audit-spool=`
     (empty) disables the spool. With no spool a failed write is logged only (`AUDIT WRITE FAILED`).
   - A spool that cannot be opened at boot is also absent: one WARN, `audit spool unavailable (failed audit writes will
-    be logged only)`, and wardynd carries on.
+    be logged only)`, and wardynd carries on. With `WARDYN_AUDIT_STRICT` on, wardynd refuses to start instead and names
+    the path; `-audit-spool=` (empty) is how to run strict audit without a spool.
   - When the append itself fails (a full disk, a failed write or fsync), wardynd logs
     `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)` at ERROR with the action. That event is not durably kept (a failed
     fsync can still leave its line on disk): alert on that line.
@@ -988,6 +990,9 @@ commands are the ones in "Back them up" and "Restore them", and in
     intent row cannot first be written to the store. It does not make event capture complete.
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
+    - A maintenance command run beside `wardynd` appends to the same file under a file lock, so the drain keeps its rows. A filesystem with no file locks does not give that.
+    - If someone deletes the spool file while `wardynd` runs, `wardynd` makes it again at the next append or drain pass, with the events that still waited in it, and logs `the audit spool file was deleted` at ERROR. A restart before that, or another file already at that path, loses them.
+    - A process that stops while it holds that lock makes each append beside it try the lock for 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. Before that, an append waits for a drain pass of its own process, up to 15 seconds. Disk reads and writes add to both. A drain pass drops nothing and tries again at the next tick.
   - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
     run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
     upstream fault hint and its audit sink copy move at its row's first database append: the proxy's direct retry or
@@ -1088,13 +1093,14 @@ commands are the ones in "Back them up" and "Restore them", and in
     delete `<spool>.consumed` (the cursor names byte offsets, which the edit moved; replay then restarts from the
     beginning, at least once) and start it again. Never edit either file while wardynd runs: its lock cannot cover
     your edit.
-  - Second, one drain pass is deadline-bounded (15s, half the tick).
-  - The spool lock is held across the store call, so a call that never returns would otherwise stall every request
-    whose own audit write falls back to the spool.
+  - Second, one drain pass is deadline-bounded: its store calls and its waits for the file lock end after 15s, half the
+    tick. The disk copies and syncs that retire what landed have no limit.
+  - A lock inside `wardynd` is held across the store call, so a call that never returns would otherwise stall every
+    request whose own audit write falls back to the spool. The file lock is not held then, so a maintenance command can append.
   - It is reachable without any Wardyn bug since the chain trigger began taking the serializing lock: an external
     session that inserted into `audit_events` and left its transaction open holds it.
-  - A pass that times out replays nothing, counts nothing against any line (a store that never answered has rejected
-    nothing), and retries on the next tick.
+  - A pass that times out keeps what landed before that, counts nothing against any line (a store that never answered
+    has rejected nothing), and retries the rest on the next tick.
 
 - **The synchronous side is bounded too, at 5 seconds** (`db.AuditChainLockTimeout`).
   - Since `0056` the chain trigger takes that lock on *every* insert into `audit_events`, so one transaction that
@@ -1151,6 +1157,7 @@ commands are the ones in "Back them up" and "Restore them", and in
 - **Scraping `/metrics` is not one of the things that lock stalls**.
   - The spool gauges are served from counters, not from a read of the spool file, so a scrape answers in constant time
     while a pass is stuck on a blocked store.
+  - Rows a maintenance command appended are in `wardyn_audit_spool_lines` from this replica's next append or drain pass, normally within 30 seconds. While the spool file cannot be read, the count can be wrong, but it is not 0 while events wait, and `wardynd` logs `audit spool lines could not be counted`. `wardyn_audit_spool_bytes` is 0 while the file's size cannot be read.
   - It has to — those gauges are how you see the outage, and a scrape that waited on the drain lost the whole
     response, `wardyn_store_up` included, once per tick for as long as the condition lasted.
 
@@ -1338,8 +1345,8 @@ row_hash = SHA-256( prev_hash || canonical(id, time, run_id, actor_type,
 - A re-chained tail verifies perfectly clean, and truncating the newest rows leaves a shorter, valid chain (the
   high-water mark below catches it, unless it is rewritten too).
 - The defence against both is **off-box**: every event **whose Postgres write succeeded** carries its
-  `prev_hash`/`row_hash` onto the audit sink stream (`WARDYN_AUDIT_SINKS`), so a SIEM holds head hashes Wardyn
-  cannot later disown.
+  `prev_hash`/`row_hash` onto the audit sink stream (`WARDYN_AUDIT_SINKS`, any sink but `otlp`), so a SIEM holds
+  head hashes Wardyn cannot later disown.
 - That comparison, not the sweep, is the control.
 - A sink's `redact` block never touches `prev_hash`, `row_hash`, `id` or `seq`, so the comparison holds on a redacted JSON sink. See [Export redaction](ENV.md#export-redaction-redact).
 - The qualifier is load-bearing, because the hashes are computed by the write itself.
@@ -1376,11 +1383,12 @@ curl -H "authorization: Bearer $WARDYN_ADMIN_TOKEN" \
 
 ### Signed checkpoints and receipts
 
-A rewrite by someone who holds the database can be re-chained, so the chain alone proves nothing against them. A checkpoint is a signature over the newest rows' hashes, made with a key the database cannot read, so a re-chained tail no longer matches what was signed.
+A rewrite by someone who holds the database can be re-chained, so the chain alone proves nothing against them. A checkpoint is a signature over the newest rows' hashes, made with a key the database cannot read, so rows re-chained under a checkpoint that is still stored no longer match it. If the newest checkpoints are deleted too, only their off-box copies show it.
 
 - **The key.** The boot key `wardyn-audit-receipt-key` (Ed25519) is made on first start, held in `secrets` and sealed by the age key like the other boot keys. A row that cannot be decrypted or parsed is never replaced with a new key.
 - **The interval.** Every `WARDYN_AUDIT_CHECKPOINT_INTERVAL` (default `1m`) one replica signs up to 10,000 new chained rows, more than one checkpoint in a tick when there are more. Nothing is signed while nothing new was logged. `0` turns signing off; 1s to 9s refuses to boot.
-- **Each checkpoint** is logged as `audit.checkpoint.create` and the whole signed statement goes to every audit sink. A SIEM that keeps it holds a head hash and a signature Wardyn cannot later disown. The statement chains to the previous one through `prev`, so a removed checkpoint shows.
+- **Each checkpoint** is logged as `audit.checkpoint.create` and the whole signed statement goes to every audit sink but `otlp`, which sends no row data and no hashes: an install with only that sink keeps no off-box copy to compare, so add a `file`, `webhook` or `syslog` one. A SIEM that keeps it holds a head hash and a signature Wardyn cannot later disown. The statement chains to the previous one through `prev`, so a checkpoint removed from between two others shows.
+- **What needs the off-box copy.** Someone who can delete checkpoints can remove the newest ones, re-chain the rows they covered, and have wardynd sign the rewritten rows. The on-box checks and every later receipt then pass. Compare the `audit.checkpoint.create` statements your sink kept with the stored ones: an earlier statement that is missing, or a different one over the same rows, is the evidence.
 - **The latch.** The signer reads the newest stored checkpoint before each one. If a row in the range fails its hash link (`chain_break`), or the newest checkpoint is not signed by a key this install holds (`foreign_row`), it stops signing until `wardynd` restarts and logs one ERROR line. It writes no audit row, since the log is the thing in doubt. Watch the metrics under [Monitoring](operations/monitoring.md).
 - **After `-retire-previous`.** A checkpoint signed by the retired key that is already the newest at the signer's first read after start is chained to. One that appears later raises `foreign_row` and starts a new genesis at the chain head, without latching.
 - **A restart before the first checkpoint** moves the start: the first checkpoint begins after the chain head the signer read at its first tick.
@@ -1827,7 +1835,7 @@ erases one person's retained records by explicit scope, in one audited act
 | `components` | the components the person saved, the launch intents of their runs, and what each run's snapshot of one they defined says about it; the run keeps a content-free row, which is what a revived run is checked against. A finished run's resolved policy and grants keep the hosts and secret names the run used, as for any other policy, and so do its `run.env_secret.resolve`, `run.file_secret.resolve`, `secret.read` and `run.policy.resolve` rows |
 | `run_setups` | the person's own run templates and every revision of them, the launch intents of their runs, their group template-manager grants, and their name as the author of shared templates, revisions, grants and launch presets, which stay without it |
 | `runner_pools` | the person's own user pools, deleted as their own delete would, their name on every pool row of theirs, and their stored preferences (the pool they default to, their last view); their runners stay |
-| `member_drives` | the drives the person created for themselves, each deleted with its files as their own delete would, and the macOS VM machines they kept, each deleted as their own delete would (`kept_machines` in the row's detail); a drive or machine a run still holds, or whose Mac is away, stays and fails the scope, naming it. A team drive the person made stays for its unit (`kept_team_drives`), unless they had already asked for its delete, which the scope then finishes |
+| `member_drives` | the drives the person created for themselves, each deleted with its files as their own delete would, and the macOS VM machines they kept, each deleted as their own delete would (`kept_machines` in the row's detail); a drive or machine a run still holds, or whose Mac is away, stays and fails the scope, naming it. So does a Linux VM snapshot of theirs that a runner may still hold. A team drive the person made stays for its unit (`kept_team_drives`), unless they had already asked for its delete, which the scope then finishes |
 | `audit_personal_fields` | the person's audit-seal key, every generation: each sealed audit field of theirs reads `[erased]` everywhere it was copied, and the chain still verifies; the approvals they decided keep their state but lose the person's name and the reason they typed; the approvals raised in their runs lose the MCP call's operation key; while one of their runs holds two waiting approvals of one call that differ only by that key, this scope fails and a retry finishes it once either is decided or the run ends; a file download they asked for names `erased` as who asked, and while it waits no person can decide it; this scope also fails while that run holds a waiting download of the same file that already names `erased`, and a retry finishes it the same way; an identity unbind's record of them loses the name; a list source's author and last changer too |
 | `credentials` | the person's stored credentials, their encryption key and provider connection-change records (also erased by `DELETE /people/{principal}/credentials`), their delegated tokens, the Azure DevOps token rows of their runs that are revoked or past their expiry, and the person's repeating schedules |
 
@@ -1941,7 +1949,8 @@ erases one person's retained records by explicit scope, in one audited act
   blanks the creator, and an erasure it fails records no owed deletion, even after the upgrade.
 - The filesystem store syncs its `.erased/<key>.cast` marker before deleting casts and the shared-volume `.log`
   fallback; `<run>.lock` keeps waiting writers on one lock; whole-run erasure tries removing it.
-- Keep these metadata files with the recording root: retention never deletes them.
+- Keep these metadata files with the recording root: retention never deletes them, a run's empty `.lock` included,
+  since a `wardyn-rec` from an older image that shares the directory may be waiting on it.
 - `wardyn-rec`'s `-out-dir` delivery uses the same fence for both original filenames.
 - Its source stream is staged privately; the prepared local copy then overwrites in place under the run lock,
   retaining the destination's write authorization, ownership and permissions.
@@ -2053,7 +2062,7 @@ erases one person's retained records by explicit scope, in one audited act
 | Erase | Credentials, masking copies, components, run setups and runner pools: see [Erase](#erase) |
 | Workspaces | With `WARDYN_SCIM_LEAVER_WORKSPACES` set to `reassign` (the default), each workspace the person owns goes to the operator, renamed when the operator already has one of that name, and audited as `workspace.reassign`; `keep` leaves them. A step that cannot finish keeps the purge pending, and the sweeper retries it |
 | Grants | User-subject grants and governance assignments: see [Grants](#grants) |
-| Runners | Revoked with their unused registration tokens (`DELETE /runners/...`). Their name is cleared as the revoker of any runner and as the minter of a token made for someone else |
+| Runners | Revoked with their unused registration tokens (`DELETE /runners/...`). Their name is cleared as the revoker or trust setter of any runner, and as the minter of a token made for someone else and of its runner. It stays on runner labels and drains they set, and an organization runner's token keeps their email for the claim's second-person check |
 | Invitations, service identities | Invitations to the person deleted, their name cleared from the rest. A service identity they still sponsor keeps the purge pending until handed over (`PATCH /service-identities/{name}`) or retired |
 | Drives | Listed by name in `person.deprovision`, never reclaimed, and the drives the person created are listed too. Reclaim storage with the steps in "Reclaiming a departed person's storage", and delete the drives they created as in "Member drives" |
 
@@ -2197,7 +2206,7 @@ A pending approval waits in the console until someone opens the Approvals page. 
 - `type` must be one this build implements: `webhook`, `teams`, `slack` or `smtp`. Any other value refuses boot.
 - `redact_requester` (optional, per channel, default false) leaves the run owner's principal and email out of that channel's messages, whatever its type.
 - HTTPS is required when `hmac_secret` or `bearer_token` is set or the URL carries userinfo or a query.
-  - Plain HTTP with none of those is allowed for a `webhook`.
+  - Plain HTTP with none of those is allowed for a `webhook`, with a warning at every start: anyone on the path can read who asked and who was notified, and can forge a notice. Move such a channel to `https://`.
   - A `teams` or `slack` URL is itself the credential (a Teams workflow signature in the query, a Slack hook path), so
     it must always be `https://`; boot refuses anything else and the error never shows the URL.
 - `console_url` is optional and must be `https://` with no userinfo, query or fragment.
@@ -2363,9 +2372,11 @@ at tier 0. With `routes` set, the first route that matches an approval chooses i
   - Every tier's rows are written when the approval is raised, due `after` past its request time, and a tier is sent
     only while the approval is still pending.
   - If it was decided first, the row is cancelled unsent.
-  - A config change after a raise does not alter rows already scheduled.
-  - Boot logs a warning for a tier whose `after` is at or beyond `WARDYN_APPROVAL_EXPIRY_AFTER`, because the approval
-    expires before that tier can send.
+  - A config change after a raise does not move scheduled rows, but `notify` is read from the current route's tier of
+    the same number. If that tier is gone or dropped the channel, the row gets no `recipients[]` (`smtp` with no `to`:
+    `no_recipient`). A removed channel's rows record `unknown_channel`.
+  - Boot warns of an `after` at or beyond `WARDYN_APPROVAL_EXPIRY_AFTER`, unless expiry is off. Expiry is a sweep
+    every `WARDYN_APPROVAL_EXPIRY_INTERVAL`, so such a tier sends only if due before that sweep.
 - `notify` fills `recipients[]` (`{role, email}`) in the body: `run_owner` is the run owner's address,
   `profile_contact` is the leaf profile's contact email after the same re-validation the console applies.
   `unit_admins` is each person with a user-subject unit-admin grant on the run's unit or above. A group grant is never expanded, and no one outside that chain is read.
@@ -2416,8 +2427,9 @@ per run per hour (per replica).
     `GET /api/v1/approval-notify/status` (security tier):
     - per channel its `id`, `type`, the destination **host** only (parsed from the URL, never a path, query or
       userinfo), `last_success_at`, the last error class and time, and `failed_last_hour` (rows dead in the last hour).
+      No `last_success_at` means no delivery in 30 days.
   - `GET /api/v1/setup/status` adds a non-blocking `approval_notify` row, present only when the setting is on: `warn`
-    when any row went dead in the last hour, otherwise `ok`.
+    when any row went dead in the last hour, on a removed channel too, otherwise `ok`.
   - The card's "Send test" button calls `POST /api/v1/approval-notify/channels/{id}/test` (security tier, the tier of
     the status read) and shows at once whether the endpoint took the message:
     - The path id is the only input. No body is read, so no URL, host, recipient or text can be supplied and a
@@ -2618,11 +2630,11 @@ Moved to [member-mode.md](operations/member-mode.md#exercising-member-mode-as-an
 > [!WARNING]
 > **Read this before you hand someone a shell on this box.** "Loopback-only" bounds the network, not the *host*: every local user reaches `127.0.0.1`, and two of the published ports are not behind any Wardyn identity at all.
 >
-> - **Postgres, `127.0.0.1:${WARDYN_PG_PORT:-5432}`, password `wardyn-dev`** — a literal published in this repository and written into every stack [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml) starts.
+> - **Postgres, `127.0.0.1:${WARDYN_PG_PORT:-5432}`.** On a stack started from a checkout the password is `wardyn-dev`, a literal published in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml). The one-line installer sets a random one, `WARDYN_PG_PASSWORD` in its `0600` `.env`.
 >   - It is Wardyn's whole system of record.
->   - `psql -h 127.0.0.1 -U wardyn wardyn` from the second person's own shell reads and REWRITES every run, every policy decision and the append-only audit log, under no Wardyn role and leaving no Wardyn audit entry.
+>   - With the published password, `psql -h 127.0.0.1 -U wardyn wardyn` from the second person's own shell reads and REWRITES every run, every policy decision and the append-only audit log, under no Wardyn role and leaving no Wardyn audit entry.
 >   - The admin/member split below is enforced by wardynd, so anything that goes around wardynd is not subject to it.
-> - **The devcontainer-build registry, `127.0.0.1:${WARDYN_REGISTRY_PORT:-5010}`, with no authentication** — any local user can push a layer that a later `WARDYN_ENVBUILD_PUSHED_REF` run pulls and executes.
+> - **The devcontainer-build registry, `127.0.0.1:${WARDYN_REGISTRY_PORT:-5010}`, with no authentication** — local users can read or remove a build's image, not replace it (pulled by digest).
 >
 > Both are governed by host access, so a second person you do not trust with the database is a second person you do not put on this box.
 > Repoint them (`WARDYN_PG_PORT` / `WARDYN_REGISTRY_PORT`) and firewall the loopback ports if your host has more users than that — Wardyn does not do it for you.
@@ -3109,7 +3121,7 @@ grep 'daemon egress proxy configured' <logs>
 
 - A malformed `WARDYN_DAEMON_PROXY_URL` (not `http://`/`https://`, no host, or an embedded credential) refuses boot rather than silently falling back to direct — same posture as `WARDYN_TRUSTED_CA_FILE`.
 
-A server-run egress proxy that cannot reach the control plane keeps up to 50,000 decisions (32 MiB) in its container's temporary directory and sends them once it can, with their own times. Where that directory is not writable, the proxy keeps nothing and reports what it dropped, as before. Decisions still kept when the proxy's container is removed are lost.
+A server-run egress proxy that cannot reach the control plane keeps up to 50,000 decisions (28 MiB) in its temporary directory and sends them later, with their own times. Where it cannot write there, or `wardyn-decision-spool` there is a link or another account's, it keeps nothing and reports what it dropped. Decisions kept when the container is removed are lost.
 
 ### Control-plane to proxy TLS
 
@@ -3297,7 +3309,12 @@ What you get depends on whether `ecosystem` is set:
 | empty (**network only**) | 🟢 yes | 🟢 yes | ⛔ no |
 
 - An ecosystem row gets the per-tool config file `EmitArtifactConfig` ([`internal/hostrules/hostrules.go`](../internal/hostrules/hostrules.go)) writes at dispatch — `.npmrc`, `.config/pip/pip.conf`, `.cargo/config.toml`, `.m2/settings.xml`, `GOPROXY`/`GOSUMDB`, or `.nuget/NuGet/NuGet.Config` — on top of the egress substitution and token injection every redirect gets.
-- A `maven` row's `.m2/settings.xml` also names the run's proxy for `http` and `https` (in the reported case, Maven 3.9's native transport did not use the proxy properties in `MAVEN_OPTS`), replacing the image's own. Without one, a run that found Maven or Gradle, or has no scan, gets a proxies-only file where none exists. The full image's global settings name `wardyn-proxy:3128`; with another proxy URL, a user's own proxy-less `settings.xml` needs its own `<proxy>`. A Maven from `mvnw` or SDKMAN reads only the user file.
+- A run gets these for the ecosystems its allowlist names, by a public registry host or the mirror's own. A file already at that path is kept beside it as `<file>.wardyn-saved`, or `.wardyn-saved.2` and so on if that name is taken. If it can't be kept, it stays as it is, the run's log names it, and that tool gets no mirror.
+- For the other ecosystems, a run that can still reach an unlisted host (`first_use_approval` in a review mode, or `allow_all_egress`) gets the file only where none exists, plus the Go variables; any other run gets nothing.
+- When a home is used again, such as a kept macOS VM's, a run that gets the file refreshes one Wardyn wrote and nobody changed, so it follows a changed mirror.
+- Wardyn records what it wrote under `~/.wardyn/mirror-files`. A file with no record, such as one from an earlier release or after that record could not be saved, stays as it is, and the run's log says so once. To have Wardyn write it again, move the file away and start a run that gets it.
+- The sandbox half of both rules needs agent images of the same release.
+- A `maven` row's `.m2/settings.xml` also names the run's proxy for `http` and `https` (in the reported case, Maven 3.9's native transport did not use the proxy properties in `MAVEN_OPTS`). Without one, a run that found Maven or Gradle, or has no scan, gets a proxies-only file where none exists. The full image's global settings name `wardyn-proxy:3128`; with another proxy URL, a user's own proxy-less `settings.xml` needs its own `<proxy>`. A Maven from `mvnw` or SDKMAN reads only the user file.
 - The env-as-code export carries the same settings in the form a project opened outside Wardyn reads: `.npmrc`, `.cargo/config.toml` and `NuGet.Config` in the project, `GOPROXY`/`GOSUMDB` and `PIP_INDEX_URL` in `devcontainer.json`, and `.m2/settings.xml` for the user to pass to Maven (the exported `AGENTS.md` says how).
 - Several rows can share one `ecosystem` (pip, go and maven name two public hosts, cargo three). Each public host has a role: the first (`registry.npmjs.org`, `pypi.org`, `repo.maven.apache.org`, `proxy.golang.org`, `api.nuget.org`) is the **index**, and a row whose `from` is the index names the mirror in the config; the others are download or checksum hosts and never do. Cargo's index is `index.crates.io`; `crates.io` still names the mirror when no row for `index.crates.io` is configured. With no index row configured at all, the last row does. If the index row is refused (see the credential rule below, or a second port on that run), that ecosystem gets no tool config and no `GOPROXY`/`GOSUMDB`; an earlier download-only row keeps its egress entry and token but is not made the index. A row refused for a second port on a run adds no entry for it, and its ecosystem's public hosts are denied on that run, whatever the run's egress policy, unless another row gives the ecosystem a mirror on it.
 - A `go` redirect keeps Go's checksum database on, reached through the mirror: `GOSUMDB` is `sum.golang.org <to>/sumdb/sum.golang.org`, so the mirror must proxy that path.
@@ -4237,6 +4254,7 @@ With `local.allow_on_laptop_runners: true` (off by default; set it with the swit
 > That strip also means **`set` never restores an integration** — the ones in the file are dropped, the stored ones carried forward untouched.
 
 - `wardyn site-config set` prints a warning naming how many it dropped.
+- `set` leaves the assistant settings as stored too, and warns when the file's differ. A provider the file changes or removes loses its assistant mark.
 - Manage integrations through their own routes (`GET /api/v1/integrations`, `PUT`/`DELETE /api/v1/integrations/{id}`).
 - `set` also decodes the file strictly (`DisallowUnknownFields`, the same validator the server runs).
 - On a whole-document replace a typo'd key would leave the real setting out of the body and delete it, so a misspelled field fails on the host, before anything is sent.
@@ -4292,6 +4310,9 @@ curl -s -X POST http://localhost:8080/api/v1/site-config/test-proxy \
     - Each target publishes a fixed payload; the probe matches it.
     - A reply that arrives but does not match is reported as blocked, naming interception as the cause.
 - `test-redirect` takes `{"from": "..."}` naming an entry already in the stored `egress_redirects` (404 if it names none — `from` only ever *selects* a stored row).
+- A row not in use answers `422` and nothing launches:
+  - `egress_redirect_unsafe_url`: a URL has userinfo, a query string or a fragment.
+  - `egress_redirect_refused`: an earlier redirect's token for the same host has another credential or port. Test asks this for a run that reaches only this row's public hosts; a run that reaches more can get another answer.
 
 > [!IMPORTANT]
 > **It never dials a caller-supplied target**: the probe target always comes from the stored row, never the request body, or the endpoint would be an SSRF gadget with a friendly label.
@@ -4328,8 +4349,9 @@ curl -s -X POST http://localhost:8080/api/v1/site-config/test-proxy \
   - Present only when a `RecordingStore` is configured and the runner advertises session recording; absent (never an empty string) otherwise.
 - **Recording upload path on Kubernetes.**
   - Every exec-mode run's task is wrapped by `wardyn-rec`, which PUTs the recording to the proxy pod in parts while the run goes on and flushes the rest at exit (`http://wardyn-proxy:3128/wardyn/v1/recordings/<runID>`, then `…/parts/<n>`), which forwards it to `WARDYN_CONTROL_PLANE_URL`.
+  - In an image without asciinema the recording is a plain log. The log so far goes up after 5 minutes, then after waits that double up to 12 hours, and the log again at exit; each upload replaces the last. A log that has not grown goes up again after 12 hours, so retention keeps it while the run goes on. An upload holds at most the first 64 MiB, and a longer log ends with a line that says it was cut. A log that is still empty is not uploaded until exit, so a run that has printed nothing has none while it goes on. A run lost before its first upload leaves no recording.
   - The chart points this at the control plane's in-cluster Service FQDN, on the internal TLS port ([Control-plane to proxy TLS](#control-plane-to-proxy-tls)).
-  - Delivery failure is deliberately non-fatal to the task but bounded ([`cmd/wardyn-rec/main.go`](../cmd/wardyn-rec/main.go)'s upload client timeout), so it cannot hold a finished task's exit longer.
+  - Delivery failure is deliberately non-fatal to the task, but it can hold a finished task's exit. Each attempt has its own timeout, 20 seconds plus the time its size takes at 2 Mbit/s: about 4.6 minutes for 64 MiB ([`cmd/wardyn-rec/main.go`](../cmd/wardyn-rec/main.go)). An upload under way at exit is waited for first, and a final one that got no answer or a server error is tried again for up to 30 seconds, the last attempt then running to its own timeout.
   - A cluster-wide baseline default-deny NetworkPolicy or a mesh authorization policy can drop the proxy-pod → control-plane hop even with the ambient-deny ack in place (`WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, "[Kubernetes: known gaps](operations/kubernetes-known-gaps.md#kubernetes-known-gaps)" below).
   - Wardyn's own per-run NetworkPolicy allows are additive only within the namespaced policy model and cannot override a platform-applied deny elsewhere.
   - The probe's `warning` field and `timed_out` state are how you find out.
@@ -4599,6 +4621,8 @@ services:
   fetches the new release's compose file and bumps the image pins in `.env`
   (`WARDYN_AGENT_IMAGES` is **merged**, so an image you added by hand survives),
   while leaving your age key and your ports alone.
+- A `WARDYN_WARDYND_IMAGE` or `WARDYN_PROXY_IMAGE` on your own registry is kept and named in the output. Mirror the new release and change its tag yourself.
+- The first upgrade that finds no `WARDYN_PG_PASSWORD` in `.env` replaces the published database password with a random one, in the database and in `.env` ([ENV.md](ENV.md#wardyn_pg_password)). A host tool that connects with the old password needs the new one.
 - It refuses outright rather
   than continue if `WARDYN_AGE_KEY` is missing, and it re-mints the admin token
   only when the existing one is empty or a placeholder.
@@ -4622,6 +4646,7 @@ curl -fsS http://127.0.0.1:8080/healthz                  # or your WARDYN_UP_POR
 - Installers already published compare major.minor.patch only, so they do not refuse installing a release candidate over the final release of the same version.
 - A downgrade is a refusal that writes nothing, so restore the dump
   onto the older version instead.
+- An older compose file started by hand on the same volume cannot sign in to the database until its password is `wardyn-dev` again ([ENV.md](ENV.md#wardyn_pg_password)).
 - `wardyn --version` says what CLI you have and `/healthz`'s `version` field
   says what the control plane is serving; check both before moving backwards.
 
@@ -4841,7 +4866,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0291` (`0291_runner_event_refusal_windows`) creates `runner_event_refusal_windows`: each runner's current window of `runner.event.refuse` rows (its start, the rows it wrote and the refusals it suppressed), so the bound holds across replicas and restarts. The next window overwrites the row; a row goes with its runner. The migration grants `SELECT, INSERT, UPDATE` on it to every role granted `UPDATE` on `runner_spool_cursors`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no refusal is recorded, and a runner resends each event the organisation refuses.
 - `0292` (`0292_agent_runs_data_out`) adds the nullable `agent_runs.data_out` (`0001`'s table): the run's `data_out` rule, written at dispatch and kept when audit retention removes the run's policy records. Existing runs are filled from the policy records retention has kept, except a run at policy generation 2 or later whose current generation's record is missing: it is left NULL and its rule reads as unreadable. Any other run with none left is set to `blocked` if it predates the newest record retention removed, plus a day, and is not queued, pending or starting with no sandbox. No grant changes.
 - `0293` (`0293_run_support_grants`) creates `run_support_grants`: each request by a super admin to help inside another person's running run, with the owner's answer, the doors and minutes the owner allowed, and when and why the grant ended. It adds `support_grant` and `support_expires` to `attach_tickets` (`0026`'s table) and `support` to `run_attach_leases` (`0129`'s), and runs `CREATE OR REPLACE FUNCTION run_support_grants_end_with_run()` for a trigger on `agent_runs` (`0001`'s table) that ends a run's open grant in the statement that stops the run or marks it lost. The function runs as the migrator, so a run write never fails for want of this table's grant. The migration grants `SELECT, INSERT, UPDATE, DELETE` on the table to every role granted `DELETE` on `run_attach_leases`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no support request or answer is recorded, approval decisions are refused (the server cannot tell whether the person deciding helped in the run), and a person's erasure fails. The run watcher's sweep (which needs `SELECT` and `UPDATE`) and its list of live grants skip a role without `SELECT` on the table; erasing a person's run tasks needs `SELECT`, and `UPDATE` when a grant still holds a reason or an email.
-- `0294` (`0294_portal_issuer`) adds the issuer-portal columns to `delegates` (`0094`'s table; `issuer` is empty on every existing row, which is a console portal as before) and the portal person's columns to `principal_identities` (`0113`'s table). It creates `portal_issuers`, `console_issuers`, `portal_grants` and `portal_person_portals`, and `CREATE FUNCTION principal_identities_portal_lifecycle()` for a trigger on `principal_identities` that refuses a portal person's deactivation deadline, reactivation or purge written by anything but the portal's own store writes, whatever binary sends the SQL. It refuses to run, naming the count, while a `delegates` row with no issuer has an empty `scope_group`: set a group on each, or revoke the portal and delete the row, then upgrade. The migration grants `SELECT, INSERT` on `console_issuers`, and `SELECT, INSERT, UPDATE, DELETE` on the other three, to every role granted `UPDATE` on `delegates`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then a server with console sign-in configured does not start, because at boot it reads `portal_issuers` and records its console issuer in `console_issuers`.
+- `0294` (`0294_portal_issuer`) adds the issuer-portal columns to `delegates` (`0094`'s table; `issuer` is empty on every existing row, which is a console portal as before) and the portal person's columns to `principal_identities` (`0113`'s table). It creates `portal_issuers`, `console_issuers`, `portal_grants` and `portal_person_portals`, and `CREATE FUNCTION principal_identities_portal_lifecycle()` for a trigger on `principal_identities` that refuses a portal person's deactivation deadline, reactivation or purge unless the transaction set the marker `wardyn.portal_lifecycle`, as the portal's own store writes do, whatever binary sends the SQL. The trigger checks that marker, not who writes: any SQL session can set it. The migration refuses to run, naming the count, while a `delegates` row with no issuer has an empty `scope_group`: set a group on each, or revoke the portal and delete the row, then upgrade. The migration grants `SELECT, INSERT` on `console_issuers`, and `SELECT, INSERT, UPDATE, DELETE` on the other three, to every role granted `UPDATE` on `delegates`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then a server with console sign-in configured does not start, because at boot it reads `portal_issuers` and records its console issuer in `console_issuers`.
 - `0295` (`0295_provider_service_grant`) creates `provider_service_grant_status`: each server's last token request outcome for a provider's service grant. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `delegates`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no service grant's token request outcome is recorded.
 - `0297` (`0297_portal_team_drives`) lets `user_drive_grants` (`0054`'s table, whose subject-type check `0079` last replaced) hold a `portal` allocation: a team drive given to an issuer portal, named by the portal's id in canonical lowercase form, with no directory name. It adds `agent_runs.portal_drives` (`0001`'s table), not null, default false, marking a run that mounted a portal's drive, and a check that such a run names the portal that created it, applied to new and changed rows only. Existing rows are unchanged. It creates no table, so no grant changes.
 - `0298` (`0298_deprovision_event_payload`) adds four nullable columns to `deprovision_jobs` (`0127`'s table) for a portal person's suspension and purge: `audit_event_payload`, the actor and data of the audit event a step's first attempt pinned beside `0196`'s id and time, held sealed under a person's audit key so erasing the key erases it, and cleared when the step finishes; and `kill_claimed_at`, `kill_claim_id` and `kill_from`, the claim on one run's kill and the state it was killed from. No grant changes.
@@ -5745,7 +5770,7 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 **List and delete as an admin** (super admin).
 
 - `GET /api/v1/drives/member` lists every person's drives with owner, object and state. `wardyn drive member list` does the same. `GET /drives` does not list them.
-- `DELETE /api/v1/drives/member/{id}` deletes one and its files. `wardyn drive member delete <id> --yes` does the same.
+- `DELETE /api/v1/drives/member/{id}` deletes one and its files. `wardyn drive member delete <id> --yes` does the same. A team drive's files are shared by its unit, so deleting one removes them for everyone there; the `TEAM` column of `wardyn drive member list` names the unit.
 - A disk drive kept on a Mac is the exception, because that Mac deletes the image. While the Mac can't be reached, the answer is `202` with outcome `deferred` and the delete waits for the Mac. If the Mac is no longer registered, the outcome is `record_only`: only the record goes and the image stays on that Mac.
 - A person deletes their own with `DELETE /api/v1/me/drives/{id}`.
 - Every attempt is audited as `drive.member.delete`, with `by` set to `owner` or `admin`.
@@ -5759,6 +5784,11 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 - A pairing that requires approval makes the fill wait for that approval.
 - The drive gets a shallow (depth 1) checkout of the run's branch `wardyn/<run-id>/work`. The run's log line names the commit.
 - A folder that holds files is refused, unless `into` names an empty or absent sub-folder. `lost+found` at the drive's top is ignored.
+- The drive is checked for other runs when the fill is asked for, not held after that. A fill never replaces a file another run writes to the folder meanwhile.
+  - When it sees such a file, it ends with exit code 8, and its output says nothing was copied or lists what was left out. Fill again into an empty folder.
+  - It looks before it moves the clone into place, and afterwards only for names it could not move. A file added in between under another name stays beside the clone, and the fill reports success. Keep other runs off the drive until the fill ends.
+- A repository with a top-level `.wardyn-fill` is refused with exit code 9: the fill uses that name itself.
+- Only the named repository is cloned. The workspace's folders and its other repositories stay out of the run.
 - Refused before any run: no own token or pairing, a run that holds the drive, a run of the person starting, a drive kind or repository this does not cover, and `drive_seed_no_capacity`. A fill never waits in a pool queue, so a capped pool, or one whose runners are all busy, refuses it.
 - Every request from the drive decision on is audited as `drive.seed`. `accepted` means the run was created and is starting. The run's own end says whether the drive was filled.
 
@@ -5981,7 +6011,7 @@ kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
 - The cheap alternative is not renaming a `slug` drive that has claims.
 
 > [!WARNING]
-> **The API refuses the edit; the console has no way to confirm it.**
+> **The API refuses the edit until you confirm it.**
 
 - An
   identity-affecting `PUT /api/v1/drives/{id}` on a drive that already has
@@ -6006,9 +6036,13 @@ kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
   - A portal's allocation moves on `backend` only.
   - A change that moves none is written without confirmation, and its audit row has `rehomed` false.
 - Changing `team` is refused 409 while any allocation (group, person or portal) holds the drive, whatever else the request carries. Remove the allocations first.
+- An edit is refused 409 `user_drive_stale`, confirmed or not, when another edit of the drive was written after this one was checked. Read the drive again before you send the change again.
 - An allocation written while the drive's `team` or write setting changes and the changed rule invalidates that allocation answers 409 `user_drive_grant_conflict`. Read the drive and send the allocation again.
 
-Confirming is an API action, deliberately:
+Plan the data move first (the `kubectl cp` / snapshot restore above), then confirm:
+
+- In the console, the drive editor shows the `409` in a dialog. **Save drive** in that dialog sends the change with the confirmation.
+- Over the API, re-send the request with `?confirm=rehome`:
 
 ```sh
 curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
@@ -6016,10 +6050,7 @@ curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
   -H 'Content-Type: application/json' --data @drive.json
 ```
 
-- The console PUTs with no query parameter and renders the `409` as a save
-  refusal, so an admin cannot click past this.
-- Which is the point: plan the data
-  move (the `kubectl cp` / snapshot restore above) first, then confirm.
+- A confirmed move is refused 409 `user_drive_allocated_conflict` when the drive's number of allocations, or of portal allocations, changed after they were counted. The check compares counts, not names: one person's allocation swapped for another's passes. Send the change without the confirmation to see what moves now.
 - The
   resulting `drive.write` audit row carries **`rehomed: true`**, so an auditor can
   tell a storage re-point from a cosmetic edit after the fact
@@ -6600,9 +6631,12 @@ What the switch needs, and refuses to render or boot without:
     **Azure DevOps sign-in refresh** single-flights, which keep one rotating refresh token from being redeemed twice.
     The AWS SSO one is per stored credential, so one person's sessions renew independently; a capture and the
     credential erase also take the person's AWS SSO lock, and the erase then takes every credential's.
-- They are taken in one order (run operation, run-token mint,
+- A seventh, one per take over request, only orders audit rows: a hand back waits up to 5 seconds for a take over
+  still writing its rows, on any replica, so `takeover.close` follows `takeover.begin`. If that lock cannot be
+  taken, the take over or hand back goes on and a warning is logged.
+- They are taken in one order (the take over request's, run operation, run-token mint,
   the person's AWS SSO lock, then each AWS SSO credential's in a fixed order, Azure DevOps sign-in, the gateway audience, the organisation MCP server key, the document locks, the audit sweep, the audit checkpoint signer last), each
-  nested lock shares its caller's connection, and none proceeds unlocked.
+  nested lock shares its caller's connection, and none but the take over request's proceeds unlocked.
 - A lock
   that cannot be taken answers `503` `lock_unavailable` and is retried.
 - A refresh

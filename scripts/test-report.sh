@@ -470,6 +470,11 @@ if [ -z "${WARDYN_TEST_REPORT_SKIP_FLOOR:-}" ]; then
   if [ "$SUITE" = "conformance-k8s" ] && [ "${WARDYN_TEST_K8S:-}" = "1" ] && [ "${WARDYN_TEST_K8S_AGENT_SANDBOX:-}" != "1" ]; then
     REQUIRE_ALL="$REQUIRE_ALL TestGatedStartGrantWithoutRestart TestGatedStartGrantWithoutRestart/GrantHoldsWithoutARestart TestGatedStartGrantWithoutRestart/RevocationRefusesAndStays TestGatedStartGrantWithoutRestart/GrantAgain"
   fi
+  # Restarting the proxy's container needs a shell on the node, which only a kind cluster gives, so only a job that
+  # declares WARDYN_TEST_K8S_KIND=1 requires it. Nested, so its skip leaves LiveProxyNarrow passing (#4821).
+  if [ "$SUITE" = "conformance-k8s" ] && [ "${WARDYN_TEST_K8S:-}" = "1" ] && [ "${WARDYN_TEST_K8S_KIND:-}" = "1" ]; then
+    REQUIRE_ALL="$REQUIRE_ALL TestConformanceK8s/LiveProxyNarrow/ProxyContainerRestart"
+  fi
   if [ "$SUITE" = "envbuild" ] && [ "${WARDYN_TEST_DOCKER:-}" = "1" ]; then
     REQUIRE_ALL='TestBuild_SmokeDockerd TestBuildFromDevcontainerFiles_BakesAgentCLI TestFinalizeBase_IDEqualsTheDaemonsAuxID'
   fi

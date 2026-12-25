@@ -49,6 +49,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -165,7 +166,7 @@ func run() error {
 	blind := &blindRows{}
 	sink.onDropped = blind.batchDropped
 	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
 		defer cancel()
 		sink.close(shutCtx)
 	}()
@@ -228,7 +229,7 @@ func run() error {
 		// size. Runs in its own goroutine so this initial beat never blocks
 		// startup on a control-plane POST.
 		beat := func() {
-			sink.emit(heartbeatFor(*nodeName, sink.droppedCount(), sink.observedCount(), mapper.droppedUnmappedCount(), sink.observedByKindSnapshot()))
+			sink.emit(heartbeatFor(*nodeName, sink, mapper.droppedUnmappedCount()))
 		}
 		beat()
 		every(ctx, heartbeatIval, func() { blind.resend(sink.emit); beat() })
@@ -260,10 +261,6 @@ func run() error {
 
 	// Tail the export. Returns on ctx cancellation.
 	tailExport(ctx, *exportPath, mapper, sink)
-	slog.Info("wardyn-tetragon-ingest: shutdown",
-		slog.Uint64("posted", sink.postedCount()),
-		slog.Uint64("dropped", sink.droppedCount()),
-	)
 	return nil
 }
 
@@ -375,9 +372,10 @@ func tailExport(ctx context.Context, path string, mapper mapLiner, sink *eventSi
 // export is a new file on a per-boot tmpfs, so there is no history to skip and its first lines must not be lost.
 func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eventSink, fromStart bool) {
 	var (
-		opened bool // the file has been opened once
-		f      *os.File
-		reader *bufio.Reader
+		place exportPlace
+		// reopen asks for the export to be opened; resume says it is after a read error, so the same file
+		// is read on from pos. Any other file is read from its start, since nothing of it has been read.
+		reopen, resume = true, false
 		// pending holds the bytes of a line not yet '\n'-terminated. ReadBytes
 		// returns a partial line together with io.EOF when the writer has not
 		// finished it; those bytes are already consumed from the bufio buffer, so
@@ -399,8 +397,7 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 		// discarded too, since it belongs to the dropped line rather than
 		// starting a new one — after which the NEXT ReadBytes starts a
 		// genuinely fresh line. Also cleared, without waiting for a newline,
-		// on rotation or a read error, since a reopen starts from a file with
-		// no resync owed to it.
+		// when the tail leaves the file or the place it was reading.
 		//
 		// KNOWN LIMITATION (accepted, LOW severity, matches the cost B12b-F9
 		// already accepts for an ordinary torn write): tailExport cannot tell
@@ -415,26 +412,18 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 		// pins the resulting shape: ONE post-drop write is absorbed as the
 		// presumed tail; the write after THAT is read normally.
 		resyncing bool
-		// rotationPending is set when a rotation was detected but the new file
-		// was not yet visible to reopen: the NEXT successful open must then seek
-		// to START (the post-rotation file is entirely unread), closing the race
-		// window instead of falling back to SeekEnd and dropping its head.
-		rotationPending bool
 		// openFailStreak counts consecutive os.Open failures since the last
 		// success. Without it a typo'd/unreadable -export path retried silently
 		// forever (F158): no line anywhere named the bad path while heartbeats
 		// and the stats loop kept printing as if the sensor were healthy.
 		openFailStreak int
 	)
-	// seekEnd=true only on the INITIAL open, so we do not replay an existing
-	// large historical log on startup. A rotation reopen must seek to START:
-	// the new file's beginning is unread ground-truth data — seeking to end
-	// there would silently drop every event written before we noticed the
-	// rotation, a security-signal loss.
-	openFile := func(seekEnd bool) bool {
-		nf, err := os.Open(path)
+	// The first open skips to the end, so an existing large historical log is not replayed on startup. The
+	// bytes it skips are counted (sink.skipped): some may have been written while no sensor was reading.
+	openFile := func() bool {
+		next, r, err := place.reopen(path, resume, fromStart)
 		if err != nil {
-			if !opened && errors.Is(err, fs.ErrNotExist) {
+			if place.f == nil && errors.Is(err, fs.ErrNotExist) {
 				fromStart = true // a file made after this start holds no history to skip
 			}
 			openFailStreak++
@@ -456,65 +445,50 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 			)
 			openFailStreak = 0
 		}
-		if seekEnd && !(fromStart && !opened) {
-			_, _ = nf.Seek(0, io.SeekEnd)
+		if place.f == nil {
+			sink.skipped.Add(uint64(r.at))
 		} else {
-			_, _ = nf.Seek(0, io.SeekStart)
+			if !r.keep {
+				r.unread += int64(len(pending))
+				pending, resyncing = pending[:0], false
+			}
+			if r.unread > 0 || r.sizeErr != nil {
+				sink.skipped.Add(uint64(r.unread))
+				sink.dropped.Add(1) // one loss, of an unknown number of events
+				slog.WarnContext(ctx, "wardyn-tetragon-ingest: left part of the export unread; kernel events may be missing",
+					slog.String("path", path), slog.Int64("bytes", r.unread), slog.Any("size_err", r.sizeErr))
+			}
+			_ = place.f.Close()
 		}
-		f = nf
-		opened = true
-		reader = bufio.NewReader(f)
+		place = next
+		slog.InfoContext(ctx, "wardyn-tetragon-ingest: opened export", slog.String("path", path), slog.Int64("offset", r.at))
 		return true
 	}
 	defer func() {
-		if f != nil {
-			_ = f.Close()
+		if place.f != nil {
+			_ = place.f.Close()
 		}
 	}()
 
 	for ctx.Err() == nil {
-		if f == nil {
-			// Initial / post-read-error reopen seeks to END (don't replay an
-			// existing historical log). But if a rotation was detected and its
-			// new file only just became visible, seek to START so its head is
-			// not skipped.
-			if !openFile(!rotationPending) {
-				if sleepCtx(ctx, time.Second) {
+		if reopen {
+			if !openFile() {
+				if sleepCtx(ctx, exportRetryPause) {
 					return
 				}
 				continue
 			}
-			if rotationPending {
-				slog.InfoContext(ctx, "wardyn-tetragon-ingest: reopened rotated export at offset 0", slog.String("path", path))
-			} else {
-				slog.InfoContext(ctx, "wardyn-tetragon-ingest: opened export", slog.String("path", path))
-			}
-			rotationPending = false
+			reopen = false
 		}
-		chunk, err := reader.ReadBytes('\n')
+		chunk, err := place.reader.ReadBytes('\n')
+		place.advance(chunk)
 		if handleReadChunk(ctx, path, chunk, err, mapper, sink, &pending, &resyncing) {
 			continue
 		}
 		if err == io.EOF {
-			// Detect rotation/truncation: if the file shrank, reopen at the
-			// START of the new file — its beginning is unread data we must not
-			// skip. If the new file is not visible yet, mark rotationPending so
-			// the f==nil retry path also seeks to START once it appears (no head
-			// drop), rather than falling back to SeekEnd.
-			if rotated(f, path) {
-				// The pending partial belongs to the old inode — genuinely gone.
-				pending = pending[:0]
-				resyncing = false // a genuinely new file; nothing left to resync past
-				_ = f.Close()
-				if !openFile(false) {
-					f = nil
-					rotationPending = true
-					if sleepCtx(ctx, 250*time.Millisecond) {
-						return
-					}
-				} else {
-					slog.InfoContext(ctx, "wardyn-tetragon-ingest: reopened rotated export at offset 0", slog.String("path", path))
-				}
+			// Rotated or truncated: the new file is read from its start, however late it appears.
+			if rotated(place.opened, place.pos, path) {
+				reopen, resume = true, false
 				continue
 			}
 			// Not rotated: keep pending (or resyncing) across the sleep. The
@@ -523,19 +497,158 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 			if sleepCtx(ctx, 250*time.Millisecond) {
 				return
 			}
-			continue
+			var same bool
+			if same, err = place.holds(place.f); err == nil {
+				if !same { // truncated and filled past pos during the sleep
+					reopen, resume = true, false
+				}
+				continue
+			}
 		}
 		if err != nil {
-			// Read error: the handle and any partial are suspect. Discard
-			// pending and reopen on next loop.
-			pending = pending[:0]
-			resyncing = false // reopening; nothing left to resync past
-			_ = f.Close()
-			f = nil
-			if sleepCtx(ctx, time.Second) {
+			place.readFails++
+			reopen, resume = true, true
+			slog.WarnContext(ctx, "wardyn-tetragon-ingest: reading the export failed; reopening it",
+				slog.String("path", path), slog.Int64("offset", place.pos), slog.Any("err", err))
+			if sleepCtx(ctx, exportRetryPause) {
 				return
 			}
 		}
+	}
+}
+
+// exportRetryPause is the wait after a failed open or read, a variable so a test need not sit it out.
+var exportRetryPause = time.Second
+
+// exportReader is what the tail reads a newly opened export through, from offset at; a variable so a test can fail
+// the seek or a read. At 0 there is nothing to seek, so a pipe can be read too.
+var exportReader = func(f *os.File, at int64) (io.Reader, error) {
+	if at == 0 {
+		return f, nil
+	}
+	_, err := f.Seek(at, io.SeekStart)
+	return f, err
+}
+
+// maxReadFails is how many read errors in a row at one offset end the retries: the tail then skips to the
+// file's end, since a sensor stuck on one unreadable spot would miss everything written after it.
+const maxReadFails = 5
+
+// overlapBytes is how much of what was read is compared before reading on. It covers the end of an export line,
+// which has the event's time in it.
+const overlapBytes = 256
+
+// exportPlace is where the tail stands in the export. It changes as one: reopen answers the next place only when
+// the new handle is identified and stands at its offset, so after a failure the tail goes on from the old one.
+type exportPlace struct {
+	// f stays open until its successor is: while it is, its inode cannot be reused, and what the tail
+	// leaves unread in it can be measured.
+	f      *os.File
+	opened os.FileInfo // f's identity, taken when it was opened, so a later failed Stat cannot lose it
+	reader *bufio.Reader
+	pos    int64 // the offset in f just past the last byte read
+	// last holds the bytes just before pos, up to overlapBytes: a file truncated in place and filled past pos
+	// again has other bytes there.
+	last      []byte
+	readFails int // read errors at pos since the last byte read
+}
+
+// resumption says where the next place starts: on from the old one (keep), or at another offset, with unread bytes
+// left behind for good. sizeErr is that the old file was replaced and its size could not be read, so unread is not known.
+type resumption struct {
+	at      int64
+	keep    bool
+	unread  int64
+	sizeErr error
+}
+
+// advance records chunk as read.
+func (p *exportPlace) advance(chunk []byte) {
+	if len(chunk) == 0 {
+		return
+	}
+	p.pos += int64(len(chunk))
+	p.readFails = 0
+	p.last = append(p.last, chunk[max(len(chunk)-overlapBytes, 0):]...)
+	p.last = append(p.last[:0], p.last[max(len(p.last)-overlapBytes, 0):]...)
+}
+
+// holds reports whether f still has the last bytes read just before pos. A file that ends sooner does not.
+func (p *exportPlace) holds(f *os.File) (bool, error) {
+	buf := make([]byte, len(p.last))
+	if _, err := f.ReadAt(buf, p.pos-int64(len(buf))); err != nil {
+		if err == io.EOF {
+			return false, nil
+		}
+		return false, err
+	}
+	return bytes.Equal(buf, p.last), nil
+}
+
+// reopen opens the export now at path and answers the place to read it from. resume says it is after a read error.
+// With no file open yet, that is the file's end unless fromStart.
+func (p *exportPlace) reopen(path string, resume, fromStart bool) (next exportPlace, r resumption, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return next, r, err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+		}
+	}()
+	fi, err := f.Stat()
+	if err != nil {
+		return next, r, err
+	}
+	switch {
+	case p.f != nil:
+		same := resume
+		if resume && os.SameFile(p.opened, fi) {
+			var herr error
+			if same, herr = p.holds(f); herr != nil {
+				if p.readFails++; p.readFails < maxReadFails {
+					return next, r, herr
+				}
+				same = true // the spot stays unreadable: reopenAt leaves it
+			}
+		}
+		r = p.reopenAt(fi, same)
+	case !fromStart:
+		r.at = fi.Size()
+	}
+	src, err := exportReader(f, r.at)
+	if err != nil {
+		return next, r, err
+	}
+	next = exportPlace{f: f, opened: fi, reader: bufio.NewReader(src), pos: r.at}
+	if r.keep {
+		next.last, next.readFails = p.last, p.readFails
+		return next, r, nil
+	}
+	next.last = make([]byte, min(r.at, overlapBytes))
+	if _, rerr := f.ReadAt(next.last, r.at-int64(len(next.last))); rerr != nil {
+		next.last = nil // nothing to compare with until the next read
+	}
+	return next, r, nil
+}
+
+// reopenAt says where to read cur, the export now at the path: on from pos when a read error is all that happened
+// (same), else from a file's start or, at a spot that stays unreadable, its end.
+func (p *exportPlace) reopenAt(cur os.FileInfo, same bool) resumption {
+	switch {
+	case !os.SameFile(p.opened, cur):
+		old, err := p.f.Stat()
+		if err != nil {
+			return resumption{sizeErr: err}
+		}
+		return resumption{unread: max(old.Size()-p.pos, 0)}
+	case !same || cur.Size() < p.pos: // truncated in place
+		return resumption{}
+	case p.readFails < maxReadFails:
+		return resumption{at: p.pos, keep: true}
+	default:
+		return resumption{at: cur.Size(), unread: cur.Size() - p.pos}
 	}
 }
 
@@ -566,30 +679,19 @@ func processLine(line []byte, mapper mapLiner, sink *eventSink) {
 }
 
 // rotated reports whether the file at path is a different file than the open
-// handle (log rotation). Two independent signals are checked because either
+// one, identified by opened and read up to pos (log rotation). Two independent signals are checked because either
 // alone can miss a rotation: a size shrink catches truncate-in-place, but an
 // atomic rename-and-recreate (the pattern this sidecar's own doc comment
 // describes) can leave the new file's size >= our offset — in that case the
 // old check would keep polling the orphaned, no-longer-written old inode
 // forever while new data piles up under the same path. Comparing inode
 // numbers (stable across a rename) catches that case too.
-func rotated(f *os.File, path string) bool {
-	cur, err := f.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return true
-	}
+func rotated(opened os.FileInfo, pos int64, path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return false // file gone momentarily; keep our handle and retry
 	}
-	if fi.Size() < cur {
-		return true
-	}
-	openFI, err := f.Stat()
-	if err != nil {
-		return true
-	}
-	return inode(fi) != inode(openFI)
+	return fi.Size() < pos || inode(fi) != inode(opened)
 }
 
 // inode extracts the inode number from a os.Stat/os.File.Stat result. Returns

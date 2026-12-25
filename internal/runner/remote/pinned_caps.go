@@ -5,6 +5,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -52,6 +53,16 @@ func (s *Substrate) pinCaps(ctx context.Context) (session, runnerwire.Caps, erro
 		return nil, runnerwire.Caps{}, fmt.Errorf("%w: no capabilities reported yet", runner.ErrRunnerOffline)
 	}
 	return sess, c, nil
+}
+
+// replaceOutcome is a sent replace_proxy's error for the caller. Only the runner's own answer can say the old proxy was
+// left untouched: with none received (the link dropped, or ctx ended), the runner may have replaced or stopped it.
+func replaceOutcome(err error) error {
+	var answered *runnerwire.Error
+	if err == nil || errors.As(err, &answered) {
+		return err
+	}
+	return fmt.Errorf("%w: no answer from the runner: %w", runner.ErrProxyReplaceFailed, err)
 }
 
 // refCallFenced is refCall acting for policy generation gen (0 names none, and the wire omits it). The generation is

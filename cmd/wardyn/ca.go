@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/certbundle"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -242,27 +243,12 @@ func writeAnchors(path string, pemBytes []byte) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".add-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(pemBytes); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), 0o400); err != nil {
-		return err
-	}
 	// A read-only target cannot be replaced on Windows; make it writable first.
 	_ = os.Chmod(path, 0o600)
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := atomicfile.Write(path, pemBytes, 0o400); err != nil {
 		return err
 	}
-	_, _, err = certbundle.LoadFile(path, time.Now())
+	_, _, err := certbundle.LoadFile(path, time.Now())
 	return err
 }
 

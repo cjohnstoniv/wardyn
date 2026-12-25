@@ -96,6 +96,7 @@ type Server struct {
 	authorityTest  attachAuthorityTimings // per-server test overrides, the same shape as pingEvery
 	sessionBudgets sessionBudgetState     // the site's open-session budget as last read, and the tests' overrides (session_budget.go)
 	attachRuns     attachRunWatchState    // the shared run read every open attach socket's re-check uses (attach_run_watch.go)
+	sponsorMoves   sponsorRecheck         // wakes the open sessions when a sponsorship ends (sponsor_recheck.go)
 	// localAttachSubs (localAttachSubFor) and localCovered (promotionCovered) replace a local attach's substrate and corpus proof; queueRace runs at each queueRace* point (queueRaceAt). Tests only.
 	localAttachSubs func(id uuid.UUID) localAttachSub
 	localCovered    func(runID uuid.UUID) bool
@@ -172,6 +173,7 @@ type Server struct {
 	peering         peerState
 	leaseKeeperOnce sync.Once       // starts attachLeaseKeeper (attach_lease.go)
 	runEvents       runEventHub     // each run's lifecycle event ring (run_events.go)
+	runEventOutbox  runEventOutbox  // each run's events still to be sent to the other replicas (live_bus.go)
 	assistantLive   assistantLive   // the assistant's wake-ups and each person's open reads (assistant_session_events.go)
 	leaseDeferred   sync.Map        // see deferRenewedLease
 	execOutputs     execOutputTails // each non-interactive run's output tail (run_output.go)
@@ -195,11 +197,11 @@ type Server struct {
 	authFailedLimiter authFailedLimiter
 	// sshKeyLimiters rate-bounds the ssh.authenticate refusal rows that name a registered key, per key.
 	sshKeyLimiters sshKeyLimiters
-	// authFailedStreak is the open run of identical consecutive auth.fail rows
-	// the coalescer is folding (see coalesceAuthFailed, http.go). Process-local
+	// authFailedStreaks are the open runs of identical auth.fail rows the
+	// coalescer is folding, by key (see coalesceAuthFailed, http.go). Process-local
 	// like the bounds above. Zero value is ready to use.
 	authFailedStreakMu sync.Mutex
-	authFailedStreak   *authFailedStreak
+	authFailedStreaks  map[authFailedKey]*authFailedStreak
 	// identityExpiredSeen is the per-run once-guard behind run.identity.expire
 	// (claimIdentityExpired, http.go): a run whose identity has expired keeps
 	// calling /internal/* and 401ing, so the row has to be emitted once per run
@@ -286,4 +288,6 @@ type Server struct {
 	// real ~35s budget. Zero (the default) means "use backgroundShutdownBudget".
 	// See background.go; signInCaptureKillGrace is ssotoken.go's (tests set 0).
 	bgWaitBudget, signInCaptureKillGrace time.Duration
+	// strandGrace overrides strandedDispatchGrace for this server only (tests); zero means the constant.
+	strandGrace time.Duration
 }

@@ -36,8 +36,8 @@ func main() {
 }
 
 // exitCode treats the cancellation a SIGTERM or interrupt causes as a clean stop,
-// so an orchestrator does not read a deliberate shutdown as a crash. contain's
-// own codes (containExit) are passed through; any other error is 1.
+// so an orchestrator does not read a deliberate shutdown as a crash. An
+// outcome's own code (containExit) is passed through; any other error is 1.
 func exitCode(ctx context.Context, err error) int {
 	if err == nil || (errors.Is(err, context.Canceled) && ctx.Err() != nil) {
 		return 0
@@ -53,14 +53,14 @@ func rootCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "wardyn-runnerd", Short: "Run a registered Wardyn runner", Version: version.String(), SilenceUsage: true, SilenceErrors: true,
 		// Every command that talks to Docker follows the engine the docker CLI would use (resolveDockerHost);
 		// the Docker SDK reads DOCKER_HOST alone.
-		// serve decides its engine itself, after it has read its settings; contain needs no engine.
+		// serve decides its engine itself, after it has read its settings; contain and managed-org need no engine.
 		PersistentPreRunE: func(c *cobra.Command, _ []string) error {
-			if c.Name() == "serve" || c.Name() == "contain" {
+			if c.Name() == "serve" || c.Name() == "contain" || c.Name() == "managed-org" {
 				return nil
 			}
 			return followDockerContext()
 		}}
-	cmd.AddCommand(newRegisterCommand(), newSetupCommand(), newDoctorCommand(), newServeCommand(productionRunnerHooks), newMacOSVMCommand(), newDriveCommand(), newContainCommand())
+	cmd.AddCommand(newRegisterCommand(), newSetupCommand(), newDoctorCommand(), newServeCommand(productionRunnerHooks), newMacOSVMCommand(), newDriveCommand(), newContainCommand(), newManagedOrgCommand())
 	return cmd
 }
 

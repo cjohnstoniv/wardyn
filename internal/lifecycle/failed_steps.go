@@ -13,6 +13,7 @@ import (
 // pat_revoke_pending is absent on purpose: a PAT revoke still pending is not a failure of the cascade.
 var failedStepNames = map[string]string{
 	"runner_error":           "sandbox_teardown",
+	"teardown_error":         "sandbox_teardown", // the reaper's key for the same step
 	"identity_error":         "identity_revoke",
 	"broker_error":           "broker_revoke",
 	"proxy_config_error":     "proxy_config_drop",

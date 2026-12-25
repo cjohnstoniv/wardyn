@@ -93,6 +93,7 @@ vi.mock("sonner", () => ({ toast: { warning: vi.fn(), error: vi.fn(), success: v
 
 import { RunDetailScreen } from "./run-detail";
 import { toast } from "sonner";
+import { RUN_COCKPIT } from "../wardyn/copy";
 
 beforeEach(() => {
   // review R-07: clears toast.warning/error/success's call history too — the
@@ -313,10 +314,8 @@ describe("RunDetailScreen — onClone refuses on an unreadable audit row (review
   });
 });
 
-// The run-detail Audit tab's own fetch is capped at LIST_LIMIT
-// (server: auditPerRunDefaultLimit) and returned oldest-first — a chatty run's
-// later events can silently fall off the end. A capped page must say so; a
-// page under the cap must not.
+// The run page reads a trail's oldest page and, past LIST_LIMIT rows, its newest. The Audit tab says what those two
+// leave out, and says nothing when they hold every event.
 // 15s suite default, not vitest's 5s: the capped case renders a 1000-row audit
 // list and then drives a userEvent click through it — under a second alone, but
 // deterministically over the 5s ceiling when all 79 files run in parallel.
@@ -334,27 +333,26 @@ describe("RunDetailScreen — Audit tab truncation cue", { timeout: 15_000 }, ()
     };
   }
 
-  it("shows a truncation cue when the per-run window hits the 1000 cap", async () => {
-    listAuditMock.mockImplementation((_id: string, action?: unknown) =>
-      Promise.resolve(action ? [] : Array.from({ length: 1000 }, (_, i) => auditEvent(i))),
+  const page = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => auditEvent(from + i));
+
+  it.each([
+    ["one page", page(0, 1), [], null, "1 event"],
+    ["two pages that meet", page(0, 1000), page(500, 1500), null, "1500 events"],
+    ["a middle left out", page(0, 1000), page(1500, 1510), "Showing the first 1000 and the newest 10 events for this run. Events between them may be missing.", "at least 1010 events"],
+    ["a newest page that failed", page(0, 1000), null, "Showing the first 1000 events for this run. Later events couldn't be loaded.", "at least 1000 events"],
+  ])("says what is missing with %s", async (_n, oldest, newest, note, count) => {
+    listAuditMock.mockImplementation((_id: string, f?: { newest?: boolean }) =>
+      !f ? Promise.resolve(oldest) : !f.newest ? Promise.resolve([]) : newest ? Promise.resolve(newest) : Promise.reject(new Error("down")),
     );
     renderRun(RUN);
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     await user.click(await screen.findByRole("tab", { name: /audit/i }));
 
-    expect(await screen.findByText(/truncated, oldest-first/i)).toBeInTheDocument();
-  });
-
-  it("shows no truncation cue under the cap", async () => {
-    listAuditMock.mockImplementation((_id: string, action?: unknown) =>
-      Promise.resolve(action ? [] : [auditEvent(1)]),
-    );
-    renderRun(RUN);
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    await user.click(await screen.findByRole("tab", { name: /audit/i }));
-
-    await screen.findByText(/1 event for this run/i);
-    expect(screen.queryByText(/truncated, oldest-first/i)).not.toBeInTheDocument();
+    expect(await screen.findByText(new RegExp(`Append-only · ${count} for this run`))).toBeInTheDocument();
+    if (note) expect(screen.getByText(note)).toBeInTheDocument();
+    else expect(screen.queryByText(/^Showing the first/)).not.toBeInTheDocument();
+    // A page that could not be read can be asked for again.
+    expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(newest ? 0 : 1);
   });
 });
 
@@ -389,6 +387,23 @@ describe("RunDetailScreen — Audit tab names a rule-decided tool call", () => {
     expect(await screen.findByText("Decided by rule")).toBeInTheDocument();
     expect(screen.getByText("policy:tool-allow")).toBeInTheDocument();
     expect(screen.queryByText("wardynd:8080")).not.toBeInTheDocument();
+  });
+});
+
+// A trail that could not be read is not a run with no events.
+describe("RunDetailScreen — Audit tab whose read failed", () => {
+  const auditTab = async () => userEvent.setup({ pointerEventsCheck: 0 }).click(await screen.findByRole("tab", { name: /audit/i }));
+
+  it("says so and offers a retry, which reads the trail again", async () => {
+    listAuditMock.mockImplementation((_id: string, action?: unknown) => (action ? Promise.resolve([]) : Promise.reject(new Error("audit store down"))));
+    renderRun({ ...RUN, state: "COMPLETED" });
+    await auditTab();
+    expect(await screen.findByText(RUN_COCKPIT.auditLoadError)).toBeInTheDocument();
+    expect(screen.queryByText("No events yet")).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 events for this run/)).not.toBeInTheDocument();
+    listAuditMock.mockResolvedValue([]);
+    await userEvent.setup({ pointerEventsCheck: 0 }).click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No events yet")).toBeInTheDocument();
   });
 });
 

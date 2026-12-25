@@ -90,6 +90,16 @@ func (s *Server) startCompletionWatcher(runID uuid.UUID, ref, agentExecID string
 					return
 				}
 				defer unlock()
+				// As for an exit below: a kept run is not finalized, and one that cannot be read stays for the sweep.
+				cur, gerr := s.getRunHeld(ctx, runID)
+				if gerr != nil {
+					slog.WarnContext(ctx, "wardynd: completion watcher could not read its run after its agent never started; leaving it RUNNING for the stale-watcher sweep",
+						slog.String("run_id", runID.String()), slog.Any("err", gerr))
+					return
+				}
+				if runIsKept(cur) {
+					return
+				}
 				applied, uerr := s.casRunStateHeld(ctx, runID, types.RunRunning, types.RunFailed)
 				if uerr != nil {
 					data["error"] = auditStep(ctx, auditStepMarkRunComplete, uerr, slog.String("run_id", runID.String()))

@@ -8,9 +8,9 @@ run-name: ${{ inputs.dispatch_id && format('Nightly (full-stack e2e) [{0}]', inp
 # security e2e (test/e2e/e2e.sh) and the docker-tagged report suite.
 # Runs nightly and on manual dispatch. A failure in a watched lane (notify-new-lanes' needs) is a real
 # regression in the end-to-end security invariants (L0 egress, metadata block, kill cascade, brokered
-# credentials, recording delivery). e2e-live, the job that runs test/e2e/e2e.sh, is not watched: it carries
-# two known failures (see notify-new-lanes), is skipped for scope=candidate and is not in release.yml's
-# watched list, so its colour proves nothing and its FAIL lines must be read in the log.
+# credentials, recording delivery). e2e-live, the job that runs test/e2e/e2e.sh, holds no release: it is skipped
+# for scope=candidate and is not in release.yml's watched list until a nightly shows it green. A red there opens
+# an issue of its own (notify-unwatched-lanes).
 
 on:
   schedule:
@@ -88,8 +88,8 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "3"
 
 # Every job sets timeout-minutes, at least twice its measured maximum (docs/REPO-CI.md).
-# e2e-live failed in every nightly measured, so no green duration exists for it and its
-# limit is wider still; docker-tagged-live's limit comes from its green runs (see its comment).
+# e2e-live failed in every nightly measured for that table, so no green duration exists for it and
+# its limit is wider still; docker-tagged-live's limit comes from its green runs (see its comment).
 jobs:
   e2e-live:
     if: inputs.scope != 'candidate'
@@ -391,6 +391,21 @@ jobs:
           sudo systemctl restart docker
           docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc-trace")' >/dev/null
           go test -count=1 -run '^TestGvisorMonitorLive$' -v ./cmd/wardyn-tetragon-ingest/ 2>&1 | tee test/reports/e2e/cc2-gvisor-monitor.log
+      # Codex's own sandbox under gVisor: the real codex-cli image, held to workspace-write by the requirements file.
+      # Read-only does not start at CC2 (agentpolicy.CodexSandboxStarts), so the grep asks for workspace-write's pass
+      # and a skipped test fails the step. Never run on a hosted runner before, so a release candidate skips it.
+      - name: Codex holds to its sandbox mode at CC2
+        if: inputs.scope != 'candidate'
+        env:
+          WARDYN_TEST_DOCKER: "1"
+          WARDYN_TEST_CODEX_IMAGE: wardyn/agent-codex-cli:local
+          WARDYN_TEST_HARNESS_SANDBOX_CLASS: CC2
+        shell: bash # pipefail — see the e2e-live job above
+        run: |
+          docker build -f deploy/images/codex-cli/Dockerfile -t "$WARDYN_TEST_CODEX_IMAGE" .
+          log=test/reports/e2e/cc2-codex-sandbox.log
+          go test -tags docker -count=1 -timeout 10m -v -run '^TestHarnessSandbox_CodexHoldsToItsMode$' ./test/conformance/ 2>&1 | tee "$log"
+          grep -q -- '--- PASS: TestHarnessSandbox_CodexHoldsToItsMode/workspace-write' "$log" || { echo "::error::the Codex sandbox test did not run"; exit 1; }
       - name: Upload CC2 results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -3249,17 +3264,10 @@ jobs:
   # red nightly blocked nothing and told nobody.
   #
   # SCOPED TO EVERY LANE WITH NO CHARACTERISED NOISE — which is every job in this
-  # workflow except `e2e-live`. The flagship `e2e-live` job's failure is now
-  # CHARACTERISED (T-06, #666) as TWO known-fails, not one: step (i) fails
-  # because no model credential resolves for "claude-code" in the nightly
-  # estate, so the run never exits and its recording is never delivered
-  # (#965); step (g), the OIDC login flow, separately fails behind a curl
-  # blank-argument error in its own helper script, unrelated to the model
-  # credential (#1181). Wiring a notification to e2e-live before both close
-  # would fire every night, and an alert that always fires is one everybody
-  # filters by week two — the same end state as no alert, reached
-  # expensively. Add e2e-live to notify-new-lanes' needs: once #965 and
-  # #1181 both close.
+  # workflow except NOTIFY_EXEMPT's in scripts/test-repo-guards.sh. `e2e-live` and
+  # the lanes there with a date have a notifier of their own, notify-unwatched-lanes:
+  # one issue per red lane, and no release held. A lane that has gone green on a
+  # nightly moves from its needs to notify-new-lanes' and release.yml's watched=.
   #
   # It was scoped to two lanes for the same reason and never widened as lanes
   # were added, so six of eight failed SILENTLY — `test-drive` included, the only
@@ -3374,7 +3382,7 @@ jobs:
   # builds; this scans what adopters actually pull, because a CVE disclosed after
   # a release lands in the images we shipped a week ago and no PR touches them.
   # It resolves the latest published release (prereleases included, drafts
-  # excluded) and scans its six agent images from ghcr with ci.yml's STRICT
+  # excluded) and scans the ten images it published to ghcr with ci.yml's STRICT
   # policy: any CRITICAL, fixed or not, minus .trivyignore (and, for agent-novnc-signin,
   # .trivyignore.novnc-signin). Teams that mirror
   # through scanners that count a CRITICAL fixed in any Debian release, so a red
@@ -3396,7 +3404,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc, agent-novnc-signin]
+        # release.yml's publish set, held equal by scripts/test-repo-guards.sh guard 16.
+        name: [wardynd, wardynd-fips, wardyn-proxy, wardyn-runnerd, agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc, agent-novnc-signin]
         # line: the Nth newest minor line with a published release, so each line still patched is scanned.
         # 0.10 is end-of-life, so only the two newest lines are scanned: the newest (0.12, even while only a release candidate
         # is published) and the one before it (0.11, which holds Latest and still gets patches). Drop 2 when 0.11 stops.
@@ -3435,7 +3444,7 @@ jobs:
           echo "Scanning ${NAME} from release ${tag} (line ${line})"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
       # Same DB cache ci.yml's trivy job restores (ci.yml saves it from main pushes),
-      # so five parallel scans do not each download the vulnerability DB from a
+      # so the parallel scans do not each download the vulnerability DB from a
       # rate-limited registry. trivy-action's own cache stays off (cache: false).
       - name: Trivy DB cache key date
         id: cache-date
@@ -3494,14 +3503,14 @@ jobs:
           set -euo pipefail
           failed="$(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS_JSON" | paste -sd ',' - | sed 's/,/, /g')"
           title="nightly: the published-image scan failed"
-          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number,title | jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Still failing (${failed:-no job reported failure}): $RUN_URL"
           else
             body=$(printf '%s\n' \
               "The published-image scan failed; see the run." \
               "" \
-              "The job strict-scans the latest published release's agent images (agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc, agent-novnc-signin) for any CRITICAL, fixed or not, minus .trivyignore (and, for agent-novnc-signin, .trivyignore.novnc-signin). A red run is either a finding or a scan failure (DB download, image pull, no release to resolve); the run log says which and names the image, package and CVE for a finding. A finding means a patch release is due." \
+              "The job strict-scans the published images of the two newest release lines (wardynd, wardynd-fips, wardyn-proxy, wardyn-runnerd, agent-base, agent-codex-cli, agent-aws-sso, agent-vscode, agent-novnc, agent-novnc-signin) for any CRITICAL, fixed or not, minus .trivyignore (and, for agent-novnc-signin, .trivyignore.novnc-signin). A red run is either a finding or a scan failure (DB download, image pull, no release to resolve); the run log says which and names the image, package and CVE for a finding. A finding means a patch release is due." \
               "" \
               "Failed in this run: ${failed:-no job reported failure}" \
               "" \
@@ -3612,7 +3621,7 @@ jobs:
   # recipe's writable mounts (TestConformanceK8sReadOnlyRoot through the driver's test seam, by tag).
   kind-readonly-root-operator-images:
     if: inputs.scope != 'candidate'
-    name: read-only root (${{ matrix.name }})
+    name: kind-readonly-root-operator-images (${{ matrix.name }})
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
@@ -4225,6 +4234,34 @@ jobs:
             local/evidence/cp-outage-walk-weekly/**
           if-no-files-found: error
 
+  # The tests only a Windows build has: the folder sync's record of a read-only file, and the refusal of
+  # `attach --via local`. ci.yml's cross-os job vets both packages for Windows but cannot run them. By name, not the
+  # whole packages, whose other tests were written for Linux and macOS. Never run on a hosted runner before, so it is
+  # in NOTIFY_EXEMPT (scripts/test-repo-guards.sh) and holds no release until a scheduled green.
+  windows-tests:
+    if: inputs.scope != 'candidate'
+    runs-on: windows-2025
+    # Not yet measured: a cold compile of two packages and their dependencies.
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Bounded retry of the module fetch only; go.sum verifies each module.
+      - shell: bash
+        run: for i in 1 2 3; do go mod download && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done
+      - name: Windows-only tests
+        shell: bash # pipefail — see the e2e-live job above
+        run: |
+          log="$RUNNER_TEMP/windows-tests.out"
+          go test -count=1 -timeout 10m -v -run '^(TestPass_AReadOnlyPullIsRecordedWithAWarning|TestPass_OnlyAReadOnlyRefusalSkipsTheFlush|TestAttachViaLocalRefusedOnWindows)$' ./internal/foldersync/ ./cmd/wardyn/ 2>&1 | tee "$log"
+          # A renamed test matches nothing and still passes, so count the three.
+          test "$(grep -c -- '^--- PASS: Test' "$log")" = 3
+
   # TestOutageRecover_ServerDocker_Docker (internal/api, -tags docker): a real control-plane outage of 70 minutes on the
   # Docker driver. docker-tagged-live skips it (WARDYN_TEST_REPORT_SKIP) because its go timeout and job limit are shorter.
   # Same schedule and exemption as cp-outage-weekly: not a candidate gate until a scheduled green.
@@ -4361,17 +4398,53 @@ jobs:
           title="nightly: a governed e2e lane is failing"
           # Deduplicate by title: a lane that stays broken for a week should
           # append to one issue, not open seven.
-          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number,title | jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Still failing (${failed:-no job reported failure}): $RUN_URL"
           else
             body=$(printf '%s\n' \
               "One of the nightly lanes this job watches failed: $(jq -r 'keys | join(", ")' <<<"$NEEDS_JSON")." \
               "" \
-              "None of them shares the pre-existing failures of the older e2e-live job (deliberately not watched here)." \
+              "A red in any of them also holds a release." \
               "" \
               "Failed in this run: ${failed:-no job reported failure}" \
               "" \
               "Run: $RUN_URL")
             gh issue create --title "$title" --body "$body"
           fi
+
+  # Lanes that hold no release (scripts/test-repo-guards.sh, NOTIFY_EXEMPT) but whose red must still be read:
+  # each red lane opens one issue of its own. An open one is left as it is, so a lane that stays red does not
+  # add a comment every night (#4787, #4696).
+  notify-unwatched-lanes:
+    needs: [e2e-live, cp-outage-compose, cp-outage-weekly, kind-outage-recover-walk, outage-recover-docker-weekly, kind-readonly-root-operator-images, windows-tests]
+    # main only: a workflow_dispatch on any other branch must not open an issue about main.
+    if: failure() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # One at a time, so a scheduled and a dispatched nightly that see the same red do not both open its issue.
+    concurrency:
+      group: nightly-notify-unwatched-lanes
+      cancel-in-progress: false
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue for each red lane that has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          # The plain list, not --search: the search index lags, so it can miss an issue opened a moment ago.
+          open="$(gh issue list --state open --limit 10000 --json number,title)"
+          missed=""
+          for lane in $(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS_JSON"); do
+            title="nightly: $lane is failing"
+            existing="$(jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty' <<<"$open")"
+            [ -z "$existing" ] || { echo "$lane: already open as #$existing"; continue; }
+            gh issue create --title "$title" --body "The nightly job $lane failed. It does not hold a release, so read its log: $RUN_URL" \
+              || missed="$missed $lane"
+          done
+          [ -z "$missed" ] || { echo "::error::could not open an issue for:$missed"; exit 1; }

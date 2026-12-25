@@ -58,13 +58,19 @@ func auditCmd(client clientFn) *cobra.Command {
 			// GetRun FIRST, in BOTH modes — the guard the sibling runLogsCmd
 			// carries and explains: /api/v1/audit is member-scoped by FILTERING
 			// ROWS, so an unknown or unowned id answers 200 [] exactly like a
-			// real run with no events (audit_run_scope_test.go).
-			if _, err := c.GetRun(cmd.Context(), id); err != nil {
-				return err
+			// real run with no events (audit_run_scope_test.go). A deleted run
+			// still has its history, so a missing run is refused only when the
+			// trail is empty too.
+			_, runErr := c.GetRun(cmd.Context(), id)
+			if runErr != nil && !runMissing(runErr) {
+				return runErr
 			}
 			events, truncated, err := c.AuditEventsPage(cmd.Context(), id, filter, opts...)
 			if err != nil {
 				return err
+			}
+			if runErr != nil && len(events) == 0 {
+				return runErr
 			}
 			if truncated {
 				// Stderr, not stdout: --json output stays the plain array shape
@@ -132,13 +138,10 @@ func auditExportPartitionCmd(client clientFn) *cobra.Command {
 				return err
 			}
 			_, copyErr := io.Copy(f, body)
-			if closeErr := f.Close(); copyErr == nil {
-				copyErr = closeErr
-			}
 			if copyErr == nil {
 				copyErr = check.err()
 			}
-			if err := finalizePartFile(f.Name(), outPath, copyErr); err != nil {
+			if err := finalizePartFile(f, outPath, copyErr); err != nil {
 				return fmt.Errorf("audit partition export %s did not complete: %w", args[0], err)
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "wrote %s\n", outPath)

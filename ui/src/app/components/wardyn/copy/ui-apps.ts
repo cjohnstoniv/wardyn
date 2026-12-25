@@ -17,7 +17,7 @@ export const UI_APPS_LANE = {
   newTab:
     "Opens in a new tab, on a different address than this console. That separation is deliberate: the app is the sandbox's own code, and it must never be able to read your console session.",
   noRecording:
-    "Session recording does not capture this: no keystrokes, no screen, no page content. Wardyn records that you opened and closed the app, never what you did in it.",
+    "Session recording does not capture this: no keystrokes, no screen, no page content. The exception is a desktop app at the Screen and actions recording level: its screen is recorded, unmasked. Wardyn also records that you opened and closed the app.",
   off: "Off on this deployment. It relays a declared loopback port inside the sandbox — a code editor, a dev server — to your browser through Wardyn. An operator turns it on by setting WARDYN_UI_SANDBOX_LISTEN where wardynd starts.",
   // The off-state's one affordance (mock M6): a pointer to the page that says
   // how to turn it on, next to the need rather than in a footer (§9). NOT an

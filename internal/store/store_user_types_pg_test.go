@@ -137,6 +137,31 @@ func TestPG_UserTypes_DeleteRefusedWhileATokenCarriesIt(t *testing.T) {
 	}
 }
 
+// TestPG_CreateUserTypeRefusesAnIDALiveTokenCarries: a type cannot be made at an id a live API token already
+// carries; once the token is revoked it can.
+func TestPG_CreateUserTypeRefusesAnIDALiveTokenCarries(t *testing.T) {
+	st := store.NewPG(runsPGPool(t))
+	ctx := context.Background()
+	suffix := uuid.NewString()[:8]
+	id := "ut-held-" + suffix
+	tok, err := st.CreateAPIToken(ctx, types.APIToken{
+		ID: uuid.New(), Principal: "holder-" + suffix, Role: "user", UserType: id, Name: "ci",
+	}, "wdn_"+uuid.NewString())
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+	if _, err := st.CreateUserType(ctx, types.UserType{ID: id, Name: "Held " + suffix}); !errors.Is(err, store.ErrUserTypeIDReferenced) {
+		t.Fatalf("create at an id a live token carries = %v, want ErrUserTypeIDReferenced", err)
+	}
+	if _, err := st.RevokeAPIToken(ctx, tok.ID, "", time.Now().UTC()); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if _, err := st.CreateUserType(ctx, types.UserType{ID: id, Name: "Held " + suffix}); err != nil {
+		t.Fatalf("create after the revoke: %v", err)
+	}
+	t.Cleanup(func() { _ = st.DeleteUserType(ctx, id) })
+}
+
 // Recreating a type id that a governance assignment still names (the type was deleted under it) is refused
 // with the referenced-id sentinel, which is still a conflict; a plainly taken id is only a conflict.
 func TestPG_CreateUserTypeNamesAnOrphanedReference(t *testing.T) {

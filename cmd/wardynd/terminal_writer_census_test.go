@@ -48,8 +48,9 @@ var terminalWriterCensus = map[string]string{
 	"sweepRunWatchers":         "reconcileFinalize -> finalizeRunTail",
 	"endGatedStart":            "casRunStateStranded (STARTING to FAILED, held to the sweep's snapshot under the run's lock), then finalizeRunTail",
 	"reconcileWatch":           "reconcileFinalize -> finalizeRunTail",
-	// casRunStatePrepRunning (RUNNING to FAILED only while the row says its macOS VM prep is running) has one
-	// caller, failInterruptedMacPrep, which runs finalizeRunTail once the write applies.
+	// casRunStatePrepRunning (RUNNING to FAILED only while the row says its macOS VM prep is running and still
+	// carries the heartbeat the sweep's claim wrote) has one caller, failInterruptedMacPrep, which runs
+	// finalizeRunTail once the write applies.
 	"casRunStatePrepRunning": "failInterruptedMacPrep CASes through it, then finalizeRunTail",
 	// (2) The kill switch, which deliberately does NOT route through the tail.
 	// handleKillRun is the HTTP half only; the cascade is killRunCascade

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/macvm/admission"
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
@@ -343,29 +344,13 @@ func ReadyBase(baseDir string) (Manifest, error) {
 	return m, nil
 }
 
-// writeJSONAtomic writes v to path through a temp file and a rename.
+// writeJSONAtomic replaces path with v.
 func writeJSONAtomic(path string, v any, mode os.FileMode) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return atomicfile.Write(path, append(b, '\n'), mode)
 }
 
 // RunConfig is what runnerd writes to <run-dir>/run.json before it starts

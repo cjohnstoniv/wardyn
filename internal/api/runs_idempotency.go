@@ -51,6 +51,7 @@ func (s *Server) handleCreateRunRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keys, haveKeys := s.cfg.Store.(store.RunCreateKeyStore)
+	r.Body = timedBody(w, r, maxJSONBody)
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody+1))
 	if err != nil || len(body) > maxJSONBody {
 		// The create path reads the rest and refuses the body before any insert.

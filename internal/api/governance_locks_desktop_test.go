@@ -110,3 +110,28 @@ func TestDesktopDirectionLock_BoundaryLockListsUnitsWithAnotherRule(t *testing.T
 		t.Errorf("conflicts = %v, want only Mobile team's copy out", got)
 	}
 }
+
+// TestLimitLock_AZeroStatedBelowIsTheLockersZero: a unit that states false, 0 or an empty list for a knob its
+// parent locks at that zero changes nothing; another value is refused.
+func TestLimitLock_AZeroStatedBelowIsTheLockersZero(t *testing.T) {
+	srv := New(Config{AdminToken: adminToken})
+	unit := func(name string, parent *uuid.UUID, l types.LimitsOverlay, locks ...string) types.GovernanceUnit {
+		return types.GovernanceUnit{ID: uuid.New(), Name: name, ParentID: parent, Overlay: &types.CeilingOverlay{}, OverlayLimits: &l, LockedKnobs: locks}
+	}
+	yes, one := true, 1
+	eng := unit("Engineering", nil, types.LimitsOverlay{}, "deny_interactive", "max_concurrent_runs", "deny_components")
+	for _, c := range []struct {
+		name string
+		l    types.LimitsOverlay
+		want string
+	}{
+		{"the zeros", types.LimitsOverlay{DenyInteractive: new(bool), MaxConcurrentRuns: new(int), DenyComponents: &[]string{}}, ""},
+		{"true", types.LimitsOverlay{DenyInteractive: &yes}, "deny_interactive is locked by Engineering"},
+		{"a cap", types.LimitsOverlay{MaxConcurrentRuns: &one}, "max_concurrent_runs is locked by Engineering"},
+		{"a list", types.LimitsOverlay{DenyComponents: &[]string{"x"}}, "deny_components is locked by Engineering"},
+	} {
+		if got := lockRefusal(t, srv, unit("Platform team", &eng.ID, c.l), []types.GovernanceUnit{eng}, types.Boundary{}); (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: refusal %q, want %q", c.name, got, c.want)
+		}
+	}
+}

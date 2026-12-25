@@ -160,6 +160,7 @@ func startBackgroundWorkers(rootCtx context.Context, f *bootFlags, srv *api.Serv
 	if pool != nil {
 		startAuditRetention(rootCtx, f, st, leader)
 		warnSmallPool(pool.Config().MaxConns)
+		go goSafe("scim.off.check", func() { warnSCIMOffWithLeavers(rootCtx, f, st) })
 	}
 
 	if run != nil && *f.autoStopInterval > 0 {
@@ -218,9 +219,10 @@ func startBackgroundWorkers(rootCtx context.Context, f *bootFlags, srv *api.Serv
 
 	if rs, ok := recStore.(recordingSweepable); ok && *f.recordingRetention > 0 {
 		after := time.Duration(*f.recordingRetention) * 24 * time.Hour
-		leaderGo(rootCtx, leader, "recording.sweeper", func(ctx context.Context) {
+		swept := leaderGo(rootCtx, leader, "recording.sweeper", func(ctx context.Context) {
 			runRecordingSweeper(ctx, rs, maskedRec, recordingSweepInterval, after, ticks)
 		})
+		srv.GoBackground(func() { <-swept }) // a stop waits for the rows of the last deletions
 		slog.Info("wardynd: recording retention sweeper started", slog.Duration("after", after))
 	}
 	if pool != nil {
@@ -399,8 +401,9 @@ func startSSHGateway(rootCtx context.Context, f *bootFlags, srv *api.Server, ear
 // listeners would race.
 //
 // The timeouts mirror serveAndShutdown's for the same reasons: no whole-request
-// deadline (a relayed editor holds a long-lived streaming connection), a
-// header-read deadline, and a capped header size. Shutdown rides rootCtx: the
+// deadline (a relayed editor holds a long-lived streaming connection; a body
+// relayed to an app has none either), a header-read deadline, and a capped
+// header size. Shutdown rides rootCtx: the
 // listener closes when the daemon does.
 func startUISandboxGateway(rootCtx context.Context, f *bootFlags, posture tlsPosture, srv *api.Server, ln net.Listener) {
 	handler := srv.UIGatewayHandler()
@@ -491,7 +494,8 @@ func serveAndShutdown(rootCtx context.Context, f *bootFlags, posture tlsPosture,
 		ReadHeaderTimeout: 10 * time.Second,
 		// No ReadTimeout/WriteTimeout: long-lived streaming endpoints (the attach
 		// WebSocket and the fleet SSE stream) must not be killed by a whole-request
-		// deadline. IdleTimeout bounds idle keep-alive connections and MaxHeaderBytes
+		// deadline. A request body is bounded where it is read (internal/api
+		// body_deadline.go). IdleTimeout bounds idle keep-alive connections and MaxHeaderBytes
 		// caps header size (slowloris/abuse) without affecting request bodies.
 		IdleTimeout:    120 * time.Second,
 		MaxHeaderBytes: 1 << 20,

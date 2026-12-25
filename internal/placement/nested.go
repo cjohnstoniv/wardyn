@@ -57,7 +57,7 @@ var nestedFields = map[reflect.Type][]string{
 	reflect.TypeFor[runner.DeploymentRoute]():          strings.Fields("Path Shape"),
 	reflect.TypeFor[proxy.ProviderDeploymentsConfig](): strings.Fields("Map Routes"),
 	reflect.TypeFor[proxy.DeploymentRouteConfig]():     strings.Fields("Path Shape"),
-	reflect.TypeFor[LocalPlan](): strings.Fields("Spec Origins CredentialIntents OrgConfigKeys VerifiedLocalPaths UpstreamProxySecretRef TrustedOutput SelfDefinedComponents LocalSelfDefinedComponents Delivery Posture ConfinementFloor Trust OwnerKind RequireManagedDevice MachineKind MachineKindDenials MacOSHostGateLater " +
+	reflect.TypeFor[LocalPlan](): strings.Fields("Spec Origins CredentialIntents OrgConfigKeys VerifiedLocalPaths UpstreamProxySecretRef TrustedOutput SelfDefinedComponents LocalSelfDefinedComponents Delivery Posture PostureLater ConfinementFloor Trust OwnerKind RequireManagedDevice MachineKind MachineKindDenials MacOSHostGateLater " +
 		"SiteID SiteName"),
 	reflect.TypeFor[types.MachineKindDenial]():    strings.Fields("Trust MachineKind SiteID"),
 	reflect.TypeFor[CredentialOrigin]():           strings.Fields("Class Delivery GrantKind Stored OwnNamespace OwnerOnly ResidentOptIn ViaOrgOptIn"),

@@ -21,7 +21,7 @@ type HolderView struct {
 	self string
 	read func(ctx context.Context) (map[uuid.UUID]PeerRoute, error)
 	// OnRefresh, when set, runs after each successful refresh with the runners whose fresh row names another
-	// replica, on the refresh's goroutine and with no lock held.
+	// replica at an address, on the refresh's goroutine and with no lock held.
 	OnRefresh func(ctx context.Context, elsewhere []uuid.UUID)
 
 	mu   sync.Mutex
@@ -48,7 +48,7 @@ func (v *HolderView) Refresh(ctx context.Context) error {
 	if v.OnRefresh != nil {
 		var elsewhere []uuid.UUID
 		for id, r := range rows {
-			if r.ReplicaID != v.self {
+			if r.usableFrom(v.self) {
 				elsewhere = append(elsewhere, id)
 			}
 		}
@@ -57,13 +57,13 @@ func (v *HolderView) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// Online reports a fresh row for the runner that names another replica.
+// Online reports a fresh row for the runner that names another replica at an address.
 func (v *HolderView) Online(runnerID uuid.UUID) bool {
 	r, ok := v.Holder(runnerID)
-	return ok && r.ReplicaID != v.self
+	return ok && r.usableFrom(v.self)
 }
 
-// Holder is the runner's fresh row as of the last refresh, whichever replica it names.
+// Holder is the runner's fresh row as of the last refresh, whichever replica it names and with or without an address.
 func (v *HolderView) Holder(runnerID uuid.UUID) (PeerRoute, bool) {
 	if v == nil {
 		return PeerRoute{}, false

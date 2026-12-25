@@ -6,10 +6,12 @@
 // Where a provider's sign-in ends. The server's callback lands on the console root with provider_oidc=connected or
 // provider_oidc_error=<reason> (internal/api/endpoint_oidc.go). In the window the door opened, this tells the door
 // how it went and closes the window; anywhere else (the link a blocked browser gets opens a tab with no way back to
-// the door) it is a strip, as the Azure DevOps sign-in's is. The query is read once and taken off the address.
+// the door) it is a strip, as the Azure DevOps sign-in's is. The query is read once (takeSignInReturn).
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { useShellSetupStatus } from "./model-access-context";
+import { providerSignedIn } from "../../lib/model-connections";
+import { takeSignInReturn } from "../../lib/signin-return";
 import { OIDC_RETURN, OIDC_SIGN_IN as T, oidcFailureKind } from "./copy/oidc-signin";
 
 type Result = ({ ok: true } | { ok: false; reason: string }) & {
@@ -18,21 +20,17 @@ type Result = ({ ok: true } | { ok: false; reason: string }) & {
   window?: true;
 };
 
-function readAndClearResult(): Result | null {
-  const url = new URL(window.location.href);
-  const reason = url.searchParams.get(OIDC_RETURN.ERROR_PARAM);
-  const done = url.searchParams.get(OIDC_RETURN.DONE_PARAM);
-  if (!reason && done !== OIDC_RETURN.DONE_VALUE) return null;
-  const uid = url.searchParams.get(OIDC_RETURN.PROVIDER_PARAM) ?? "";
-  for (const p of [OIDC_RETURN.ERROR_PARAM, OIDC_RETURN.DONE_PARAM, OIDC_RETURN.PROVIDER_PARAM]) url.searchParams.delete(p);
-  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  return reason ? { ok: false, reason, uid } : { ok: true, uid };
+const PARAMS = { done: OIDC_RETURN.DONE_PARAM, error: OIDC_RETURN.ERROR_PARAM, uid: OIDC_RETURN.PROVIDER_PARAM };
+
+function takeResult(): Result | null {
+  const r = takeSignInReturn(PARAMS);
+  return r && (r.reason ? { ok: false, reason: r.reason, uid: r.uid } : { ok: true, uid: r.uid });
 }
 
 export function OidcSignInResult() {
   const [result, setResult] = React.useState<Result | null>(null);
   React.useEffect(() => {
-    const r = readAndClearResult();
+    const r = takeResult();
     if (!r) return;
     const opener = window.opener as Window | null;
     if (opener && opener !== window) {
@@ -55,16 +53,15 @@ export function OidcSignInResult() {
   const { status } = useShellSetupStatus();
   if (!result) return null;
   const named = result.uid ? status?.model_providers?.find((p) => p.sign_in === "oidc" && p.uid === result.uid) : undefined;
+  // Success is said only once setup status agrees: the URL alone proves nothing.
+  if (result.ok && !(named && providerSignedIn(status, named.id))) return null;
   const name = named ? named.name || named.id : "";
-  const sentence = result.window
-    ? result.ok
-      ? T.WINDOW_OK(name || T.BANNER_FAIL_NAME)
-      : T.WINDOW_FAIL(name || T.BANNER_FAIL_NAME)
-    : result.ok
-    ? name
-      ? T.BANNER_OK_NAMED(name)
-      : T.BANNER_OK
-    : T.FAIL[oidcFailureKind(result.reason)](name || T.BANNER_FAIL_NAME);
+  const failName = name || T.BANNER_FAIL_NAME;
+  const sentence = result.ok
+    ? (result.window ? T.WINDOW_OK : T.BANNER_OK_NAMED)(name)
+    : result.window
+    ? T.WINDOW_FAIL(failName)
+    : T.FAIL[oidcFailureKind(result.reason)](failName);
   const Icon = result.ok ? CheckCircle2 : AlertTriangle;
   return (
     <div

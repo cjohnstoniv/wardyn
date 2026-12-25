@@ -19,10 +19,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 )
 
 const (
@@ -32,7 +35,12 @@ const (
 	listenAddr = ":8765"
 	mcpPath    = "/mcp"
 	// maxBody caps a POST from the proxy, which already caps what it checks at 1 MiB.
-	maxBody       = 4 << 20
+	maxBody = 4 << 20
+	// maxServerLine caps one line from the server. The proxy refuses a message over 10 MiB, so nothing longer
+	// ever reached a client.
+	maxServerLine = 16 << 20
+	// longLineEnds is how much of each end of an over-long line is kept, to find the call it answers.
+	longLineEnds  = 1 << 10
 	sessionHeader = "Mcp-Session-Id"
 	launchEnv     = "WARDYN_MCP_LAUNCH_JSON"
 	caPEMEnv      = "WARDYN_MITM_CA_PEM"
@@ -121,10 +129,16 @@ func writeCAFiles(dir, caPEM string, bundles []string, stderr io.Writer) error {
 
 func writeFileAtomic(path string, b []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if _, err = f.Write(b); err != nil {
+		_ = f.Close()
+	} else {
+		err = atomicfile.Commit(f, func() error { return os.Rename(tmp, path) })
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("write %s: %w", path, err)
 	}
@@ -177,7 +191,7 @@ func run(ctx context.Context, o options) (int, error) {
 		o.ready(ln.Addr().String())
 	}
 	readDone := make(chan struct{})
-	go func() { defer close(readDone); h.readServer(stdout) }()
+	go func() { defer close(readDone); h.readServer(stdout, o.stderr) }()
 	kill := cmp.Or(o.killAfter, killAfter)
 	go func() {
 		select {
@@ -438,18 +452,65 @@ func (h *host) forget(keys []string) {
 	}
 }
 
-// readServer routes each line the server writes until its stdout closes.
-func (h *host) readServer(stdout io.Reader) {
+// readServer routes each line the server writes until its stdout closes. A line over maxServerLine is dropped and
+// the call it answers, when it names one, gets an error instead.
+func (h *host) readServer(stdout io.Reader, stderr io.Writer) {
 	rd := bufio.NewReaderSize(stdout, 64<<10)
 	for {
-		line, err := rd.ReadBytes('\n')
-		if line = bytes.TrimSpace(line); len(line) > 0 {
-			h.route(json.RawMessage(bytes.Clone(line)))
+		line, head, size, err := readLine(rd)
+		line = bytes.TrimSpace(line)
+		switch {
+		case head != nil:
+			fmt.Fprintf(stderr, "wardyn-mcp-host: dropped a %d-byte line from the MCP server; the limit is %d bytes\n", size, maxServerLine)
+			if id := answeredID(head, line); id != nil {
+				h.route(json.RawMessage(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"the MCP server's answer is larger than %d MiB"}}`, id, maxServerLine>>20)))
+			}
+		case len(line) > 0:
+			h.route(json.RawMessage(line))
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+// readLine reads one line and its size. A line over maxServerLine comes back as its two ends only: head, nil for any
+// other line, and line.
+func readLine(rd *bufio.Reader) (line, head []byte, size int, err error) {
+	for {
+		var chunk []byte
+		chunk, err = rd.ReadSlice('\n')
+		size += len(chunk)
+		line = append(line, chunk...)
+		if size > maxServerLine {
+			if head == nil {
+				head = bytes.Clone(line[:longLineEnds])
+			}
+			line = bytes.Clone(line[max(0, len(line)-longLineEnds):])
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, head, size, err
+		}
+	}
+}
+
+// An answer names its call before its result or after it, depending on the server's SDK.
+var (
+	idFirst     = regexp.MustCompile(`^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*("(?:[^"\\]|\\.)*"|-?[0-9]+)\s*,\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"(?:result|error)"\s*:`)
+	resultFirst = regexp.MustCompile(`^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"(?:result|error)"\s*:`)
+	idLast      = regexp.MustCompile(`[}\]"0-9a-z]\s*,\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*("(?:[^"\\]|\\.)*"|-?[0-9]+)\s*(?:,\s*"jsonrpc"\s*:\s*"2\.0"\s*)?\}$`)
+)
+
+// answeredID is the id of the call an over-long line answers, read from the line's two ends; nil when they name none.
+func answeredID(head, tail []byte) []byte {
+	m := idFirst.FindSubmatch(head)
+	if m == nil && resultFirst.Match(head) {
+		m = idLast.FindSubmatch(tail)
+	}
+	if m == nil {
+		return nil
+	}
+	return m[1]
 }
 
 func (h *host) route(msg json.RawMessage) {

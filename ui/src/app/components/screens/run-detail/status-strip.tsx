@@ -78,17 +78,22 @@ export function RunStatusStrip({ ctx }: { ctx: WidgetContext }) {
   const facts: EvidenceReading | undefined = ctx.evidence;
   const minted = ctx.audit.filter((e) => e.action === "credential.mint" && e.outcome === "success").length;
   // Held is the alarm and leads; then what the run was allowed, then refused, so a failed install's denies are not
-  // hidden behind a large allow count (UXR-23). The counts are the same RUN_COCKPIT sentences, joined by " · ".
+  // hidden behind a large allow count (UXR-23), then the connections that failed on the network. The counts are the same RUN_COCKPIT sentences, joined by " · ".
   const allowed = ctx.egress.filter((e) => e.decision === "allow").length;
   const denied = ctx.egress.filter((e) => e.decision === "deny").length;
+  const dialFailed = ctx.egress.filter((e) => e.decision === "failed").length;
+  const floor = ctx.auditGap ? `${RUN_COCKPIT.countsFloor} ` : "";
   const egressParts = [
     ctx.heldCount > 0 && { text: RUN_COCKPIT.held(ctx.heldCount), warn: true },
-    allowed > 0 && { text: RUN_COCKPIT.allow(allowed), warn: false },
-    denied > 0 && { text: RUN_COCKPIT.deny(denied), warn: true },
+    allowed > 0 && { text: floor + RUN_COCKPIT.allow(allowed), warn: false },
+    denied > 0 && { text: floor + RUN_COCKPIT.deny(denied), warn: true },
+    dialFailed > 0 && { text: floor + RUN_COCKPIT.failed(dialFailed), warn: true },
   ].filter((p): p is { text: string; warn: boolean } => p !== false);
+  // "None yet" is for a run with no row at all: holds that are over are what is left here.
+  if (egressParts.length === 0 && ctx.egress.length > 0) egressParts.push({ text: floor + RUN_COCKPIT.heldEarlier(ctx.egress.length), warn: false });
   const egressValue =
     egressParts.length === 0 ? (
-      RUN_COCKPIT.tileNoneYet
+      ctx.auditGap ? RUN_COCKPIT.tileUnknown : RUN_COCKPIT.tileNoneYet
     ) : (
       <>
         {egressParts.map((p, i) => (
@@ -116,7 +121,7 @@ export function RunStatusStrip({ ctx }: { ctx: WidgetContext }) {
       <Tile label={RUN_COCKPIT.tileEgress} value={egressValue} title={egressParts.map((p) => p.text).join(" · ")} tone={egressParts.length === 0 ? "muted" : undefined} />
       <Tile label={RUN_COCKPIT.tileFiles} value={filesValue} tone={filesValue !== undefined && mutedWords.includes(filesValue) ? "muted" : undefined} />
       <Tile label={RUN_COCKPIT.tileSandbox} value={sandboxValue} tone={sandboxValue !== undefined && mutedWords.includes(sandboxValue) ? "muted" : undefined} />
-      <Tile label={RUN_COCKPIT.tileCredentials} value={RUN_COCKPIT.tileCredentialsValue(ctx.grants.length, minted)} />
+      <Tile label={RUN_COCKPIT.tileCredentials} value={RUN_COCKPIT.tileCredentialsValue(ctx.grants.length, minted, ctx.auditGap)} />
     </div>
   );
 }

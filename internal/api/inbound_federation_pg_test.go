@@ -1010,6 +1010,55 @@ func TestPG_InboundFederation_HeldUnderSecondHuman(t *testing.T) {
 	}
 }
 
+// TestPG_InboundTrust_HeldApprovalLocksTheIdentityFirst: an approval that waits for the identity's row does not hold
+// the revocation order meanwhile, so a cut that already holds that row could still take it.
+func TestPG_InboundTrust_HeldApprovalLocksTheIdentityFirst(t *testing.T) {
+	e := newInbEnv(t)
+	e.identity(t, svcName)
+	t.Setenv("WARDYN_GOVERNANCE_SECOND_HUMAN", "true")
+	create := inboundHeldChange(t, e.createTrust(t, e.sec, trustBody("gh-deploy", svcName, "repo:org/app", "")))
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := store.LockServiceIdentityQ(ctx, tx, svcName); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- e.decide(t, e.sec2, create.ID) }()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var waiting bool
+		// On the held connection: pg_stat_activity is snapshotted per transaction, so drop the snapshot first.
+		if _, err := tx.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the approval never waited for the identity's row")
+		}
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '3s'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LockRevocationOrder(ctx, tx); err != nil {
+		t.Errorf("the revocation order while the approval waits for the identity's row: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w := <-done; w.Code != http.StatusOK {
+		t.Errorf("the approval once the row is free: %d %s, want 200", w.Code, w.Body.String())
+	}
+}
+
 // TestPG_InboundExchange_PostVerifyRefusalsAudited: every refusal after the verifier admitted the token writes one
 // bounded row naming the trust, the identity and the sponsor.
 func TestPG_InboundExchange_PostVerifyRefusalsAudited(t *testing.T) {
@@ -1267,10 +1316,11 @@ func TestPG_InboundTrust_CreateRefusals(t *testing.T) {
 	if w := e.createTrust(t, e.sec, trustBody("gh-deploy", svcName, "repo:org/d", "")); w.Code != http.StatusConflict || respReason(w) != reasonInboundTrustExists {
 		t.Errorf("duplicate name: %d %s, want 409 %s", w.Code, w.Body.String(), reasonInboundTrustExists)
 	}
-	if _, err := e.st.CreateDelegate(context.Background(), types.Delegate{ID: uuid.New(), Name: "portal", IdPClientID: inboundTestOrigin,
-		Group: "portal-users"}, newBearer(delegateCredentialPrefix)); err != nil {
-		t.Fatal(err)
+	register := `{"name":"portal","idp_client_id":"` + inboundTestOrigin + `","group":"portal-users"}`
+	if w := do(t, e.h.srv, http.MethodPost, "/api/v1/admin/delegates", adminToken, register); w.Code != http.StatusUnprocessableEntity || respReason(w) != reasonDelegateClientIDInvalid {
+		t.Errorf("a portal under a trust's audience: %d %s, want 422 %s", w.Code, w.Body.String(), reasonDelegateClientIDInvalid)
 	}
+	e.portalHolding(t, types.Delegate{IdPClientID: inboundTestOrigin})
 	if w := e.createTrust(t, e.sec, trustBody("portal-aud", svcName, "repo:org/e", "")); w.Code != http.StatusBadRequest || respReason(w) != reasonInboundTrustReserved {
 		t.Errorf("a live portal's client id: %d %s, want 400 %s", w.Code, w.Body.String(), reasonInboundTrustReserved)
 	}
@@ -1337,6 +1387,21 @@ func TestPG_InboundTrust_NegativeSeqRefused(t *testing.T) {
 	}
 }
 
+// portalHolding is a live portal with d's client id and audience, set after the create, which refuses a trust's: a
+// row from before that rule, or one that raced a trust.
+func (e *inbEnv) portalHolding(t *testing.T, d types.Delegate) {
+	t.Helper()
+	row, err := e.st.CreateDelegate(context.Background(), types.Delegate{ID: uuid.New(), Name: "portal", IdPClientID: "client-" + uuid.NewString(),
+		Group: "portal-users"}, newBearer(delegateCredentialPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.Pool.Exec(context.Background(), `UPDATE delegates SET idp_client_id = $2, audience = NULLIF($3, '') WHERE id = $1`,
+		row.ID, d.IdPClientID, d.Audience); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestPG_InboundExchange_RefusesPortalAudienceRegisteredAfter: a portal registered after a trust, whose client id or
 // audience is that trust's audience, stops the trust at the exchange before the verifier runs.
 func TestPG_InboundExchange_RefusesPortalAudienceRegisteredAfter(t *testing.T) {
@@ -1352,11 +1417,7 @@ func TestPG_InboundExchange_RefusesPortalAudienceRegisteredAfter(t *testing.T) {
 			e.identity(t, svcName)
 			e.switchOn(t)
 			tr := e.mustTrust(t, "gh-deploy", svcName, "repo:org/app", "")
-			d := c.d
-			d.ID, d.Name, d.Group = uuid.New(), "portal", "portal-users"
-			if _, err := e.st.CreateDelegate(context.Background(), d, newBearer(delegateCredentialPrefix)); err != nil {
-				t.Fatal(err)
-			}
+			e.portalHolding(t, c.d)
 			w := e.exchange(t, inboundTestOrigin, "repo:org/app", "")
 			if w.Code != http.StatusUnauthorized || respReason(w) != reasonInboundSubjectTokenInvalid {
 				t.Fatalf("exchange: %d %s, want 401 %s", w.Code, w.Body.String(), reasonInboundSubjectTokenInvalid)

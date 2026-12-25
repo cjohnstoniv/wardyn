@@ -377,7 +377,7 @@ func resolveADOEntraRun(sc types.SiteConfig, ws []types.WorkspaceRepo, repo, own
 // could not read the site config.
 func namesADOServicesRepo(ws []types.WorkspaceRepo, repo string) bool {
 	for _, r := range presentRepos(append(repoLocatorsOf(ws), repo)) {
-		if t, ok := parseCloneTarget(r, nil); ok && adoServicesHost(canonicalProviderHost(t.host)) {
+		if t, ok := parseCloneTarget(r, nil); ok && isADOServiceHost(canonicalProviderHost(t.host)) {
 			return true
 		}
 	}
@@ -896,7 +896,7 @@ func declinedADOHosts(sc types.SiteConfig, siteCfgErr error, ws []types.Workspac
 		}
 		h := canonicalProviderHost(t.host)
 		if siteCfgErr != nil {
-			if !adoServicesHost(h) {
+			if !isADOServiceHost(h) {
 				continue
 			}
 		} else if a, why, isADO := adoEntraLaneForRepo(sc, r, owner); !isADO || (why == "" && a.rowID != "") {

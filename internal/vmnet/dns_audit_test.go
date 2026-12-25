@@ -41,9 +41,6 @@ func (f *fakeProxy) dnsWith(want dnsRecord) func() bool {
 // flow to that address reaches the allowed host through the proxy, and every
 // query's real outcome reaches the proxy as a DNS record.
 func TestRelayDNSAuditKeepsSyntheticAnswers(t *testing.T) {
-	defer func(h, w time.Duration) { helloBudget, firstWait = h, w }(helloBudget, firstWait)
-	// The relay's own first-flight timers under test, not a test wait.
-	helloBudget, firstWait = 500*time.Millisecond, 500*time.Millisecond
 	f := startFakeProxy(t, "origin.test:443")
 	rl, g := newTestRelay(t, f)
 
@@ -61,15 +58,15 @@ func TestRelayDNSAuditKeepsSyntheticAnswers(t *testing.T) {
 	tc := tls.Client(c, &tls.Config{ServerName: "origin.test", InsecureSkipVerify: true})
 	// Short on purpose: the fake origin never answers the handshake, so this only bounds the wait after the ClientHello is out.
 	_ = tc.SetDeadline(time.Now().Add(time.Second))
-	_ = tc.Handshake()
+	hsErr := tc.Handshake() // always fails; its text says whether the write or the read ran out
 	c.Close()
 	select {
 	case b := <-f.tunnel:
 		if len(b) == 0 || b[0] != 0x16 {
-			t.Fatalf("tunnel got %d bytes, want a ClientHello", len(b))
+			t.Fatalf("tunnel got %d bytes, want a ClientHello; client handshake: %v", len(b), hsErr)
 		}
 	case <-time.After(vmnettest.HangGuard):
-		t.Fatal("no tunnel to the allowed host through the synthetic address")
+		t.Fatalf("no tunnel to the allowed host through the synthetic address; client handshake: %v", hsErr)
 	}
 
 	if m, err := g.Query([]string{"origin", "test"}, dnsmessage.TypeAAAA); err != nil || m.Header.RCode != dnsmessage.RCodeSuccess {

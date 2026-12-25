@@ -151,6 +151,9 @@ func (st *outputStream) readLive(ctx context.Context) {
 		return
 	}
 	reason := "trimmed"
+	if rng.Preceded {
+		reason = "dropped"
+	}
 	for _, seg := range rng.Segments {
 		p := st.lb.fit(seg.Start, seg.Bytes)
 		if len(p) > 0 {

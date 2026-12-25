@@ -20,14 +20,19 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runneridentity"
 )
 
-// containExit is a contain outcome with its own process exit code (exitCode passes it through): 3 a run is not
-// confirmed stopped, 4 no serve holds the lifecycle lock, 5 serve holds it but no receipt came.
+// containExit is an outcome with its own process exit code (exitCode passes it through). Of contain: 3 a run is not
+// confirmed stopped, 4 no serve holds the lifecycle lock, 5 serve holds it but no receipt came. Of drive open:
+// driveOpenUnsentExit.
 type containExit struct {
 	code int
 	msg  string
 }
 
 func (e containExit) Error() string { return e.msg }
+
+// driveOpenUnsentExit is drive open's exit code when the write back worked but left items in the folder that did not
+// go to the drive.
+const driveOpenUnsentExit = 6
 
 // The inbox and file names serve's offline manager reads (internal/runner/offline/contain.go).
 const (

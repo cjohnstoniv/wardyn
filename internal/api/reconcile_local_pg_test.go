@@ -17,7 +17,8 @@ import (
 
 // A run bound to a person's own runner that the runner never received (wardynd stopped between the
 // create and the dispatch) is finalized by the undispatched reaper like any other run never dispatched,
-// freeing its runner's place. One the runner did receive is left to the runner's own exit receipt.
+// freeing its runner's place. One whose task may have been sent is left to the runner's own exit receipt, until the
+// runner's inventory, from a session begun once the run's dispatcher was long silent, holds nothing of the run.
 func TestPG_UndispatchedLocalRunIsFinalizedOnlyWhenItsRunnerNeverHadIt(t *testing.T) {
 	e := newPlacementEnv(t)
 	ctx := context.Background()
@@ -36,19 +37,98 @@ func TestPG_UndispatchedLocalRunIsFinalizedOnlyWhenItsRunnerNeverHadIt(t *testin
 		}
 		return id
 	}
-	neverHad, received := stranded(), stranded()
-	if _, err := e.pool.Exec(ctx, `INSERT INTO runner_executions(run_id, runner_id, generation, operation) VALUES ($1, $2, $3, 'exec')`,
-		received, laptop, uuid.New()); err != nil {
-		t.Fatal(err)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := e.srv.finalizeUndispatchedRuns(ctx); err != nil {
-		t.Fatal(err)
+	check := func(when string, want map[uuid.UUID]types.RunState) {
+		t.Helper()
+		if err := e.srv.finalizeUndispatchedRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for id, state := range want {
+			if got, _ := e.pg.GetRun(ctx, id); got.State != state {
+				t.Errorf("%s: run is %s, want %s", when, got.State, state)
+			}
+		}
 	}
+	neverHad, unsent, held, bound := stranded(), stranded(), stranded(), stranded()
+	for _, id := range []uuid.UUID{unsent, held, bound} {
+		exec(`INSERT INTO runner_executions(run_id, runner_id, generation, operation) VALUES ($1, $2, $3, 'exec')`, id, laptop, uuid.New())
+	}
+	exec(`UPDATE runner_executions SET exec_id = 'exec-1' WHERE run_id = $1`, bound)
+	kept := map[uuid.UUID]types.RunState{unsent: types.RunPending, held: types.RunPending, bound: types.RunPending}
+	check("no inventory", kept)
 	if got, _ := e.pg.GetRun(ctx, neverHad); got.State != types.RunFailed {
 		t.Errorf("a local run its runner never received is %s past the dispatch grace, want FAILED", got.State)
 	}
-	if got, _ := e.pg.GetRun(ctx, received); got.State != types.RunPending {
-		t.Errorf("a local run its runner received is %s, want it left PENDING for the runner's exit receipt", got.State)
+
+	exec(`DELETE FROM runner_inventories WHERE runner_id = $1`, laptop)
+	exec(`INSERT INTO runner_inventories(runner_id, session_id, owner, complete, created_at)
+		SELECT $1, $2, $3, true, watcher_heartbeat + interval '1 minute' FROM agent_runs WHERE id = $4`, laptop, uuid.New(), e.personP, unsent)
+	exec(`INSERT INTO runner_inventory_observations(runner_id, run_id, assertion) VALUES ($1, $2, '{}')`, laptop, held)
+	check("a session begun while the dispatcher could still be alive", kept)
+
+	exec(`UPDATE runner_inventories SET created_at = clock_timestamp(), complete = false WHERE runner_id = $1`, laptop)
+	check("an inventory still arriving", kept)
+
+	exec(`UPDATE runner_inventories SET complete = true WHERE runner_id = $1`, laptop)
+	check("a complete later inventory", map[uuid.UUID]types.RunState{unsent: types.RunFailed, held: types.RunPending, bound: types.RunPending})
+}
+
+// A runner that reconnected right after its run's dispatcher died has reported before anything could be concluded from
+// it, and reports again only on a fresh session. The reaper ends the session once, and decides on the next one.
+func TestPG_AnInterruptedStartAsksItsRunnerToReportAgain(t *testing.T) {
+	f := newAdmissionFixture(t)
+	id, at := uuid.New(), time.Now().UTC().Add(-undispatchedGrace-time.Minute)
+	if _, err := f.st.CreateRun(f.ctx, types.AgentRun{ID: id, CreatedAt: at, UpdatedAt: at, CreatedBy: f.run.CreatedBy, Agent: "claude-code",
+		ConfinementClass: types.CC2, State: types.RunPending, SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), RunnerTarget: "docker",
+		Placement: types.PlacementLocal, EvidenceSource: types.RunEvidenceRunnerAsserted, RunnerID: &f.rn.ID}); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := f.pool.Exec(f.ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reap := func() types.RunState {
+		t.Helper()
+		if err := f.srv.finalizeUndispatchedRuns(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		run, err := f.st.GetRun(f.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.State
+	}
+	exec(`INSERT INTO runner_executions(run_id, runner_id, generation, operation) VALUES ($1, $2, $3, 'exec')`, id, f.rn.ID, uuid.New())
+	first := f.connect(t, nil, f.liveRow())
+	if !f.waitReady(first) {
+		t.Fatalf("the first session never became ready: %v", first.result())
+	}
+	exec(`UPDATE agent_runs SET watcher_heartbeat = now() - interval '5 minutes' WHERE id = $1`, id)
+	exec(`UPDATE runner_inventories SET created_at = now() - interval '4 minutes' WHERE runner_id = $1`, f.rn.ID)
+	if got := reap(); got != types.RunPending {
+		t.Fatalf("on an inventory begun a minute after the last heartbeat the run is %s, want it kept PENDING", got)
+	}
+	select {
+	case <-first.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the runner's session was not ended, so it never reports again")
+	}
+	second := f.connect(t, nil, f.liveRow())
+	if !f.waitReady(second) {
+		t.Fatalf("the second session never became ready: %v", second.result())
+	}
+	if got := reap(); got != types.RunFailed {
+		t.Errorf("after a fresh inventory without it the run is %s, want FAILED", got)
+	}
+	if !f.waitReady(second) {
+		t.Error("the fresh session was ended too")
 	}
 }
 

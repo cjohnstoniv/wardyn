@@ -560,7 +560,7 @@ func parseBootFlags() *bootFlags {
 		allowUISharedOrigin:    flagBool("allow-ui-sandbox-shared-origin", "WARDYN_ALLOW_UI_SANDBOX_SHARED_ORIGIN", false, "allow the UI-sandbox gateway to run with SSO configured and no WARDYN_UI_SANDBOX_ORIGIN_TEMPLATE, so every run's apps share one origin; normally refused (default false)"),
 		memberMode:             flagBool("member-mode", "WARDYN_USER_DESKTOP", false, "assert that the human using this daemon is a MEMBER and operator authority lives elsewhere, e.g. an org IdP/MDM; refuses to start unless -local-mode is off and OIDC is configured (default false)"),
 		memberRoots:            flagEnv("member-workspace-roots", "WARDYN_USER_WORKSPACE_ROOTS", "", "comma-separated absolute host directories a member's own local_dir workspace source may live under. Empty (default) means members may not mount host directories at all; point it at a dedicated projects directory, never $HOME"),
-		memberRootsMap:         flagEnv("member-workspace-roots-map", "WARDYN_USER_WORKSPACE_ROOTS_MAP", "", `optional per-member override of -member-workspace-roots, as JSON {"<principal>": ["/abs/root", ...]} keyed by OIDC sub or email; a listed principal's entry replaces the shared list rather than adding to it`),
+		memberRootsMap:         flagEnv("member-workspace-roots-map", "WARDYN_USER_WORKSPACE_ROOTS_MAP", "", `optional per-member override of -member-workspace-roots, as JSON {"<principal>": ["/abs/root", ...]} keyed by OIDC sub, never by email; a listed principal's entry replaces the shared list rather than adding to it`),
 		memberWritableRoots:    flagEnv("member-writable-roots", "WARDYN_USER_WRITABLE_ROOTS", "", "comma-separated absolute host directories where a member may mark their own mount writable. Empty (default) means member mounts are read-only"),
 		memberWritableDeny:     flagEnv("member-writable-deny", "WARDYN_USER_WRITABLE_DENY", "", "comma-separated absolute host directories carved out of -member-writable-roots; deny wins over allow"),
 		orgURL:                 flagEnv("org-url", "WARDYN_ORG_URL", "", "org control plane this managed laptop belongs to (https://, or a plain http:// loopback URL for local testing). Empty (default) means no hybrid posture; requires -member-mode when set"),
@@ -871,6 +871,7 @@ func finalizeBootFlags(f *bootFlags) {
 	exitOnBadCheckpointInterval(f)
 	exitOnRequireHybridInFIPS(f)
 	exitOnBadPortRule(f)
+	warnBadStaleCredentialMax(os.Getenv("WARDYN_PROXY_STALE_CREDENTIAL_MAX"))
 	exitOnBadDesktopSignins(f)
 	exitOnBadBrowserLockdown(f)
 	exitOnBadStartAfterReadback(f)

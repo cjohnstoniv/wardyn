@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/atomicfile"
 	"github.com/cjohnstoniv/wardyn/internal/filelock"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -171,21 +172,7 @@ func storeJSON(dir, name string, v any, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, "."+name+".*")
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(append(body, '\n'))
-	cerr := f.Chmod(mode)
-	if err := errors.Join(werr, cerr, f.Close()); err != nil {
-		_ = os.Remove(f.Name())
-		return err
-	}
-	if err := os.Rename(f.Name(), filepath.Join(dir, name)); err != nil {
-		_ = os.Remove(f.Name())
-		return err
-	}
-	return nil
+	return atomicfile.Write(filepath.Join(dir, name), append(body, '\n'), mode)
 }
 
 // Normalize is raw as an organisation URL: scheme, host and base path in types.CLIOrigin form (lower-case

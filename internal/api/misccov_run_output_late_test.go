@@ -50,6 +50,7 @@ func TestMiscCovLateByteBeforeTheCommitMarksTheRowIncomplete(t *testing.T) {
 		cs.saveFinalFn = func(call int) error {
 			if call == 1 {
 				_, _ = w.Write([]byte("late\n"))
+				w.t.in.flush() // through the pipe, so it is seen before the retry rather than after the commit
 				return errors.New("postgres is down")
 			}
 			return nil

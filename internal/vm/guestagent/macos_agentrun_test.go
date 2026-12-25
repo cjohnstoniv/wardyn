@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -207,7 +208,8 @@ func TestAgentRunCodexConfig(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("openai_base_url = \"old\"\n[mcp_servers.linear]\nurl = \"old\"\n[other]\nx = 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("openai_base_url = \"old\"\n[mcp_servers.linear]\nurl = \"old\"\n[other]\nx = 1\n"+
+		"[mcp_servers.gone]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/gone\"\n[mcp_servers.gone.tools.search]\napproval_mode = \"approve\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := r.a.Main([]string{"t"}); code != 0 {
@@ -220,6 +222,35 @@ func TestAgentRunCodexConfig(t *testing.T) {
 	}
 	if !r.ranArgv("/usr/local/bin/codex", "login", "--with-api-key") {
 		t.Errorf("no login: %q", r.ran)
+	}
+}
+
+// With no server listed, only the tables an earlier start wrote go; a config without one keeps its bytes.
+func TestSetMCPServersWithNoneListed(t *testing.T) {
+	const mine = "model = \"x\"\n[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\" # not http://p/wardyn/mcp/t/mine\n[mcp_servers.other]\nurl = \"https://mcp.example/?next=/wardyn/mcp/t/other\"\n"
+	for _, end := range []string{"\n", " # ours\n", "#\r\n", " # ours"} {
+		if got := setMCPServers(mine+"[mcp_servers.gone]\nurl = \"http://wardyn-proxy:3128/wardyn/mcp/old/gone\""+end, "", ""); got != mine {
+			t.Errorf("line end %q: got\n%s\nwant\n%s", end, got, mine)
+		}
+	}
+	if got := setMCPServers("x = 1", "", ""); got != "x = 1" {
+		t.Errorf("an untouched config became %q", got)
+	}
+}
+
+// Every spelling of a listed server's table header is replaced, a second start changes nothing, an IPv6 broker
+// address is kept, and other settings stay as they are.
+func TestSetMCPServersHeaderSpellingsAndIPv6(t *testing.T) {
+	const url = "http://[fd00::1]:3128/wardyn/mcp/new/linear"
+	const other = "model = \"x\" # mine\n[projects.\"/w]#\"] # kept\ntrust_level = \"trusted\"\n[mcp_servers.\"Mine\"] # own\nurl = \"https://mcp.example/mcp\"\n"
+	const want = other + "[mcp_servers.linear]\nurl = \"" + url + "\"\n"
+	for _, header := range []string{"[mcp_servers.linear] # old", `[mcp_servers."linear"]`, "[ mcp_servers . 'linear' ]#c", "\t[\"mcp_servers\".linear]"} {
+		got := other + header + "\nurl = \"old\"\n"
+		for range 2 {
+			if got = setMCPServers(got, `{"linear":"`+url+`"}`, ""); got != want {
+				t.Fatalf("%s:\n%s\nwant:\n%s", header, got, want)
+			}
+		}
 	}
 }
 
@@ -283,6 +314,123 @@ func TestAgentRunHomeRecords(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(r.home), "evil")); err == nil {
 		t.Error("an unsafe record path was written")
+	}
+}
+
+// A file a mirror's config replaces is kept beside it, and a later start leaves the kept file as it is.
+func TestAgentRunHomeRecordsKeepTheFileTheyReplace(t *testing.T) {
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec", "WARDYN_ARTIFACT_CONFIG_B64": homeRecord(".npmrc", "registry=one")})
+	writeHome(t, r.home, ".npmrc", "fund=false")
+	for _, mirror := range []string{"registry=one", "registry=two"} {
+		r.a.Env["WARDYN_ARTIFACT_CONFIG_B64"] = homeRecord(".npmrc", mirror)
+		if code := r.a.Main([]string{"true"}); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		for rel, want := range map[string]string{".npmrc": mirror, ".npmrc.wardyn-saved": "fund=false"} {
+			if b, _ := os.ReadFile(filepath.Join(r.home, rel)); string(b) != want {
+				t.Errorf("%s = %q, want %q", rel, b, want)
+			}
+		}
+	}
+}
+
+// A file that cannot be kept first is not replaced: writable itself, in a folder that is not. The run goes on.
+func TestAgentRunMirrorKeepsAFileItCannotSave(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to any folder")
+	}
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec", "WARDYN_ARTIFACT_CONFIG_B64": homeRecord(".m2/settings.xml", "mirror")})
+	writeHome(t, r.home, ".m2/settings.xml", "mine")
+	dir := filepath.Join(r.home, ".m2")
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o755) }()
+	if code := r.a.Main([]string{"true"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "settings.xml")); string(b) != "mine" {
+		t.Errorf("settings.xml = %q, want it unchanged", b)
+	}
+	if !strings.Contains(r.stderr.String(), "failed to write artifact config .m2/settings.xml") {
+		t.Errorf("said %q, want the file's path", r.stderr.String())
+	}
+}
+
+// On a machine that is started again, a file still as Wardyn wrote it follows the mirror, a default included; a
+// person's edit stays, or is kept beside it before a config replaces it.
+func TestAgentRunMirrorRefreshesOnlyItsOwnFile(t *testing.T) {
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec"})
+	for i, step := range []struct {
+		config, other, edit, want string
+		saved                     []string // .wardyn-saved, .wardyn-saved.2
+	}{
+		{config: "registry=a", edit: "mine=1", want: "registry=a", saved: []string{"mine=1"}},
+		{other: "registry=b", want: "registry=b", saved: []string{"mine=1"}},
+		{other: "registry=c", edit: "mine=2", want: "mine=2", saved: []string{"mine=1"}},
+		{config: "registry=c", want: "registry=c", saved: []string{"mine=1", "mine=2"}},
+		{config: "registry=d", want: "registry=d", saved: []string{"mine=1", "mine=2"}},
+	} {
+		if step.edit != "" {
+			writeHome(t, r.home, ".npmrc", step.edit)
+		}
+		r.a.Env["WARDYN_ARTIFACT_CONFIG_B64"], r.a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"] = "", ""
+		if step.config != "" {
+			r.a.Env["WARDYN_ARTIFACT_CONFIG_B64"] = homeRecord(".npmrc", step.config)
+		} else {
+			r.a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"] = homeRecord(".npmrc", step.other)
+		}
+		if code := r.a.Main([]string{"true"}); code != 0 {
+			t.Fatalf("step %d: exit %d", i, code)
+		}
+		if b, _ := os.ReadFile(filepath.Join(r.home, ".npmrc")); string(b) != step.want {
+			t.Errorf("step %d: .npmrc = %q, want %q", i, b, step.want)
+		}
+		var saved []string
+		for _, n := range []string{"", ".2", ".3"} {
+			if b, err := os.ReadFile(filepath.Join(r.home, ".npmrc.wardyn-saved"+n)); err == nil {
+				saved = append(saved, string(b))
+			}
+		}
+		if !slices.Equal(saved, step.saved) {
+			t.Errorf("step %d: saved %q, want %q", i, saved, step.saved)
+		}
+	}
+}
+
+// When the record of what Wardyn wrote cannot be saved, the start says so. The file then counts as unknown: a changed
+// mirror leaves it, with one warning for all later starts, until the person moves it away.
+func TestAgentRunMirrorSaysWhenAFileIsNotFollowed(t *testing.T) {
+	r := newLaunchRig(t, map[string]string{"WARDYN_TASK_MODE": "exec"})
+	writeHome(t, r.home, ".wardyn/mirror-files", "in the way")
+	start := func(mirror string) string {
+		t.Helper()
+		r.stderr.Reset()
+		r.a.Env["WARDYN_ARTIFACT_DEFAULTS_B64"] = homeRecord(".npmrc", mirror)
+		if code := r.a.Main([]string{"true"}); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		b, _ := os.ReadFile(filepath.Join(r.home, ".npmrc"))
+		return string(b)
+	}
+	if got := start("registry=a"); got != "registry=a" || !strings.Contains(r.stderr.String(), "could not record that Wardyn wrote .npmrc") {
+		t.Errorf(".npmrc = %q, said %q", got, r.stderr.String())
+	}
+	if err := os.Remove(filepath.Join(r.home, ".wardyn/mirror-files")); err != nil {
+		t.Fatal(err)
+	}
+	for i, warned := range []bool{true, false} {
+		if got := start("registry=b"); got != "registry=a" || strings.Contains(r.stderr.String(), "no record of writing .npmrc") != warned {
+			t.Errorf("start %d with a new mirror: .npmrc = %q, said %q", i, got, r.stderr.String())
+		}
+	}
+	if err := os.Remove(filepath.Join(r.home, ".npmrc")); err != nil {
+		t.Fatal(err)
+	}
+	for _, mirror := range []string{"registry=b", "registry=c"} {
+		if got := start(mirror); got != mirror {
+			t.Errorf("after the file was moved away: .npmrc = %q, want %q", got, mirror)
+		}
 	}
 }
 
@@ -351,8 +499,8 @@ func TestInstallDefault_CreateOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeHome(t, dir, "settings.xml", "appeared")
-	if err := installDefault(tmp, dst); err != nil {
-		t.Fatal(err)
+	if installed, err := installDefault(tmp, dst); err != nil || installed {
+		t.Fatalf("installed %v, err %v; want neither", installed, err)
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "appeared" {
 		t.Errorf("a file that appeared before install became %q", b)
@@ -360,13 +508,17 @@ func TestInstallDefault_CreateOnly(t *testing.T) {
 
 	race := filepath.Join(dir, "race.xml")
 	var wg sync.WaitGroup
+	var won atomic.Int32
 	for i := range 16 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			tmp, err := prepareDefault(race, []byte(fmt.Sprintf("writer %02d", i)))
 			if err == nil {
-				err = installDefault(tmp, race)
+				var installed bool
+				if installed, err = installDefault(tmp, race); installed {
+					won.Add(1)
+				}
 			}
 			if err != nil {
 				t.Error(err)
@@ -374,6 +526,9 @@ func TestInstallDefault_CreateOnly(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	if won.Load() != 1 {
+		t.Errorf("%d writers say they installed the file, want 1", won.Load())
+	}
 	if b, _ := os.ReadFile(race); !regexp.MustCompile(`^writer \d\d$`).Match(b) {
 		t.Errorf("racing writers left %q", b)
 	}

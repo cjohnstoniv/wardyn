@@ -17,7 +17,6 @@ package proxy
 // brokered /wardyn/llm/* route honours the rule-level pin (allowsInjection).
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -239,10 +238,11 @@ func (p *Proxy) gateAzure(w http.ResponseWriter, r *http.Request, host string, p
 		release()
 		return refuse("the body's model is not one of this run's pinned deployments")
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	b := &chargedBody{buf: body, release: release}
+	r.Body = b.reader()
+	r.GetBody = func() (io.ReadCloser, error) { return b.reader(), nil }
 	r.ContentLength = int64(len(body))
-	return ruleSourceAzure, release, true
+	return ruleSourceAzure, b.end, true
 }
 
 // refuseAzure is the ONE refusal point of the gate: a decision row under brokered:azure:denied and a
