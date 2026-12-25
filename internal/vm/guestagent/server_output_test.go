@@ -38,7 +38,7 @@ func TestOutputCopySendsAllBeforeItIsCut(t *testing.T) {
 		}
 	})
 	start := time.Now()
-	cut := c.wait(context.Background(), start, start.Add(outputDrainLimit))
+	cut := c.wait(context.Background(), start, start.Add(outputDrainLimit), 0)
 	if took := time.Since(start); cut || got != 5 || took > 3*time.Second {
 		t.Fatalf("%d bytes sent when the copy was cut (%v) after %v, want all 5 and nothing lost", got, cut, took)
 	}
@@ -71,7 +71,7 @@ func TestOutputCopyCutsAWriterThatNeverPauses(t *testing.T) {
 		}()
 		c := startCopy(r, func(r io.Reader) { _, _ = io.Copy(io.Discard, r) })
 		cut := make(chan bool, 1)
-		go func() { cut <- c.wait(context.Background(), time.Now(), time.Now().Add(200*time.Millisecond)) }()
+		go func() { cut <- c.wait(context.Background(), time.Now(), time.Now().Add(200*time.Millisecond), 0) }()
 		select {
 		case cut := <-cut:
 			if !cut {
@@ -102,7 +102,7 @@ func TestOutputCopyCutDuringAReadIsReported(t *testing.T) {
 	if _, err := held.Write([]byte("tail")); err != nil {
 		t.Fatal(err)
 	}
-	cut := c.wait(context.Background(), time.Now(), time.Now()) // at the first look, before the read counts as idle
+	cut := c.wait(context.Background(), time.Now(), time.Now(), 0) // at the first look, before the read counts as idle
 	close(cutNow)
 	<-c.done
 	if !cut || got != 0 {

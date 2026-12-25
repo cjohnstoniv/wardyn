@@ -135,22 +135,20 @@ func TestAttachedExecDoesNotWaitForAProcessLeftBehind(t *testing.T) {
 	}
 }
 
-// A process left behind that never stops writing puts the exit code off by the drain limit only, and the session is
-// told its output was cut. A session that takes nothing past that is ended with an error, not kept open.
+// A process left behind that never stops writing, much or little, puts the exit code off by the drain limit only when
+// the session keeps up, and the session is told its output was cut.
 func TestAttachedExecOutputIsCutAtTheDrainLimit(t *testing.T) {
-	orig := outputDrainLimit
-	outputDrainLimit = 200 * time.Millisecond
-	t.Cleanup(func() { outputDrainLimit = orig })
+	shortDrainLimit(t)
 	c := newRig(t).client(t)
-	for _, tc := range []struct{ tty, stalled bool }{{false, false}, {true, false}, {false, true}} {
-		s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; yes & exit 3`}, TTY: tc.tty})
+	for _, tc := range []struct {
+		writer string
+		tty    bool
+	}{{"yes", false}, {"yes", true}, {"while echo x; do sleep 0.01; done", false}} {
+		start := time.Now()
+		s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; (` + tc.writer + `) & exit 3`}, TTY: tc.tty})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tc.stalled {
-			time.Sleep(2*drainWait + outputDrainLimit + time.Second)
-		}
-		start := time.Now()
 		stderr := make(chan []byte, 1)
 		go func() { b, _ := io.ReadAll(s.Stderr); stderr <- b }()
 		out, _ := io.ReadAll(s.Stdout)
@@ -161,16 +159,50 @@ func TestAttachedExecOutputIsCutAtTheDrainLimit(t *testing.T) {
 		if tc.tty {
 			told = strings.HasSuffix(string(out), outputCut)
 		}
-		if tc.stalled {
-			if err == nil || took > time.Second {
-				t.Errorf("stalled session: exit %d, %v %v after it read on; want an error at once", code, err, took)
-			}
-			continue
-		}
-		if err != nil || code != 3 || !told || took > drainWait+3*time.Second {
-			t.Errorf("tty %v: exit %d, %v after %v, told of the cut %v; want 3 and a notice about %v after the exit", tc.tty, code, err, took, told, drainWait+outputDrainLimit)
+		if err != nil || code != 3 || !told || took > drainWait+5*time.Second {
+			t.Errorf("%+v: exit %d, %v after %v, told of the cut %v; want 3 and a notice about %v after the exit", tc, code, err, took, told, drainWait+outputDrainLimit)
 		}
 	}
+}
+
+// A session that takes nothing until long past the drain limit, a pager or a paused terminal, then gets every byte the
+// command wrote and its exit code, while a process left behind holds the output open.
+func TestAttachedExecWaitsForASessionThatPaused(t *testing.T) {
+	shortDrainLimit(t)
+	// More than the stream takes unread, which leaves the end of it in the pipe when the command exits.
+	const size = 4 << 20
+	c := newRig(t).client(t)
+	exited := filepath.Join(t.TempDir(), "exited")
+	s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c",
+		`trap "" HUP; sleep 15 & head -c ` + strconv.Itoa(size) + ` /dev/zero; : > ` + exited + `; exit 3`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	go func() { _, _ = io.Copy(io.Discard, s.Stderr) }()
+	var got int64
+	for { // until the command has exited, with its last bytes still in the pipe
+		n, err := io.CopyN(io.Discard, s.Stdout, 4096)
+		if got += n; err != nil {
+			t.Fatalf("the output ended after %d bytes: %v", got, err)
+		}
+		if _, err := os.Stat(exited); err == nil {
+			break
+		}
+	}
+	time.Sleep(drainWait + 4*outputDrainLimit + time.Second)
+	n, _ := io.Copy(io.Discard, s.Stdout)
+	code, err := s.Wait()
+	if got += n; got != size || err != nil || code != 3 || n == 0 {
+		t.Fatalf("%d bytes, %d of them after the pause, exit %d, %v; want all %d and 3", got, n, code, err, size)
+	}
+}
+
+func shortDrainLimit(t *testing.T) {
+	t.Helper()
+	orig := outputDrainLimit
+	outputDrainLimit = 300 * time.Millisecond
+	t.Cleanup(func() { outputDrainLimit = orig })
 }
 
 func TestDetachedExecGetsATerminalWhenAskedFor(t *testing.T) {
