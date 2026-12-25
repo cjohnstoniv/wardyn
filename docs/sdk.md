@@ -2348,7 +2348,7 @@ applied only once another approver approves it. The SDK never reads it as a save
   image by digest; `ImageOffered` on the list says whether the caller may ask), `ApproveGovernanceRequest` and
   `RejectGovernanceRequest(ctx, id, reason)` (`POST /api/v1/governance/requests/{id}/approve` and `/reject`) are the
   held requests. Any signed-in person reaches them; the list holds the requests the caller asked or may decide
-  (pending, and decided or lapsed in the last day) and `offered`, the units the caller may ask an elevation in. The requests page by `?limit=` and `?offset=` over the ones the caller may see (200 unless asked for more, at most 1000), with `X-Wardyn-Truncated: true` while another page follows; `ListGovernanceRequests` reads every page. One read goes through at most the 10000 most recent decided or lapsed requests, and sets the header when there were more. The
+  (pending, and decided or lapsed in the last day) and `offered`, the units the caller may ask an elevation in. The requests page by `?limit=` and `?offset=` over the ones the caller may see (200 unless asked for more, at most 1000), with `X-Wardyn-Truncated: true` while another page follows; `ListGovernanceRequests` reads every page. One read goes through at most the 10000 most recent decided or lapsed requests, and answers `recent_truncated: true` (`RecentTruncated`) when older ones may be missing, with the header on a page that holds requests. The
   requester's own reject withdraws. A server without requests answers `404`, returned as the `*APIError`.
   `PlanGovernance` and `ApplyGovernanceResult` leave memberships with an `expires_at` (elevations) out of both
   sides, so a saved document never writes one back as permanent or prunes it.
