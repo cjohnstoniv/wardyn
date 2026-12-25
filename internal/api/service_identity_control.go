@@ -134,8 +134,8 @@ func (s *Server) handleControlServiceIdentity(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
-	// The first of these the body names, whatever its value, is refused. A new field of the SDK's PATCH body must fail
-	// TestControlPatchFieldsPinned until it is named here.
+	// The first of these the body names, whatever its value, is refused. A new field of the SDK's PATCH body must
+	// fail TestControlPatchFieldsPinned until it is named here.
 	for _, field := range []string{"sponsor", "sponsor_cap", "prewrapped_prefix", "description"} {
 		if present[field] {
 			s.refuse(w, r, authz.Deny(authz.ReasonIdentityControlField, r.URL.Path, "An identity controller may change only suspended").With("field", field))

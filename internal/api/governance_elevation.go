@@ -523,7 +523,7 @@ func (s *Server) elevationApproval(ctx context.Context, m store.ExpiredMembershi
 	if m.ChangeID != nil {
 		return &types.GovernanceChange{ID: *m.ChangeID}
 	}
-	return nil
+	return by
 }
 
 // readElevationApproval is one read of elevationApproval's change.

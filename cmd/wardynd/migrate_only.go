@@ -53,8 +53,8 @@ func refusedTo(verb, format string, args ...any) error {
 // the deployment is scaled to zero), where a normal boot would start serving on the converted schema.
 //
 // The migration runs on the ONE connection that holds db.SingleInstanceLockKey, so a second -migrate-only is
-// refused. A wardynd booting meanwhile waits on the migration lock and only then tries the instance lock. That lock alone is
-// not proof the database is quiet: a replica started with WARDYN_HA never takes it, so
+// refused. A wardynd booting meanwhile waits on the migration lock and only then tries the instance lock. That
+// lock alone is not proof the database is quiet: a replica started with WARDYN_HA never takes it, so
 // the lock cannot show it. The mode therefore also refuses while any other client backend is
 // connected to the database. Both checks are made before the first migration statement.
 //
