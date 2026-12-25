@@ -50,8 +50,8 @@ migration. Read "Before you upgrade", because a few scripts and refusals changed
 - The console refuses to confirm a drive move when the drive was changed or deleted while the warning was open (#4904). An API client gets the same check when it sends `expected_updated_at`.
 - `wardyn sync --git` checks that the sandbox still has a commit before it skips sending it.
 - `wardyn sync --pull-commits` keeps commits that would be lost from the review branch on a new branch, and says so.
-- A file that changes while it is pulled is read again, and refused if it keeps changing. A log that only grows is still brought back. A file still growing at the end of a pass is listed. Once the reads thrown away in a pass add up to more than `--max-pull-bytes`, changing files are left for the next pass.
-- `wardyn sync --git` finishes a repository setup that an earlier send left incomplete. It stops instead when the sandbox may hold staged changes.
+- A file that changes while it is pulled is read again, and refused if it keeps changing. A log that only grows is still brought back. A file found to have grown while it was read is listed. Once the reads thrown away in a pass add up to more than `--max-pull-bytes`, the remaining files are left for the next pass.
+- `wardyn sync --git` finishes a repository setup that an earlier send left incomplete. It stops instead when finishing would reset an index that may hold staged changes.
 - A path deleted first as a file and later as a folder is kept twice, so `--watch` no longer fails on each pass.
 
 **Runners and local VMs**
@@ -65,8 +65,8 @@ migration. Read "Before you upgrade", because a few scripts and refusals changed
 
 **Audit and telemetry**
 
-- Egress decisions refused while a run's token lapsed are tried again, then kept in the proxy's spool while it has room.
-- Rows waiting in the audit spool are read again when another process has emptied and refilled its file. Before, some could be skipped. A replaced file is reported in the server's log.
+- The proxy sends refused batches of egress decisions again. It can keep its own batches in a spool while there is room.
+- Rows waiting in the audit spool are read again when another process has emptied and refilled its file. Before, some could be skipped. The server's log says when a replaced file may have held waiting rows.
 - Kernel events written just before an export file is rotated are read.
 - An elevation that expires keeps its approval's id when the approval cannot be read.
 - `-migrate-only` and other maintenance modes work with `pool_min_conns` in the database URL.
