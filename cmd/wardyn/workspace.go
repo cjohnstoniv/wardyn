@@ -168,6 +168,26 @@ func resolveAttachSources(cmd *cobra.Command, client clientFn, args []string) ([
 	return out, nil
 }
 
+// workspaceSourceArg is one --add or --attach value.
+type workspaceSourceArg struct {
+	value  string
+	attach bool
+}
+
+// sourceFlag collects --add and --attach into one list, so the order across both flags is kept: the first source is
+// the primary one.
+type sourceFlag struct {
+	list   *[]workspaceSourceArg
+	attach bool
+}
+
+func (f sourceFlag) Set(v string) error {
+	*f.list = append(*f.list, workspaceSourceArg{v, f.attach})
+	return nil
+}
+func (sourceFlag) String() string { return "" }
+func (sourceFlag) Type() string   { return "stringArray" }
+
 // workspaceCmd onboards and inspects workspaces. `create` is the load-bearing
 // verb: a run whose policy names workspace_mounts/workspace_repos is refused
 // (422) unless that source is already ONBOARDED — an un-bypassable gate that
@@ -186,27 +206,29 @@ func workspaceCmd(client clientFn) *cobra.Command {
 
 	var req sdk.WorkspaceRequest
 	var createJSON bool
-	var addSources []string
-	var attachSources []string
+	var sourceArgs []workspaceSourceArg
 	var createRunner string
 	create := &cobra.Command{
 		Use:   "create --kind local_dir --source <path> [--add TYPE:VALUE[@TARGET] ...] [--attach SOURCE-ID[@TARGET][:ro|:rw] ...]",
 		Short: "Onboard a workspace (this is what clears the run-create onboarding gate)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			for _, a := range addSources {
-				src, err := parseWorkspaceSourceArg(a)
+			for _, a := range sourceArgs {
+				if a.attach {
+					attached, err := resolveAttachSources(cmd, client, []string{a.value})
+					if err != nil {
+						return err
+					}
+					req.Sources = append(req.Sources, attached...)
+					continue
+				}
+				src, err := parseWorkspaceSourceArg(a.value)
 				if err != nil {
 					return err
 				}
 				req.Sources = append(req.Sources, src)
 			}
-			attached, err := resolveAttachSources(cmd, client, attachSources)
-			if err != nil {
-				return err
-			}
-			req.Sources = append(req.Sources, attached...)
-			// Default the name to the source (legacy shape) or the first --add
+			// Default the name to the source (legacy shape) or the first
 			// source: onboarding one directory should not require inventing a
 			// label for it.
 			if req.Name == "" {
@@ -231,14 +253,14 @@ func workspaceCmd(client clientFn) *cobra.Command {
 			return nil
 		},
 	}
-	create.Flags().StringVar(&req.Name, "name", "", "human-readable name (defaults to --source, or the first --add source)")
+	create.Flags().StringVar(&req.Name, "name", "", "human-readable name (defaults to --source, or the first --add or --attach source)")
 	create.Flags().StringVar((*string)(&req.Kind), "kind", "", "local_dir (a host directory), repo (a git slug/URL) or container (a base image ref) — a single legacy source; mutually exclusive with --add")
 	create.Flags().StringVar(&req.Source, "source", "", "absolute host path, repo slug/clone URL, or image ref — validated by the same deny-list the run path uses")
 	create.Flags().StringVar(&req.Ref, "ref", "", "git ref (branch/tag/sha); repo kind only")
 	create.Flags().StringVar(&req.DefaultTarget, "target", "", "default in-container mount/clone target (must be under /home/agent, /work or /workspace)")
 	create.Flags().BoolVar(&req.Writable, "writable", false, "mount READ-WRITE so a run attaching this source can PERSIST changes to the host directory (default read-only)")
-	create.Flags().StringArrayVar(&addSources, "add", nil, `add one composition source, repeatable: "dir:/host/path[@/target]", "repo:org/lib[@/target]", or "ephemeral:[@/target]" (mutually exclusive with --kind/--source/--ref/--target/--writable; no per-source --ref/--writable in this form)`)
-	create.Flags().StringArrayVar(&attachSources, "attach", nil, `attach one LIBRARY source by id, repeatable: "SOURCE-ID[@/target][:ro|:rw]" (ids from `+"`wardyn source list`"+`; default read-only, ":rw" opts a dir into read-write)`)
+	create.Flags().Var(sourceFlag{list: &sourceArgs}, "add", `add one composition source, repeatable (--add and --attach keep the order given; the first source is the primary one): "dir:/host/path[@/target]", "repo:org/lib[@/target]", or "ephemeral:[@/target]" (mutually exclusive with --kind/--source/--ref/--target/--writable; no per-source --ref/--writable in this form)`)
+	create.Flags().Var(sourceFlag{list: &sourceArgs, attach: true}, "attach", `attach one LIBRARY source by id, repeatable: "SOURCE-ID[@/target][:ro|:rw]" (ids from `+"`wardyn source list`"+`; default read-only, ":rw" opts a dir into read-write)`)
 	create.Flags().StringVar(&createRunner, "runner", "", "The id of one of your own runners that holds the folders. Every dir folder in this command is on it.")
 	create.Flags().BoolVar(&createJSON, "json", false, "emit the created workspace as JSON")
 
