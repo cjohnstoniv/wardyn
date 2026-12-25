@@ -48,7 +48,8 @@
 
 ## What it saves, and when it does not
 
-- Expected: the image download and the wait for room or a new node. No time saving has been measured.
+- Expected: the image download and the wait for room or a new node.
+- CI times the create call of paired starts on one kind node: one that claims a placeholder and one that finds none. The line `warm pool start timing`, in the job summary of `conformance-k8s-agent-sandbox`, holds how many of five pairs completed, every sample and both medians. The image is on the node in both, so it shows no image download, from a slow registry or any other, and no wait for room or a new node.
 - A warmed pod is never handed to a run while the start check needs a held pod, and a running placeholder is not held: see [Claims and warm pools](kubernetes-agent-sandbox.md#claims-and-warm-pools) for the reasons.
 - `wardyn_run_start_warm_seconds{phase,warm_pool}` ([Monitoring](monitoring.md)) times the `create` and `total` of runs that reached RUNNING, by `warm_pool`: `claimed` (the run took a placeholder), `no_ready` (it fit a pool and found none to take) or `no_fit` (it fit no pool). Compare `claimed` with the other two to see what a claim saves. It counts only runs that reached RUNNING, so count the starts that failed separately. `wardyn_run_start_phase_seconds` has no such label.
 - It does not help when the run's pods land on another node: the room was taken first, or the placement's required rules leave out the placeholder's node.
