@@ -48,7 +48,7 @@ services:
   netns-anchor:
     # Digest-pinned: the same alpine:3.24 digest test/hybrid-walk/
     # Dockerfile.relay and test/e2e/fixtures/Dockerfile already pin.
-    image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+    image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     container_name: ${WARDYN_NS:-wardyn}-netns-anchor
     # `sleep infinity` only — no application code, nothing to crash, nothing
     # for `restart: unless-stopped` to ever need to act on.
