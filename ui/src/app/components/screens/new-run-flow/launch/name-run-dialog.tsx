@@ -115,12 +115,15 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
     autoCheck: MANUAL_ONLY,
     doorOpen: false,
     adoDoorOpen: false,
+    // A dialog left open asks again, so "Checked just now" and a refusal that holds Launch stay true.
+    recheckOnExpiry: true,
   });
   const check = checks.preflight;
-  // Opening the dialog is the one question; the answer on Review is never reused.
+  // Opening the dialog asks, and so does a change of the request under it (Review can drop a refused choice); the
+  // answer on Review is never reused.
   React.useEffect(() => {
     void check();
-  }, [check]);
+  }, [check, checks.generation]);
   // The Azure DevOps door, from its own dialog or from the note under a refusal: once it is done, ask again.
   const adoBusy = adoDoor.dialog.open || adoDoor.dialog.connecting;
   const wasAdoBusy = React.useRef(false);
