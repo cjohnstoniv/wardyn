@@ -728,6 +728,9 @@ type DriveRequest struct {
 	AltBackend  DriveBackend `json:"alt_backend,omitempty"`
 	AltHostRoot string       `json:"alt_host_root,omitempty"`
 	AltRunnerID *uuid.UUID   `json:"alt_runner_id,omitempty"`
+	// ExpectedUpdatedAt is the drive's updated_at as the caller reviewed it, sent on a PUT. A PUT naming one is
+	// refused (409 user_drive_stale) when the drive was saved or deleted since; unset, it is not compared.
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
 }
 
 // DriveGrantRequest is the POST /drives/grants body — one allocation of a

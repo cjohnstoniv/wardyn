@@ -248,6 +248,9 @@ export class HttpError extends Error {
   /** The person's own live assistant session a stale Start found (the envelope's `live_session_id`), absent when the
    *  body names none: the Composer offers to take that one over. */
   declare liveSessionId?: string;
+  /** The version of the drive a re-home 409 was judged on (the envelope's `drive_updated_at`), kept as the server's
+   *  own string (a Date drops its microseconds): the confirmation sends it back. */
+  declare driveUpdatedAt?: string;
   /** A refusal's Retry-After, set by the one caller that retries on it (previewRunPolicy). */
   declare retryAfter?: string;
   /** A preflight model_credential refusal's setup rows (runs.preflightRunWire): the checklist the
@@ -520,6 +523,7 @@ export async function asJson<T>(res: Response): Promise<T> {
     const err = new HttpError(res.status, message, reason, org, provider, kind, policy, tool, cause, field, feature, detail);
     err.said = said;
     if (envelope.liveSessionId) err.liveSessionId = envelope.liveSessionId;
+    if (envelope.driveUpdatedAt) err.driveUpdatedAt = envelope.driveUpdatedAt;
     throw err;
   }
   const body = await res.json();
@@ -576,6 +580,7 @@ type ErrEnvelope = {
   feature?: string;
   detail?: string;
   liveSessionId?: string;
+  driveUpdatedAt?: string;
 };
 
 // The envelope's `policy` object, kept only when it is an object naming its
@@ -612,6 +617,7 @@ export async function errEnvelope(res: Response): Promise<ErrEnvelope> {
         feature?: unknown;
         detail?: unknown;
         live_session_id?: unknown;
+        drive_updated_at?: unknown;
         message?: unknown;
       };
       // The host-capacity 503 keeps its older shape (error = the code, reason = the measured
@@ -633,6 +639,7 @@ export async function errEnvelope(res: Response): Promise<ErrEnvelope> {
           feature: field(j.feature) || undefined,
           detail: field(j.detail) || undefined,
           liveSessionId: field(j.live_session_id) || undefined,
+          driveUpdatedAt: field(j.drive_updated_at) || undefined,
         };
       }
     } catch {

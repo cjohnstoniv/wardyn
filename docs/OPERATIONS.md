@@ -6037,6 +6037,7 @@ kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
   - A change that moves none is written without confirmation, and its audit row has `rehomed` false.
 - Changing `team` is refused 409 while any allocation (group, person or portal) holds the drive, whatever else the request carries. Remove the allocations first.
 - An edit is refused 409 `user_drive_stale`, confirmed or not, when another edit of the drive was written after this one was checked. Read the drive again before you send the change again.
+- To tie a confirmation to its warning, send the `409`'s `drive_updated_at` as `expected_updated_at` in the body, as the console does. A drive saved or deleted since is refused `user_drive_stale`.
 - An allocation written while the drive's `team` or write setting changes and the changed rule invalidates that allocation answers 409 `user_drive_grant_conflict`. Read the drive and send the allocation again.
 
 Plan the data move first (the `kubectl cp` / snapshot restore above), then confirm:
