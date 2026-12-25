@@ -485,3 +485,62 @@ func TestAdoptState_TakesOverOnlyItsOwnPair(t *testing.T) {
 		t.Error("an unreadable earlier state was ignored")
 	}
 }
+
+// editOnOpen runs edit just before each of the client's file opens, with the count of opens so far.
+type editOnOpen struct {
+	net.Conn
+	opens atomic.Int32
+	edit  func(n int32)
+}
+
+func (c *editOnOpen) Write(b []byte) (int, error) {
+	const openRequest = 3 // SSH_FXP_OPEN, after the packet's four-byte length
+	if len(b) > 4 && b[4] == openRequest {
+		c.edit(c.opens.Add(1))
+	}
+	return c.Conn.Write(b)
+}
+
+// A sandbox file that reads shorter than listed is read again, and never installed while it keeps changing.
+func TestSync_AFileRewrittenDuringAPullIsNotInstalledShort(t *testing.T) {
+	const full = "the whole rewritten file"
+	for _, tc := range []struct {
+		name string
+		edit func(n int32) string // the sandbox's content as open n finds it
+		want string               // the laptop's content after the pass
+	}{
+		{"settles", func(n int32) string {
+			if n == 1 {
+				return "the"
+			}
+			return full
+		}, full},
+		{"keeps changing", func(n int32) string { return full[:n] }, "first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sy, box, root := pipeSyncer(t, true)
+			putSyncFile(t, filepath.Join(root, "a.txt"), "first", 0o644)
+			pass(t, sy)
+			near, far := net.Pipe()
+			srv, err := sftp.NewServer(far)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.Serve() }()
+			b := filepath.Join(box, "a.txt")
+			putSyncFile(t, b, full+" (walked)", 0o644)
+			c := &editOnOpen{Conn: near, edit: func(n int32) { putSyncFile(t, b, tc.edit(n), 0o644) }}
+			if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sy.Client.Close() })
+			rep := pass(t, sy)
+			if got := getSyncFile(t, filepath.Join(root, "a.txt")); got != tc.want {
+				t.Errorf("laptop = %q, want %q (report %+v)", got, tc.want, rep)
+			}
+			if settled := tc.want == full; settled != slices.Equal(rep.Pulled, []string{"a.txt"}) || settled != (len(rep.Refused) == 0) {
+				t.Errorf("report = %+v", rep)
+			}
+		})
+	}
+}
