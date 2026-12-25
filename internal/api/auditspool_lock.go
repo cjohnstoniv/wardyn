@@ -155,7 +155,9 @@ func (a *AuditSpool) restoreDeleted(size int64) error {
 	if err := a.stageRewrite(tf, nil, from, size); err != nil {
 		return err
 	}
-	a.writeSpoolCursor(0) // it describes the deleted file
+	if err := a.resetSpoolCursor(); err != nil { // it describes the deleted file
+		return err
+	}
 	log := slog.With(slog.String("path", a.path), slog.Int64("waiting_bytes", size-from))
 	err = os.Link(tmp, a.path) // not a rename, which would replace a spool made meanwhile
 	if err != nil && !errors.Is(err, fs.ErrExist) {
@@ -261,11 +263,11 @@ func (a *AuditSpool) catchUp(size int64) (replaced bool) {
 	return false
 }
 
-// markStart records how the file starts. One emptied in place that has grown past counted again starts with another
+// markStart records how the file and its waiting lines start. One emptied in place that has grown past counted again starts with another
 // line, whose id and time come first, which its size alone does not show; an append changes nothing there. Bytes that
 // cannot be read leave no mark.
 func (a *AuditSpool) markStart() {
-	sum, ok := spoolStart(a.f, a.counted)
+	sum, ok := spoolStart(a.f, a.counted, a.consumed)
 	if !ok {
 		a.markAt = 0
 		return
@@ -283,7 +285,7 @@ func (a *AuditSpool) sameContent(size int64) bool {
 	if a.markAt == 0 {
 		return a.counted == 0
 	}
-	sum, ok := spoolStart(a.f, a.markAt)
+	sum, ok := spoolStart(a.f, a.markAt, a.consumed)
 	return ok && sum == a.mark
 }
 
@@ -310,13 +312,17 @@ func (a *AuditSpool) compactedAway(size int64) bool {
 // errSpoolStartUnread ends a pass that retired nothing because the start of the spool could not be read.
 var errSpoolStartUnread = errors.New("audit spool: the start of the file cannot be read")
 
-// spoolStart digests the first size bytes of f, spoolCursorAnchor of them at most. A variable, so a test can fail it.
-var spoolStart = func(f io.ReaderAt, size int64) (sum [sha256.Size]byte, ok bool) {
-	buf := make([]byte, min(size, spoolCursorAnchor))
-	if _, err := f.ReadAt(buf, 0); err != nil {
+// spoolStart digests the first size bytes of f and the ones before cursor, spoolCursorAnchor of each at most: new
+// content can repeat its first line, and then differs before the cursor. A variable, so a test can fail it.
+var spoolStart = func(f io.ReaderAt, size, cursor int64) (sum [sha256.Size]byte, ok bool) {
+	start, done := make([]byte, min(size, spoolCursorAnchor)), make([]byte, min(cursor, spoolCursorAnchor))
+	if _, err := f.ReadAt(start, 0); err != nil {
 		return sum, false
 	}
-	return sha256.Sum256(buf), true
+	if _, err := f.ReadAt(done, cursor-int64(len(done))); err != nil {
+		return sum, false
+	}
+	return sha256.Sum256(append(start, done...)), true
 }
 
 // seed reads the cursor back and counts the un-replayed lines of the spool's first size bytes.
@@ -405,10 +411,20 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 	}
 	defer unlock()
 	if !current {
-		if _, ok := spoolStart(a.f, a.counted); !ok {
+		if _, ok := spoolStart(a.f, a.counted, a.consumed); !ok {
 			// The next pass could not tell the content either and would replay the same window: wait for a tick.
 			return errors.Join(replayErr, errSpoolStartUnread)
 		}
+		return replayErr
+	}
+	// Whatever the mark says, only lines this pass read are taken out. Others are replayed from the start.
+	held := make([]byte, chunkLen)
+	if _, err := a.f.ReadAt(held, a.windowBase); err != nil {
+		return errors.Join(replayErr, err)
+	}
+	if nl := []byte{'\n'}; !bytes.Equal(bytes.TrimSuffix(held, nl), bytes.Join(lines, nl)) {
+		a.consumed = 0
+		a.recount(size)
 		return replayErr
 	}
 	if a.windowTorn && size > a.windowBase+chunkLen {
@@ -431,6 +447,7 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 	if err := a.retire(lines, drop, ends, chunkLen, size); err != nil {
 		return errors.Join(replayErr, err)
 	}
+	a.retired.Store(true)
 	return replayErr
 }
 

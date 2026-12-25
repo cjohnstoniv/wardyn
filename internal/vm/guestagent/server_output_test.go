@@ -94,15 +94,17 @@ func TestOutputCopyCutDuringAReadIsReported(t *testing.T) {
 	}
 	defer r.Close()
 	defer held.Close()
-	got, cutNow := 0, make(chan struct{})
-	c := startCopy(readFunc(func(p []byte) (int, error) { <-cutNow; return r.Read(p) }), func(r io.Reader) {
+	got, reading, cutNow := 0, make(chan struct{}), make(chan struct{})
+	c := startCopy(readFunc(func(p []byte) (int, error) { close(reading); <-cutNow; return r.Read(p) }), func(r io.Reader) {
 		n, _ := io.Copy(io.Discard, r)
 		got = int(n)
 	})
 	if _, err := held.Write([]byte("tail")); err != nil {
 		t.Fatal(err)
 	}
-	cut := c.wait(context.Background(), time.Now(), time.Now(), 0) // at the first look, before the read counts as idle
+	<-reading
+	// The limit is past and the drain wait is not, so the cut is the limit's however late wait looks.
+	cut := c.wait(context.Background(), time.Now().Add(time.Hour), time.Now(), 0)
 	close(cutNow)
 	<-c.done
 	if !cut || got != 0 {

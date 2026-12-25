@@ -144,25 +144,36 @@ func TestAttachedExecOutputIsCutAtTheDrainLimit(t *testing.T) {
 		writer string
 		tty    bool
 	}{{"yes", false}, {"yes", true}, {"while echo x; do sleep 0.01; done", false}} {
-		start := time.Now()
 		s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; (` + tc.writer + `) & exit 3`}, TTY: tc.tty})
 		if err != nil {
 			t.Fatal(err)
 		}
-		stderr := make(chan []byte, 1)
-		go func() { b, _ := io.ReadAll(s.Stderr); stderr <- b }()
-		out, _ := io.ReadAll(s.Stdout)
+		end := time.AfterFunc(drainWait+5*time.Second, func() { s.Close() }) // no exit code by then
+		var stdout, stderr lastBytes
+		read := make(chan struct{})
+		go func() { defer close(read); _, _ = io.Copy(&stderr, s.Stderr) }()
+		_, _ = io.Copy(&stdout, s.Stdout)
+		<-read
 		code, err := s.Wait()
-		took := time.Since(start)
+		end.Stop()
 		s.Close()
-		told := strings.Contains(string(<-stderr), outputCut)
+		told := string(stderr) == outputCut
 		if tc.tty {
-			told = strings.HasSuffix(string(out), outputCut)
+			told = string(stdout) == outputCut
 		}
-		if err != nil || code != 3 || !told || took > drainWait+5*time.Second {
-			t.Errorf("%+v: exit %d, %v after %v, told of the cut %v; want 3 and a notice about %v after the exit", tc, code, err, took, told, drainWait+outputDrainLimit)
+		if err != nil || code != 3 || !told {
+			t.Errorf("%+v: exit %d, %v, told of the cut %v; want 3 and a notice about %v after the exit", tc, code, err, told, drainWait+outputDrainLimit)
 		}
 	}
+}
+
+// lastBytes keeps the end of what is written to it, as long as the cut's notice.
+type lastBytes []byte
+
+func (l *lastBytes) Write(p []byte) (int, error) {
+	b := append(*l, p...)
+	*l = append((*l)[:0:0], b[max(len(b)-len(outputCut), 0):]...)
+	return len(p), nil
 }
 
 // A session that takes nothing until long past the drain limit, a pager or a paused terminal, then gets every byte the
@@ -170,30 +181,19 @@ func TestAttachedExecOutputIsCutAtTheDrainLimit(t *testing.T) {
 func TestAttachedExecWaitsForASessionThatPaused(t *testing.T) {
 	shortDrainLimit(t)
 	c := newRig(t).client(t)
-	count := filepath.Join(t.TempDir(), "count")
-	// The writer fills everything between it and the session, which takes nothing, and is killed while it waits. Each
-	// write is small enough for the pipe to take whole or not at all, so count says how much it wrote.
-	s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; sleep 15 &
-(i=0; while printf %04096d 0; do i=$((i+1)); echo $i > "$0"; done) & w=$!
-sleep 1.5; kill -9 $w; exit 3`, count}})
+	// What the stream takes unread, and an end that waits in the pipe when the command exits.
+	const size = 4<<20 + 48<<10
+	s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; sleep 15 & head -c "$0" /dev/zero; exit 3`, strconv.Itoa(size)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	go func() { _, _ = io.Copy(io.Discard, s.Stderr) }()
-	time.Sleep(1500*time.Millisecond + drainWait + 4*outputDrainLimit + time.Second)
-	b, err := os.ReadFile(count)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrote, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
+	time.Sleep(drainWait + 4*outputDrainLimit + 2*time.Second)
 	got, _ := io.Copy(io.Discard, s.Stdout)
 	code, err := s.Wait()
-	if got != wrote*4096 || err != nil || code != 3 {
-		t.Fatalf("%d bytes, exit %d, %v; want all %d and 3", got, code, err, wrote*4096)
+	if got != size || err != nil || code != 3 {
+		t.Fatalf("%d bytes, exit %d, %v; want all %d and 3", got, code, err, size)
 	}
 }
 
