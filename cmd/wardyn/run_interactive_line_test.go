@@ -25,6 +25,8 @@ func TestRunCmd_InteractiveLineNamesTheStartup(t *testing.T) {
 		{"command startup", []string{"--experience", "interactive", "--tool", "claude-code", "--startup", "command:npm run dev"}, "starts npm run dev", false},
 		{"none startup", []string{"--experience", "interactive", "--tool", "claude-code", "--startup", "none"}, "sandbox is idle", true},
 		{"no startup", []string{"--experience", "interactive", "--tool", "claude-code"}, "sandbox is idle", true},
+		{"--interactive, no task", []string{"--agent", "claude-code", "--interactive"}, "sandbox is idle", true},
+		{"--interactive with a task", []string{"--agent", "claude-code", "--interactive", "--task", "npm run dev"}, "runs the task as a startup command", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

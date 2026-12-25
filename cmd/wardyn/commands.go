@@ -100,11 +100,16 @@ func normalizeConfinement(s string) string {
 	return s
 }
 
-// interactiveLine says what the new interactive sandbox does at start: it is idle
-// only when no startup was asked for or the startup is none.
-func interactiveLine(startup *sdk.RunStartup, id string) string {
+// interactiveLine says what the new interactive sandbox does at start: it is idle only when the startup is none, or
+// when a request with no startup field has no --task for the server to seed it with.
+func interactiveLine(body sdk.CreateRunRequest, id string) string {
 	attach := "attach with `wardyn attach " + id + "`"
+	startup := body.Startup
 	switch {
+	case startup == nil && strings.TrimSpace(body.Task) != "" && body.InteractiveStart == "agent":
+		return "  interactive: starts the agent with the task; " + attach
+	case startup == nil && strings.TrimSpace(body.Task) != "":
+		return "  interactive: runs the task as a startup command; " + attach
 	case startup == nil || startup.Kind == sdk.StartupNone:
 		return "  interactive: sandbox is idle; " + attach
 	case startup.Kind == sdk.StartupHarness:
@@ -134,7 +139,7 @@ func printCreatedRun(cmd *cobra.Command, c *sdk.Client, run sdk.AgentRun, body s
 	fmt.Fprintln(cmd.OutOrStdout(), endLine(run))
 	wallPreset.printLine(cmd.Context(), c, cmd.OutOrStdout(), run.ID)
 	if interactive || body.Experience == sdk.ExperienceInteractive {
-		fmt.Fprintln(cmd.OutOrStdout(), interactiveLine(body.Startup, run.ID.String()))
+		fmt.Fprintln(cmd.OutOrStdout(), interactiveLine(body, run.ID.String()))
 	}
 }
 
@@ -304,7 +309,7 @@ func runCmd(client clientFn) *cobra.Command {
 	cmd.Flags().BoolVar(&wait, "wait", false, "block until the run reaches a terminal state and exit with the run's outcome (COMPLETED=0, FAILED=agent exit code, KILLED/STOPPED=2, timeout=124)")
 	cmd.Flags().DurationVar(&maxWait, "max-wait", 0, "how long the run may wait for a free slot in a pool at its run limit (at least 1s; over 7 days is cut to 7). "+
 		"With --wait and no --max-wait the request carries --timeout minus 60s for a --timeout of 2m or more, and half of --timeout for a shorter one, so a run that waits too long should end queue_timeout (exit 1) before --timeout (exit 124); that is the limit asked of the server, not a guarantee")
-	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests and --local-folder's first sync too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
 	sched.register(cmd)
 	addInputFlag(cmd)
 	cmd.Flags().BoolVar(&createJSON, "json", false, "emit the created run (or the --dry-run checklist) as JSON (progress goes to stderr)")

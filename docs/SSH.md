@@ -319,7 +319,7 @@ Rules, enforced by the CLI (the gateway only relays bytes) and not overridable:
 
 #### Hold the agent for a local folder
 
-`wardyn run --task ... --local-folder ./project` creates the run, waits for its sandbox and syncs the folder in once. The agent starts only after that pass completes, within `WARDYN_LOCAL_FOLDER_SEED_WAIT` (10 minutes) and the run's end. A failed or missing pass fails the run with a reason naming the folder. `wardyn sync <run-id> ./project` can seed it within the wait. Audit: `run.seed.hold`, `run.seed`.
+`wardyn run --task ... --local-folder ./project` creates the run, waits for its sandbox and syncs the folder in once. With `--wait`, `--timeout` covers that sync and the wait together. The agent starts only after that pass completes, within `WARDYN_LOCAL_FOLDER_SEED_WAIT` (10 minutes) and the run's end. A failed or missing pass fails the run with a reason naming the folder. `wardyn sync <run-id> ./project` can seed it within the wait. Audit: `run.seed.hold`, `run.seed`.
 
 A re-run that gets the same run back (`--idempotency-key`) never syncs the folder. It reports an ended run's outcome, or stops when a live run's first pass is not yet on the audit trail.
 
