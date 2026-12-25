@@ -270,6 +270,35 @@ func TestMigrateOnly_HoldsTheLockWhileItRuns(t *testing.T) {
 	}
 }
 
+// A DSN that asks for pool minimums (the Deployment's own, reused by the job) does not make the mode refuse
+// its own connections, and a real second client is still refused.
+func TestMigrateOnly_PoolMinimumsInTheDSNAreNotOtherClients(t *testing.T) {
+	dsn := emptyDatabase(t)
+	ctx := context.Background()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	q := u.Query()
+	q.Set("pool_min_conns", "2")
+	q.Set("pool_min_idle_conns", "2")
+	u.RawQuery = q.Encode()
+
+	s, err := acquireMigrateOnly(ctx, u.String(), 30*time.Second)
+	if err != nil {
+		t.Fatalf("acquire on an idle database: %v", err)
+	}
+	s.close()
+
+	other, err := db.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect the second client: %v", err)
+	}
+	defer other.Close()
+	_, err = acquireMigrateOnly(ctx, u.String(), 30*time.Second)
+	requireExit(t, err, exitMigrateRefused, "other client connection")
+}
+
 func TestMigrateOnly_AFailedMigrationExitsWithTheFailureCode(t *testing.T) {
 	dsn := emptyDatabase(t)
 	ctx := context.Background()

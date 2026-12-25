@@ -52,8 +52,8 @@ func refusedTo(verb, format string, args ...any) error {
 // nothing. It exists for an upgrade that must convert data under stopped writers (a one-off Job after
 // the deployment is scaled to zero), where a normal boot would start serving on the converted schema.
 //
-// The migration runs on the ONE connection that holds db.SingleInstanceLockKey, so a wardynd booting
-// meanwhile fails its claimSingleInstance and a second -migrate-only is refused. That lock alone is
+// The migration runs on the ONE connection that holds db.SingleInstanceLockKey, so a second -migrate-only is
+// refused. A wardynd booting meanwhile waits on the migration lock and only then tries the instance lock. That lock alone is
 // not proof the database is quiet: a replica started with WARDYN_HA never takes it, so
 // the lock cannot show it. The mode therefore also refuses while any other client backend is
 // connected to the database. Both checks are made before the first migration statement.
@@ -98,7 +98,7 @@ func (s *migrateOnlySession) close() {
 }
 
 // acquireMigrateOnly connects, takes db.SingleInstanceLockKey and verifies no other client backend is
-// on the database, in that order: the lock first, so a booting wardynd is already shut out while the
+// on the database, in that order: the lock first, so a booting wardynd cannot claim it while the
 // client check runs. Any refusal returns an error with exit code exitMigrateRefused.
 func acquireMigrateOnly(ctx context.Context, dsn string, connectTimeout time.Duration) (*migrateOnlySession, error) {
 	return acquireQuiet(ctx, dsn, connectTimeout, "migrate")
@@ -109,7 +109,8 @@ func acquireMigrateOnly(ctx context.Context, dsn string, connectTimeout time.Dur
 func acquireQuiet(ctx context.Context, dsn string, connectTimeout time.Duration, verb string) (*migrateOnlySession, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	pool, err := db.Connect(connectCtx, dsn, toolDBOption("migrate"))
+	// No pool minimums: a DSN's pool_min_conns would open connections of ours that the client check counts.
+	pool, err := db.Connect(connectCtx, dsn, toolDBOption("migrate"), db.WithoutPoolMinimums())
 	if err != nil {
 		return nil, &exitCodeError{code: exitMigrateFailed, err: fmt.Errorf("connect db: %w", err)}
 	}
