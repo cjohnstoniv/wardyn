@@ -21,6 +21,7 @@ import { refusalSentence } from "../../../lib/workload-refusals";
 import { Button } from "../../ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../../ui/sheet";
 import { Mono } from "../../wardyn/code-block";
+import { StaleNote } from "../../wardyn/states";
 import { agoShort, digestShort, WORKLOADS as W } from "../../wardyn/copy/workloads";
 import { runPath, type ConsoleView } from "../../wardyn/console-view";
 import { YamlBlock } from "../../wardyn/yaml-block";
@@ -118,12 +119,15 @@ export function WorkloadDrawer({
   now,
   onClose,
   onChanged,
+  stale,
 }: {
   workload: Workload | null;
   view: ConsoleView;
   now: number;
   onClose: () => void;
   onChanged: () => void;
+  /** The last read failed: the page's note is behind this modal drawer, so it is said here too. */
+  stale?: boolean;
 }) {
   const [busy, setBusy] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
@@ -168,6 +172,7 @@ export function WorkloadDrawer({
             </SheetTitle>
             <SheetDescription className="sr-only">{W.TITLE}</SheetDescription>
           </SheetHeader>
+          {stale && <StaleNote onRetry={onChanged} />}
           <div className="space-y-4 px-4 pb-6">
             {k8s && (
               <div className="flex items-start gap-2 rounded-lg border border-border bg-surface-2 p-3 text-sm">

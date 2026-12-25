@@ -198,6 +198,7 @@ export function WorkloadsScreen() {
         now={now}
         onClose={() => open(null)}
         onChanged={load}
+        stale={!!failed || linkedFailed}
       />
     </PageContainer>
   );
