@@ -42,12 +42,12 @@ var terminalWriterCensus = map[string]string{
 	// (1) Everything that routes through the shared terminal tail
 	// (finalizeRunTail, which calls cancelRunApprovals). Each wins its own CAS
 	// and hands off, so they are one treatment.
-	"startCompletionWatcher":   "CASes, then finalizeRunTail",
-	"reclaimProbeRun":          "CASes, then finalizeRunTail",
-	"finalizeUndispatchedRuns": "reconcileFinalizeStranded -> finalizeRunTail",
-	"sweepRunWatchers":         "reconcileFinalize -> finalizeRunTail",
-	"endGatedStart":            "casRunStateStranded (STARTING to FAILED, held to the sweep's snapshot under the run's lock), then finalizeRunTail",
-	"reconcileWatch":           "reconcileFinalize -> finalizeRunTail",
+	"startCompletionWatcher": "CASes, then finalizeRunTail",
+	"reclaimProbeRun":        "CASes, then finalizeRunTail",
+	"finalizeUndispatched":   "reconcileFinalizeStranded -> finalizeRunTail",
+	"sweepRunWatchers":       "reconcileFinalize -> finalizeRunTail",
+	"endGatedStart":          "casRunStateStranded (STARTING to FAILED, held to the sweep's snapshot under the run's lock), then finalizeRunTail",
+	"reconcileWatch":         "reconcileFinalize -> finalizeRunTail",
 	// casRunStatePrepRunning (RUNNING to FAILED only while the row says its macOS VM prep is running and still
 	// carries the heartbeat the sweep's claim wrote) has one caller, failInterruptedMacPrep, which runs
 	// finalizeRunTail once the write applies.
