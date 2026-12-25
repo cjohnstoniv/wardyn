@@ -62,7 +62,7 @@ func (s *Server) runFitSpec(spec types.RunPolicySpec, md mainDrive) types.RunPol
 // own cap (zero for none): a run with a cap carries a pod deadline, which selects the Terminating
 // quota scope, so the fit answers for the scope the pods will land in. proxyAzure is a run whose proxy
 // carries an Azure route gate (runProxyAzure), which the drivers give more memory. extras are the run's
-// extra containers: each proxied one is a pod of its own on Kubernetes (fitExtras).
+// extra containers, shared and proxied (fitExtras).
 func (s *Server) runFitAt(ctx context.Context, spec types.RunPolicySpec, class types.ConfinementClass, lifetimeCap time.Duration, proxyAzure, waits bool, extras []runner.ExtraContainer) runFitVerdict {
 	fc, ok := s.cfg.Runner.(runner.FitChecker)
 	if !ok {
@@ -71,7 +71,7 @@ func (s *Server) runFitAt(ctx context.Context, spec types.RunPolicySpec, class t
 	res := resourceLimitsToRunner(spec.Resources)
 	res.LifetimeCap, res.ProxyAzure = lifetimeCap, proxyAzure
 	res.ConfinementClass = class
-	res.ProxiedExtras = fitExtras(extras)
+	res.Extras = fitExtras(extras)
 	fit, err := fc.CheckFit(ctx, res)
 	if errors.Is(err, runner.ErrFitUnsupported) {
 		return runFitVerdict{}
@@ -88,14 +88,12 @@ func (s *Server) runFit(ctx context.Context, spec types.RunPolicySpec, lifetimeC
 	return s.runFitAt(ctx, spec, "", lifetimeCap, proxyAzure, waits, extras)
 }
 
-// fitExtras is the run's proxied extras as the fit check counts them: sizes and network only, never a name, image
+// fitExtras is the run's extras as the fit check counts them: sizes and network only, never a name, image
 // or command (a command can carry a pasted secret, as an env value can).
 func fitExtras(cs []runner.ExtraContainer) []runner.ExtraContainer {
 	var out []runner.ExtraContainer
 	for _, c := range cs {
-		if c.Proxied() {
-			out = append(out, runner.ExtraContainer{CPUMillis: c.CPUMillis, MemoryMiB: c.MemoryMiB, Network: c.Network})
-		}
+		out = append(out, runner.ExtraContainer{CPUMillis: c.CPUMillis, MemoryMiB: c.MemoryMiB, Network: c.Network})
 	}
 	return out
 }

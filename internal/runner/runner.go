@@ -292,10 +292,10 @@ type Resources struct {
 	// ConfinementClass is the class whose RuntimeClass the agent pod runs under: the k8s fit judges the pod
 	// with that class's scheduling and overhead. In-process only, like ProxyAzure; never on the runner wire.
 	ConfinementClass types.ConfinementClass `json:"-"`
-	// ProxiedExtras are the run's proxied extra containers as the k8s fit counts them, each its own pod and
-	// Service carved from the run's size: sizes and network only, never a name, image or command. Only
-	// FitChecker.CheckFit reads it, in-process, like ProxyAzure; never on the runner wire.
-	ProxiedExtras []ExtraContainer `json:"-"`
+	// Extras are the run's extra containers as the k8s fit counts them, carved from the run's size: a proxied one
+	// is a pod and Service of its own, a shared one is in the agent's pod. Sizes and network only, never a name,
+	// image or command. Only FitChecker.CheckFit reads it, in-process, like ProxyAzure; never on the runner wire.
+	Extras []ExtraContainer `json:"-"`
 }
 
 // AttachOptions configures an interactive attach; zero Cols/Rows let the driver pick a sane default (e.g. 80x24).

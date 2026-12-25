@@ -46,12 +46,12 @@ type podDemand struct {
 // runPods is the run's pods as the quota and the scheduler see them: the agent pod (its requests and
 // limits, the ratio applied, with its RuntimeClass's fixed overhead) on the placement RuntimeClass
 // admission gives it, and the proxy pod, sized as CreateSandbox sizes it, on the runner's placement.
-// Counting the agent alone would under-count every run by the proxy's envelope. Each proxied extra
-// (res.ProxiedExtras) is a pod of its own, carved from the agent's size as CreateSandbox carves it
-// (agentResources, extraSizes), on the agent's placement and overhead, with its own Service; the first
-// also carries the run's two extra NetworkPolicies.
+// Counting the agent alone would under-count every run by the proxy's envelope. The extras (res.Extras) are
+// carved from the agent's size as CreateSandbox carves them (agentResources, extraSizes). A shared one is a
+// container of the agent pod, which has its overhead once. A proxied one is a pod of its own, on the agent's
+// placement and overhead, with its own Service; the first also carries the run's two extra NetworkPolicies.
 func (d *Driver) runPods(ctx context.Context, res runner.Resources) ([]podDemand, error) {
-	run := runner.SandboxSpec{Resources: res, Containers: res.ProxiedExtras}
+	run := runner.SandboxSpec{Resources: res, Containers: res.Extras}
 	agentRes, err := agentResources(run)
 	if err != nil {
 		return nil, err
@@ -62,6 +62,14 @@ func (d *Driver) runPods(ctx context.Context, res runner.Resources) ([]podDemand
 	if err != nil {
 		return nil, err
 	}
+	sizes := extraSizes(run)
+	for i, c := range run.Containers {
+		if !c.Proxied() {
+			x := resourceRequirements(sizes[i])
+			addResourceList(agent.Requests, x.Requests)
+			addResourceList(agent.Limits, x.Limits)
+		}
+	}
 	req, lim := withOverhead(agent.Requests, agent.Limits, ap.overhead)
 	var services int64
 	if d.makesRunService() {
@@ -71,16 +79,26 @@ func (d *Driver) runPods(ctx context.Context, res runner.Resources) ([]podDemand
 		{requests: req, limits: lim, priorityClass: pc, terminating: term, secrets: 1, networkPolicies: 2, services: services, placement: ap.Placement},
 		{requests: proxy.Requests, limits: proxy.Limits, priorityClass: pc, terminating: term, placement: d.placement},
 	}
-	for i, size := range extraSizes(run) {
-		x := resourceRequirements(size)
-		xreq, xlim := withOverhead(x.Requests, x.Limits, ap.overhead)
-		var policies int64
-		if i == 0 {
-			policies = 2 // the run's two extra policies (ReserveExtraRoutes)
+	policies := int64(2) // the run's two extra policies (ReserveExtraRoutes), on the first proxied extra
+	for i, c := range run.Containers {
+		if !c.Proxied() {
+			continue
 		}
+		x := resourceRequirements(sizes[i])
+		xreq, xlim := withOverhead(x.Requests, x.Limits, ap.overhead)
 		pods = append(pods, podDemand{requests: xreq, limits: xlim, priorityClass: pc, terminating: term, networkPolicies: policies, services: 1, placement: ap.Placement})
+		policies = 0
 	}
 	return pods, nil
+}
+
+// addResourceList adds each of add's quantities into sum.
+func addResourceList(sum, add corev1.ResourceList) {
+	for name, q := range add {
+		have := sum[name]
+		have.Add(q)
+		sum[name] = have
+	}
 }
 
 // CheckFit implements runner.FitChecker. The quota half is a refusal's evidence (the caller

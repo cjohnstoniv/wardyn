@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -52,8 +54,9 @@ func (d *Driver) relayHostsEntry(cfgJSON []byte) (name, target string, err error
 // RelayedURLs is the control-plane URL of each proxy of this runner's runs that is running now, read from the
 // environment the proxy was started with. A runner that restarted asks for them, since each of those proxies still
 // dials the relay at its URL's port. The ones it could read come back beside an error too, so one proxy docker does
-// not answer for costs the others nothing.
-func (d *Driver) RelayedURLs(ctx context.Context) ([]*url.URL, error) {
+// not answer for costs the others nothing. An error names each run whose proxy maps that host to an address other
+// than target, the one a proxy reaches the relay at now ("" compares nothing).
+func (d *Driver) RelayedURLs(ctx context.Context, target string) ([]*url.URL, error) {
 	lister, ok := d.cli.(containerListerAPI)
 	if !ok {
 		return nil, nil
@@ -64,6 +67,7 @@ func (d *Driver) RelayedURLs(ctx context.Context) ([]*url.URL, error) {
 	}
 	var urls []*url.URL
 	var errs []error
+	var moved []string
 	for _, c := range res.Items {
 		if comp := c.Labels[labelComponent]; comp != componentProxy && comp != componentMCPProxy {
 			continue
@@ -90,11 +94,28 @@ func (d *Driver) RelayedURLs(ctx context.Context) ([]*url.URL, error) {
 				}
 				if _, err := netip.ParseAddr(u.Hostname()); err != nil { // as relayHostsEntry: an address is not relayed
 					urls = append(urls, u)
+					if target != "" && mapsElsewhere(insp.Container.HostConfig, u.Hostname(), target) {
+						id := c.Labels[labelRun]
+						moved = append(moved, id[:min(8, len(id))])
+					}
 				}
 			}
 		}
 	}
+	if len(moved) > 0 {
+		slices.Sort(moved) // the same runs give the same text on every check
+		errs = slices.Insert(errs, 0, fmt.Errorf("docker: relay: %d run(s) use an old relay address and may not reach the organisation; revive them: %s",
+			len(moved), strings.Join(moved, ", ")))
+	}
 	return urls, errors.Join(errs...)
+}
+
+// mapsElsewhere reports whether host's entries map name to an address other than target.
+func mapsElsewhere(host *container.HostConfig, name, target string) bool {
+	return host != nil && slices.ContainsFunc(host.ExtraHosts, func(h string) bool {
+		addr, ok := strings.CutPrefix(h, name+":")
+		return ok && addr != target
+	})
 }
 
 // checkRelayOutsideRunSubnet refuses a relay target inside the run's own bridge subnet. Docker may give a

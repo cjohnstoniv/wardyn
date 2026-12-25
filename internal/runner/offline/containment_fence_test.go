@@ -252,6 +252,23 @@ func TestARepeatedStopOfAContainedRunSucceeds(t *testing.T) {
 		}
 	}
 
+	// A stop failure an earlier runner saved for a contained run is dropped when the state loads; any other is kept.
+	for op, kept := range map[string]bool{runnerwire.MethodStopProxy: false, runnerwire.MethodReplaceProxy: true} {
+		m, id, _ := contained(t, types.RunnerActionStopProxy)
+		r := m.state.Runs[id]
+		r.MutationFailure = &types.RunnerMutationFailure{ID: uuid.New(), Generation: r.Generation, Operation: op, Contained: true}
+		m.state.Runs[id] = r
+		if err := m.save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.load(); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.state.Runs[id]; (got.MutationFailure != nil) != kept || got.Containment == nil {
+			t.Errorf("a saved %s failure loads as %v, containment %v; want kept=%v and the containment", op, got.MutationFailure, got.Containment, kept)
+		}
+	}
+
 	m, id, org := contained(t, types.RunnerActionStopProxy)
 	if err := call(m, runnerwire.MethodStopProxy, id.String(), nil); err != nil {
 		t.Fatalf("a repeated proxy stop = %v", err)

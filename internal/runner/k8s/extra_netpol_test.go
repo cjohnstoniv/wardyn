@@ -325,9 +325,17 @@ func TestTeardownDeletesExtraServices(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// A Service that is not labelled as the run's, under an extra's name, is left.
+			foreign := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: extraSvcName(runID, 1), Namespace: testNamespace}}
+			if _, err := cs.CoreV1().Services(testNamespace).Create(context.Background(), foreign, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
 			cs.ClearActions()
 			if err := d.KillSandbox(context.Background(), agent); err != nil {
 				t.Fatal(err)
+			}
+			if row == "with extras" && !mcpExists(t, cs, servicesGVR, foreign.Name) {
+				t.Errorf("Service %s is not the run's, and teardown deleted it", foreign.Name)
 			}
 			acts := mcpActions(cs)
 			npDel := mcpIndex(acts, "deletecollection", "networkpolicies", "")
@@ -343,7 +351,7 @@ func TestTeardownDeletesExtraServices(t *testing.T) {
 					t.Errorf("delete of %s at %d, want it before the policies' delete at %d", name, at, npDel)
 				}
 			}
-			want := extraServiceMax
+			want := 2 // extraTestSpec's proxied extras, at indices 0 and 2
 			if row == "without extras" {
 				want = 0
 			}

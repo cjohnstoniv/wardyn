@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -178,23 +179,25 @@ func (t *tailUploader) flush(final bool) error {
 // startLogUploader uploads the plain log so far while the agent runs, so a sandbox killed or lost before the agent
 // exits leaves a recording. The waits are the cast's (partWait), up to logRefresh, but each upload is the log from its
 // start and replaces the one before, unmarked, so the recording stays open. An empty log is not uploaded before the
-// finish, refresh or not: there is nothing in it to keep. The finish it returns stops that and uploads the whole log as
-// final, retried as the cast's last part is (retryFinal). Mid-run errors stay quiet, as the cast's do.
+// finish, refresh or not: there is nothing in it to keep. The finish it returns stops that, cancelling an upload still
+// in flight since the final one replaces it, and uploads the whole log as final, retried as the cast's last part is
+// (retryFinal). Mid-run errors stay quiet, as the cast's do.
 func startLogUploader(log, url string) (finish func() error) {
-	stop, done := make(chan struct{}), make(chan struct{})
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		n, sent, at, wait := 1, int64(0), time.Now(), partWait(1)
 		for {
 			select {
-			case <-stop:
+			case <-ctx.Done():
 				return
 			case <-time.After(wait):
 			}
 			if time.Since(at) >= logRefresh {
 				sent = 0
 			}
-			switch now, err := uploadLogSoFar(log, url, sent); {
+			switch now, err := uploadLogSoFar(ctx, log, url, sent); {
 			case err != nil:
 				wait = tailRetry
 			case now == sent:
@@ -206,7 +209,7 @@ func startLogUploader(log, url string) (finish func() error) {
 		}
 	}()
 	return func() error {
-		close(stop)
+		stop()
 		<-done
 		return retryFinal(func() error { return uploadLog(log, url) })
 	}
@@ -215,7 +218,7 @@ func startLogUploader(log, url string) (finish func() error) {
 // uploadLogSoFar uploads the log's whole lines so far, up to the upload cap, and returns how many bytes that was: sent,
 // with nothing uploaded, when that is no more than last time. For a log past the cap it is the cap itself, so the
 // marker that says the log is cut goes up even when the bytes before it are the last upload's.
-func uploadLogSoFar(log, url string, sent int64) (int64, error) {
+func uploadLogSoFar(ctx context.Context, log, url string, sent int64) (int64, error) {
 	f, err := os.Open(log)
 	if err != nil {
 		return sent, fmt.Errorf("open log: %w", err)
@@ -236,7 +239,7 @@ func uploadLogSoFar(log, url string, sent int64) (int64, error) {
 	if mark <= sent {
 		return sent, nil
 	}
-	return mark, putLogPrefix(f, keep, size, url, 0)
+	return mark, putLogPrefix(ctx, f, keep, size, url, 0)
 }
 
 // uploadTransport is a clone of http.DefaultTransport with a bounded DialContext (uploadDialTimeout's doc) and

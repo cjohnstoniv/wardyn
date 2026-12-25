@@ -271,6 +271,39 @@ func TestDeliverThenExit_ClosesTheCopyAfterDelivery(t *testing.T) {
 	}
 }
 
+// The finish does not wait for a mid-run upload the server never answers: it cancels it and sends the final one.
+func TestStartLogUploader_FinishCancelsTheUploadInFlight(t *testing.T) {
+	orig, origPoll := firstPartInterval, tailPoll
+	firstPartInterval, tailPoll = 10*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { firstPartInterval, tailPoll = orig, origPoll })
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	ps := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Header.Get(recording.FinalHeader) == "" {
+			started <- struct{}{}
+			<-release
+		}
+	}))
+	defer ps.Close()
+	defer close(release)
+	log := filepath.Join(t.TempDir(), "run.log")
+	if err := os.WriteFile(log, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	finish := startLogUploader(log, ps.URL)
+	<-started
+	done := make(chan error, 1)
+	go func() { done <- finish() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("finish waited for the upload in flight")
+	}
+}
+
 // The plain log goes up while the agent runs, unmarked and cut at a line, so a recorder that never finishes leaves what
 // was written so far; at exit the whole log replaces it, marked final. Mutation: upload only at exit, and the agent
 // below, which waits for the first upload, never sees one.
@@ -308,11 +341,11 @@ func TestUploadLogSoFar_SendsOnlyWhenThereIsMore(t *testing.T) {
 	if err := os.WriteFile(log, []byte("one\ntw"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sent, err := uploadLogSoFar(log, ps.srv.URL, 0)
+	sent, err := uploadLogSoFar(t.Context(), log, ps.srv.URL, 0)
 	if err != nil || sent != 4 {
 		t.Fatalf("first = %d, %v; want the 4 bytes of the whole line", sent, err)
 	}
-	if again, err := uploadLogSoFar(log, ps.srv.URL, sent); err != nil || again != sent || len(ps.uploads()) != 1 {
+	if again, err := uploadLogSoFar(t.Context(), log, ps.srv.URL, sent); err != nil || again != sent || len(ps.uploads()) != 1 {
 		t.Fatalf("again = %d, %v after %d uploads; want nothing sent", again, err, len(ps.uploads()))
 	}
 }
@@ -328,7 +361,7 @@ func TestUploadLogSoFar_SaysTheLogIsCutOnce(t *testing.T) {
 	if err := os.WriteFile(path, append(body, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sent, err := uploadLogSoFar(path, ps.srv.URL, 0)
+	sent, err := uploadLogSoFar(t.Context(), path, ps.srv.URL, 0)
 	if err != nil || sent != maxLogUploadBytes-logMarkerReserve {
 		t.Fatalf("at the cap = %d, %v; want the whole log", sent, err)
 	}
@@ -341,7 +374,7 @@ func TestUploadLogSoFar_SaysTheLogIsCutOnce(t *testing.T) {
 		if _, err := f.WriteString("more\n"); err != nil {
 			t.Fatal(err)
 		}
-		if sent, err = uploadLogSoFar(path, ps.srv.URL, sent); err != nil || len(ps.uploads()) != 2 {
+		if sent, err = uploadLogSoFar(t.Context(), path, ps.srv.URL, sent); err != nil || len(ps.uploads()) != 2 {
 			t.Fatalf("past the cap, look %d: %v after %d uploads; want one more upload in all", i+1, err, len(ps.uploads()))
 		}
 	}
@@ -385,13 +418,13 @@ func TestUploadLogSoFar_OnlyALogPastTheCapIsMarkedCut(t *testing.T) {
 	if err := os.WriteFile(log, []byte("one\ntw"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := uploadLogSoFar(log, ps.srv.URL, 0); err != nil {
+	if _, err := uploadLogSoFar(t.Context(), log, ps.srv.URL, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Truncate(log, maxLogUploadBytes); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := uploadLogSoFar(log, ps.srv.URL, 0); err != nil {
+	if _, err := uploadLogSoFar(t.Context(), log, ps.srv.URL, 0); err != nil {
 		t.Fatal(err)
 	}
 	keep := int64(maxLogUploadBytes - logMarkerReserve)

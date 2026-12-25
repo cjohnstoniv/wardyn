@@ -208,8 +208,8 @@ func (l *offlineLog) sent(s *types.RunnerOfflineSummary) {
 }
 
 // relayWatch re-checks a Docker runner's run relay on every reconnect and every relayReprobeInterval.
-// A relay that stops answering is warned about once, as relayUnreachableWarning, and its status goes
-// with the next caps; the warning clears with a log line when it answers again.
+// A relay that stops answering is warned about, as relayUnreachableWarning, once and again when the reason
+// changes, and its status goes with the next caps; the warning clears with a log line when it answers again.
 type relayWatch struct {
 	probe   func(context.Context) error
 	secrets []string
@@ -217,12 +217,12 @@ type relayWatch struct {
 	// ticker is time.NewTicker's channel and stop; tests replace it.
 	ticker func(time.Duration) (<-chan time.Time, func())
 	// onChange, when set, is told the new state (types.RelayReachable or RelayUnreachable) once per
-	// transition, as the log line is.
+	// transition.
 	onChange func(state string)
 
 	mu     sync.Mutex
 	status types.RunnerRelayStatus
-	// unsent is set by every state change and cleared only once caps carrying that state went out, so
+	// unsent is set by every state or reason change and cleared only once caps carrying that state went out, so
 	// a change made while the runner was offline still goes with a resumed session's caps.
 	unsent bool
 }
@@ -237,7 +237,7 @@ func newRelayWatch(probe func(context.Context) error, secrets []string) *relayWa
 		status: types.RunnerRelayStatus{State: types.RelayReachable, Since: time.Now().UTC()}}
 }
 
-// check probes once and says whether the state changed.
+// check probes once and says whether the state or its reason changed. Since moves with the state alone.
 func (w *relayWatch) check(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, relayProbeBound)
 	defer cancel()
@@ -248,14 +248,18 @@ func (w *relayWatch) check(ctx context.Context) bool {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.status.State == state {
+	if w.status.State == state && w.status.Reason == reason {
 		return false
 	}
-	w.status = types.RunnerRelayStatus{State: state, Since: w.now().UTC(), Reason: reason}
-	w.unsent = true
-	if w.onChange != nil {
-		w.onChange(state)
+	since := w.status.Since
+	if w.status.State != state {
+		since = w.now().UTC()
+		if w.onChange != nil {
+			w.onChange(state)
+		}
 	}
+	w.status = types.RunnerRelayStatus{State: state, Since: since, Reason: reason}
+	w.unsent = true
 	if err != nil {
 		slog.WarnContext(ctx, relayUnreachableWarning, "warning", "relay_unreachable", "error", reason)
 	} else {
@@ -289,7 +293,7 @@ func (w *relayWatch) sent(s *types.RunnerRelayStatus) {
 }
 
 // run checks every relayReprobeInterval until ctx ends, and calls changed after a check that changed
-// the state or while a state the organisation has not received waits, so a send that failed is retried.
+// the state or its reason, or while a state the organisation has not received waits, so a send that failed is retried.
 func (w *relayWatch) run(ctx context.Context, changed func()) {
 	tick, stop := w.ticker(relayReprobeInterval)
 	defer stop()

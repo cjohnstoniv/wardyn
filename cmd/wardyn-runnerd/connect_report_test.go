@@ -142,6 +142,27 @@ func TestRelayWatchResendsAnUnsentStateOnTheNextTick(t *testing.T) {
 	}
 }
 
+// A relay still unreachable for a new reason reports that reason, to be sent again, since the same time.
+func TestRelayWatchStoresAChangedReason(t *testing.T) {
+	reason := "relay: connection refused"
+	w := newRelayWatch(func(context.Context) error { return errors.New(reason) }, nil)
+	w.check(t.Context())
+	first := w.current()
+	w.sent(first)
+	reason = "docker engine not reachable"
+	if !w.check(t.Context()) {
+		t.Fatal("a new reason is not reported as a change")
+	}
+	s, unsent := w.pending()
+	if !unsent || s.Reason != reason || !s.Since.Equal(first.Since) {
+		t.Fatalf("status %+v unsent=%v, want the new reason unsent since %v", s, unsent, first.Since)
+	}
+	w.sent(s)
+	if w.check(t.Context()) {
+		t.Fatal("the same reason is reported as a change")
+	}
+}
+
 // TestOfflineSummaryNeverHoldsAProxyPassword: a connect failure and a startup refusal whose text quotes
 // the upstream proxy URL with its password keep neither the password nor the user, in memory or on
 // disk; the startup refusal survives a restart and is cleared once the organisation acknowledged it.

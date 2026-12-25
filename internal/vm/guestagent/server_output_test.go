@@ -48,3 +48,32 @@ func TestOutputCopySendsAllBeforeItIsCut(t *testing.T) {
 		t.Fatalf("%d bytes sent; the copy went on after it was cut", got)
 	}
 }
+
+// A process left behind that writes without a pause does not keep the exec open: the copy is cut at the drain limit.
+func TestOutputCopyCutsAWriterThatNeverPauses(t *testing.T) {
+	orig := outputDrainLimit
+	outputDrainLimit = 200 * time.Millisecond
+	t.Cleanup(func() { outputDrainLimit = orig })
+	r, held, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() { // the process left behind
+		defer close(stopped)
+		for buf := make([]byte, 4096); ; {
+			if _, err := held.Write(buf); err != nil {
+				return
+			}
+		}
+	}()
+	defer func() { _ = r.Close(); <-stopped; _ = held.Close() }()
+	c := startCopy(r, func(r io.Reader) { _, _ = io.Copy(io.Discard, r) })
+	done := make(chan struct{})
+	go func() { defer close(done); c.wait(context.Background(), time.Now()) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not return")
+	}
+}

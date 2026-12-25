@@ -303,8 +303,8 @@ func chooseRelay(ctx context.Context, d *docker.Driver, image string, eng docker
 // the relay holds answers there. It starts no container: doctor's relay stage and serve's start run a
 // throwaway probe container, too costly to repeat every relayReprobeInterval. First it listens again for the
 // proxies running (relayed), which a runner that restarted holds no listener for: the check on the first connect
-// does it before the runner is READY.
-func relayReprobe(relay *localRelay, relayed func(context.Context) ([]*url.URL, error)) func(context.Context) error {
+// does it before the runner is READY. A proxy started with another relay address is reported too.
+func relayReprobe(relay *localRelay, relayed func(context.Context, string) ([]*url.URL, error)) func(context.Context) error {
 	return func(ctx context.Context) error {
 		cli, err := client.New(client.FromEnv)
 		if err != nil {
@@ -314,7 +314,7 @@ func relayReprobe(relay *localRelay, relayed func(context.Context) ([]*url.URL, 
 		if _, err := admittedEngine(ctx, cli, "docker engine not reachable", relay.inUse()); err != nil {
 			return err
 		}
-		urls, err := relayed(ctx) // the proxies it could read are taken back even when it could not read them all
+		urls, err := relayed(ctx, relay.inUse().target) // the proxies it could read are taken back even when it could not read them all
 		if err := errors.Join(err, relay.reopen(urls)); err != nil {
 			return err
 		}

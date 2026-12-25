@@ -146,6 +146,15 @@ func (m *Manager) load() error {
 		if err := validateRetirementState(r); err != nil {
 			return err
 		}
+		// An earlier runner recorded a repeated stop of a contained run as a failed change, though the stop had
+		// succeeded, and a run that reports one is refused a new proxy. Cleared only once containment is confirmed;
+		// the containment itself stays.
+		if f := r.MutationFailure; f != nil && f.Contained && isContainmentMethod(f.Operation) &&
+			r.Containment != nil && r.Containment.Contained && r.ProxyStoppedAt != nil {
+			r.MutationFailure = nil
+			m.state.Runs[id] = r
+			m.dirty = true
+		}
 		if r.Retirement == nil && r.Generation != uuid.Nil && r.Executions[r.Generation] != "" && r.ExecID == "" {
 			// A previous daemon may have executed before losing its durable result.
 			// Fresh leases cannot authorize more work or discharge this uncertainty.

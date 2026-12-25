@@ -369,6 +369,7 @@ func TestEditWindowTypeCodeKeysAndButtons(t *testing.T) {
 		`wardynScreenTrustCAs = @"Trust the list's CAs";`, `wardynScreenFullDiskAccess = @"Full Disk Access";`, `wardynScreenInstallRosetta = @"Install Rosetta";`,
 		`wardynScreenNoCerts = @"The install list has no certificates.";`,
 		"if (!canTrust) {\n\t\t\ttrust.enabled = NO;\n\t\t\ttrust.toolTip = wardynScreenNoCerts;",
+		"rosetta.enabled = NO;\n\t\trosetta.toolTip = wardynScreenNoRosetta;",
 		"#define WARDYN_WINDOW_ASK_STOP 0\n#define WARDYN_WINDOW_ADMIN_TERMINAL 1\n#define WARDYN_WINDOW_TRUST_CAS 2\n#define WARDYN_WINDOW_FULL_DISK_ACCESS 3\n#define WARDYN_WINDOW_INSTALL_ROSETTA 4\n",
 	} {
 		if !strings.Contains(m, want) {

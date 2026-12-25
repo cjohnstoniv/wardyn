@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runusage"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -222,5 +224,18 @@ func TestSampleUsage_OnlyRunningContainersCount(t *testing.T) {
 	}
 	if u, ok := got[oname]; ok && (u.Complete || len(u.Parts) > 0) {
 		t.Errorf("a pod with no running container: reading = %+v, want no complete sum and no part", u)
+	}
+}
+
+// The longest valid namespace, pod and container names still make keys the accumulator takes, a different one for
+// each container; a key that already fits is left as it is.
+func TestUsageInstance_LongNamesStayValidAndDistinct(t *testing.T) {
+	ns, pod := strings.Repeat("n", 63), strings.Repeat("p", 63)
+	a, b := usageInstance(ns, pod, strings.Repeat("c", 39)+"a"), usageInstance(ns, pod, strings.Repeat("c", 39)+"b")
+	if !runusage.ValidInstance(a) || !runusage.ValidInstance(b) || a == b {
+		t.Errorf("long keys %q and %q, want two valid, distinct ones", a, b)
+	}
+	if got := usageInstance("ns", "pod", "c"); got != "ns/pod/c" {
+		t.Errorf("a short key = %q", got)
 	}
 }
