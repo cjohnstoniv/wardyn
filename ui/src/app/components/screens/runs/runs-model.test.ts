@@ -347,7 +347,7 @@ describe("sectionRuns — need, then time (H-1/H-6)", () => {
     expect(s.older).toEqual([]);
   });
 
-  it("buckets anything past 7 days into 'Earlier this month' / 'Older' (only reached once a filter widens the window)", () => {
+  it("buckets anything past 7 days into 'Last 30 days' / 'Older' (only reached once a filter widens the window)", () => {
     const monthRun = run({
       id: "m1",
       state: "COMPLETED",
@@ -360,7 +360,7 @@ describe("sectionRuns — need, then time (H-1/H-6)", () => {
     });
     const s = sectionRuns([monthRun, oldRun], sectionNow);
     expect(s.older).toEqual([
-      { label: "Earlier this month", runs: [monthRun] },
+      { label: "Last 30 days", runs: [monthRun] },
       { label: "Older", runs: [oldRun] },
     ]);
   });

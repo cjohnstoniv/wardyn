@@ -5,8 +5,8 @@
 
 // #1197 L3 — the Runs landing page (design.md, D2). One test per state in
 // design.md §6's L3 row: loading, error then Retry, first run (member), first
-// run (Admin view), all quiet, populated with every row kind, "Earlier this
-// week" expands, the ageing note + Include killed, no match then Clear,
+// run (Admin view), all quiet, populated with every row kind, "Last 7
+// days" expands, the ageing note + Include killed, no match then Clear,
 // 400px with no horizontal scroll, and light/dark renders.
 //
 // The 9-fixture seeded backend (scripts/e2e-backend.sh, consumed by
@@ -232,7 +232,7 @@ test.describe("Runs landing — page states (design.md §6 L3 row)", () => {
     await expect(page.getByText("Showing the newest 1000 runs. Narrow the filters to see the rest.")).toBeVisible();
   });
 
-  test("'Earlier this week' expands, aria-expanded toggles, and focus stays on the toggle", async ({ page }) => {
+  test("'Last 7 days' expands, aria-expanded toggles, and focus stays on the toggle", async ({ page }) => {
     await mockRunsList(page, () => ({
       runs: [
         baseRun("e1", "From three days ago", {
@@ -243,7 +243,7 @@ test.describe("Runs landing — page states (design.md §6 L3 row)", () => {
     }));
     await gotoConsole(page);
 
-    const toggle = page.getByRole("button", { name: /Earlier this week/ });
+    const toggle = page.getByRole("button", { name: /Last 7 days/ });
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByText("From three days ago")).toHaveCount(0);
 
@@ -271,10 +271,10 @@ test.describe("Runs landing — page states (design.md §6 L3 row)", () => {
 
     await page.getByRole("button", { name: "Include killed" }).click();
     await expect(page).toHaveURL(/include_killed=1/);
-    // A 2-day-old row lands in "Earlier this week" (collapsed by default,
+    // A 2-day-old row lands in "Last 7 days" (collapsed by default,
     // design.md §1) — its count going from absent to 1 is what "Include
     // killed" actually did; expand to see the row itself.
-    const earlier = page.getByRole("button", { name: /Earlier this week/ });
+    const earlier = page.getByRole("button", { name: /Last 7 days/ });
     await expect(earlier).toBeVisible();
     await earlier.click();
     await expect(page.getByText("Killed 2 days ago")).toBeVisible();

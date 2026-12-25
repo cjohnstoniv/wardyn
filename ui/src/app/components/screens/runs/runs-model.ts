@@ -21,7 +21,7 @@ import { isBackgroundRun } from "../../../lib/run-entry";
 import { waitingAdoConsent, waitingReauth } from "../../../lib/reauth-waiting-copy";
 import { RUN_HEADER } from "../../wardyn/copy/run-header";
 import { RUN_WAIT } from "../../wardyn/copy/run-wait";
-import { RUNS_ROW_WORD } from "../../wardyn/copy/runs-landing";
+import { RUNS_ROW_WORD, RUNS_SECTION } from "../../wardyn/copy/runs-landing";
 import { endsWarningStage, endsWarningWord } from "../../wardyn/copy/run-lifetime";
 import { SCHEDULED_RUN } from "../../wardyn/copy/scheduled-runs";
 import { statusDetailSentence } from "../run-status-detail";
@@ -277,9 +277,9 @@ function isSameCalendarDay(aMs: number, bMs: number): boolean {
  * The page's fixed section order (design.md §1/§6 H-1/H-6): needs, then
  * running, then ended-by-recency. `now` is injectable for tests.
  *
- * Grouping stops at "Earlier this week": anything older only appears once a
+ * Grouping stops at "Last 7 days": anything older only appears once a
  * filter widens the ended-within window past 7 days, bucketed by day
- * (Earlier this month / Older) — the fixed L3 scope; per-workspace/per-title
+ * (Last 30 days / Older) — the fixed L3 scope; per-workspace/per-title
  * grouping is L4 (design.md §6 build plan).
  */
 export function sectionRuns(runs: readonly AgentRun[], now: number = Date.now()): RunSections {
@@ -317,7 +317,7 @@ export function sectionRuns(runs: readonly AgentRun[], now: number = Date.now())
     else older.push(run);
   }
   const olderBuckets: { label: string; runs: AgentRun[] }[] = [];
-  if (month.length) olderBuckets.push({ label: "Earlier this month", runs: month });
+  if (month.length) olderBuckets.push({ label: RUNS_SECTION.EARLIER_MONTH, runs: month });
   if (older.length) olderBuckets.push({ label: "Older", runs: older });
   return { decide, waitingOwner, running, endedToday, earlier, older: olderBuckets };
 }
