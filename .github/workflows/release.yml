@@ -1986,6 +1986,7 @@ jobs:
             wardyn-linux-amd64
             wardyn-runnerd-linux-amd64
           if-no-files-found: error
+          overwrite: true # a rerun after a partial upload replaces it
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-linux-arm64
@@ -1993,6 +1994,7 @@ jobs:
             wardyn-linux-arm64
             wardyn-runnerd-linux-arm64
           if-no-files-found: error
+          overwrite: true # a rerun after a partial upload replaces it
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-darwin-amd64
@@ -2000,6 +2002,7 @@ jobs:
             wardyn-darwin-amd64
             wardyn-runnerd-darwin-amd64
           if-no-files-found: error
+          overwrite: true # a rerun after a partial upload replaces it
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-darwin-arm64
@@ -2007,16 +2010,19 @@ jobs:
             wardyn-darwin-arm64
             wardyn-runnerd-darwin-arm64
           if-no-files-found: error
+          overwrite: true # a rerun after a partial upload replaces it
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-windows-amd64
           path: wardyn-windows-amd64.exe
           if-no-files-found: error
+          overwrite: true # a rerun after a partial upload replaces it
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-windows-arm64
           path: wardyn-windows-arm64.exe
           if-no-files-found: error
+          overwrite: true # a rerun after a partial upload replaces it
 
   # The laptop runner's macOS installer, built from the darwin wardyn-runnerd and wardyn binaries above.
   # pkgbuild, productbuild, productsign and notarytool exist only on macOS, hence this runner.
@@ -2173,6 +2179,7 @@ jobs:
           name: runner-pkg
           path: wardyn-runnerd.pkg
           if-no-files-found: error
+          overwrite: true # a rerun after a partial upload replaces it
 
   # The chart, published as an OCI artifact so installing does not require cloning.
   #
@@ -2287,6 +2294,7 @@ jobs:
           name: chart
           path: dist/*.tgz
           if-no-files-found: error
+          overwrite: true # a rerun after a partial upload replaces it
 
   # Everything a consumer needs, ON the Release object rather than in a workflow
   # artifact that expires and needs a GitHub login to reach. Before this job,
