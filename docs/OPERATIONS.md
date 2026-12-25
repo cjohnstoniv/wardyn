@@ -991,7 +991,7 @@ commands are the ones in "Back them up" and "Restore them", and in
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
     - A maintenance command run beside `wardynd` appends to the same file under a file lock, so the drain keeps its rows. A filesystem with no file locks does not give that.
-    - If someone deletes the spool file while `wardynd` runs, `wardynd` makes it again at the next append or drain pass, with the events that still waited in it, and logs `the audit spool file was deleted` at ERROR. A restart before that, or another file already at that path, loses them.
+    - If someone deletes the spool file while `wardynd` runs, `wardynd` makes it again at the next append or drain pass, with the events that still waited in it, and logs `the audit spool file was deleted` at ERROR. A restart before that, or another file already at that path, loses them; the second logs their `waiting_bytes` at ERROR.
     - A process that stops while it holds that lock makes each append beside it try the lock for 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. Before that, an append waits for a drain pass of its own process, up to 15 seconds. Disk reads and writes add to both. A drain pass drops nothing and tries again at the next tick.
   - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
     run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
@@ -3121,7 +3121,7 @@ grep 'daemon egress proxy configured' <logs>
 
 - A malformed `WARDYN_DAEMON_PROXY_URL` (not `http://`/`https://`, no host, or an embedded credential) refuses boot rather than silently falling back to direct — same posture as `WARDYN_TRUSTED_CA_FILE`.
 
-A server-run egress proxy that cannot reach the control plane keeps up to 50,000 decisions (28 MiB) in its temporary directory and sends them later, with their own times. Where it cannot write there, or `wardyn-decision-spool` there is a link or another account's, it keeps nothing and reports what it dropped. Decisions kept when the container is removed are lost.
+A server-run egress proxy that cannot reach the control plane keeps up to 50,000 decisions (28 MiB) in its temporary directory and sends them later, with their own times. A batch refused `401` while its run token is lapsed is retried and then kept the same way. Where it cannot write there, or `wardyn-decision-spool` there is a link or another account's, it keeps nothing and reports what it dropped. Decisions kept when the container is removed are lost.
 
 ### Control-plane to proxy TLS
 
@@ -5364,8 +5364,9 @@ helm -n wardyn upgrade wardyn ./deploy/helm/wardyn -f your-values.yaml --set ima
   - any other client is connected to the database, whether or not a lock is held. The lock is not enough on its
     own, because a replica started with `WARDYN_HA` never takes it. A migrator role sees other
     roles' sessions by user and application name, so the check holds under a split `WARDYN_PG_MIGRATE_DSN`.
-- A wardynd that boots while `-migrate-only` runs fails its own single-instance claim and exits, so a Job cannot be
-  raced by a pod the scheduler restarts.
+- A wardynd that boots while `-migrate-only` runs does not run a second migration beside it: it waits on the
+  migration lock, then claims the single-instance lock. It serves if the job has released that lock by then, and
+  exits if not. A pod that must not serve yet has to stay scaled to zero.
 - The migration's time bound is `WARDYN_MIGRATE_TIMEOUT` (default 5 minutes),
   and the chart's startup probe window follows it: 90 seconds to connect, the timeout, and 120 seconds of slack.
 - Raise it in `env` or `extraEnv` as `h`, `m` and `s` units only.

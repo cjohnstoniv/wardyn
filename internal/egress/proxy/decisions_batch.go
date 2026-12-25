@@ -87,8 +87,12 @@ func (s *decisionSink) queued(log egress.DecisionLog) queuedDecision {
 // noteAnswer reads what an answer of the control plane says: the batch mode from DecisionBatchHeader (an
 // integer in [2, 4096], capped at MaxDecisionBatch; anything else, or none, is single posts), and whether the
 // control plane was reached. It answers whether the advertisement was a valid one: callers that decide what
-// an answer acknowledges use it, not the header's presence.
+// an answer acknowledges use it, not the header's presence. A 401 leaves the mode as it was: the token was
+// refused before the door, so the answer says nothing about batches.
 func (s *decisionSink) noteAnswer(resp *http.Response) (advertised bool) {
+	if resp.StatusCode == http.StatusUnauthorized {
+		return false
+	}
 	n, err := strconv.ParseInt(resp.Header.Get(DecisionBatchHeader), 10, 64)
 	advertised = err == nil && n >= 2 && n <= 4096
 	if !advertised {
@@ -224,10 +228,10 @@ func (s *decisionSink) postBatch(first batchRecord) *queuedDecision {
 }
 
 // sendBatch posts recs, at most four times with the same body and ids, the last attempt marked final. An
-// answer without DecisionBatchHeader, whatever its status, means the control plane did not read a batch: the
-// mode goes single and each record is posted alone. With the header, a 2xx landed; a 429 or 5xx, like no
-// answer, is tried again and counted dropped after the last attempt; any other status is counted dropped at
-// once, and a 400 (a malformed batch, never an older control plane) also logs one line; when the batch carried
+// 401 (the token lapsed), like a 429, a 5xx or no answer, is tried again and counted dropped after the last
+// attempt. Any other answer without DecisionBatchHeader means the control plane did not read a batch: the mode
+// goes single and each record is posted alone. With the header, a 2xx landed and any other status is counted
+// dropped at once, and a 400 (a malformed batch, never an older control plane) also logs one line; when the batch carried
 // the drop summary, the worker then waits the first retry's backoff. recs[0] is the drop summary when summaryAt
 // is not 0; it is not a decision, so it is never counted dropped.
 func (s *decisionSink) sendBatch(recs []batchRecord, relayed bool, summaryAt uint64) {
@@ -256,6 +260,8 @@ func (s *decisionSink) sendBatch(recs []batchRecord, relayed bool, summaryAt uin
 		final := attempt == len(decisionBatchBackoff)
 		code, advertised, err := s.postBatchBody(body.Bytes(), relayed, final && !toSpool)
 		switch {
+		case err == nil && code == http.StatusUnauthorized:
+			// Retried with whatever token the proxy then holds, and spooled after the last attempt.
 		case err == nil && !advertised:
 			// The control plane did not read a batch: post each record as the single path does, with its id and
 			// queue time in headers so a control plane that reads them stores a retried record once.

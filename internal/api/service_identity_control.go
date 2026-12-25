@@ -127,22 +127,18 @@ func (s *Server) handleControlServiceIdentity(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var req updateServiceIdentityRequest
-	if !decodeStrict(w, r, &req) {
+	present, msg := decodeStrictKeys(w, r, &req)
+	if present == nil {
+		if msg != "" {
+			writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, msg)
+		}
 		return
 	}
-	// The first of these present is refused. A new field of the SDK's PATCH body must fail
-	// TestControlPatchFieldsPinned until it is named here.
-	for _, f := range []struct {
-		name    string
-		present bool
-	}{
-		{"sponsor", req.Sponsor != nil},
-		{"sponsor_cap", req.SponsorCap != nil},
-		{"prewrapped_prefix", req.PrewrappedPrefix != nil},
-		{"description", req.Description != nil},
-	} {
-		if f.present {
-			s.refuse(w, r, authz.Deny(authz.ReasonIdentityControlField, r.URL.Path, "An identity controller may change only suspended").With("field", f.name))
+	// The first of these the body names, whatever its value, is refused. A new field of the SDK's PATCH body must
+	// fail TestControlPatchFieldsPinned until it is named here.
+	for _, field := range []string{"sponsor", "sponsor_cap", "prewrapped_prefix", "description"} {
+		if present[field] {
+			s.refuse(w, r, authz.Deny(authz.ReasonIdentityControlField, r.URL.Path, "An identity controller may change only suspended").With("field", field))
 			return
 		}
 	}

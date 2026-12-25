@@ -568,3 +568,53 @@ func TestAuditSpoolRewriteLeavesAnotherFileAlone(t *testing.T) {
 		t.Errorf("the other file holds %q (err %v), want its line", data, err)
 	}
 }
+
+// Another daemon that drains the spool empties it in place, and what it appends can grow past what this one had
+// read. This one reads the new content from the start, and skips none of it.
+func TestAuditSpoolEmptiedAndGrownPastTheOldSize(t *testing.T) {
+	_, daemon, other := spoolPair(t)
+	first, second, third := newTestEvent("run.create"), newTestEvent("credential.mint"), newTestEvent("run.kill")
+	if err := daemon.Append(first); err != nil {
+		t.Fatal(err)
+	}
+	rec := &appendingRecorder{during: func() {
+		if _, err := other.Drain(t.Context(), &appendingRecorder{}, 100); err != nil {
+			t.Errorf("the other daemon's Drain: %v", err)
+		}
+		for _, ev := range []types.AuditEvent{second, third} {
+			if err := other.Append(ev); err != nil {
+				t.Errorf("Append: %v", err)
+			}
+		}
+	}}
+	for range 3 {
+		if _, err := daemon.Drain(t.Context(), rec, 100); err != nil {
+			t.Fatalf("Drain: %v", err)
+		}
+	}
+	if want := []uuid.UUID{first.ID, second.ID, third.ID}; !slices.Equal(rec.ids, want) {
+		t.Errorf("the store got %v, want %v", rec.ids, want)
+	}
+}
+
+// A spool deleted and made again by another process before this one next takes the lock takes the waiting events
+// with it, and says how much waited.
+func TestAuditSpoolReplacedWithEventsWaitingSaysSo(t *testing.T) {
+	path, daemon, _ := spoolPair(t)
+	if err := daemon.Append(newTestEvent("run.create")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAuditSpool(path); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureSlog(t)
+	if err := daemon.Append(newTestEvent("run.kill")); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.String(); !strings.Contains(got, "took the audit spool's place") || !strings.Contains(got, "waiting_bytes=") {
+		t.Errorf("log = %q, want the loss and the waiting byte count", got)
+	}
+}

@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"io/fs"
@@ -105,8 +106,13 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 		}
 		if os.SameFile(open, cur) {
 			a.syncOwedDir()
-			return unlock, a.catchUp(cur.Size()), nil
+			free := unlock // unlock is the result: the closure must not call itself
+			return func() {
+				a.markTail()
+				free()
+			}, a.catchUp(cur.Size()), nil
 		}
+		a.logReplaced(open.Size())
 		nf, oerr := os.OpenFile(a.path, os.O_RDWR|os.O_APPEND, 0o600)
 		if oerr != nil {
 			unlock()
@@ -115,6 +121,20 @@ func (a *AuditSpool) tryLockFile() (unlock func(), replaced bool, err error) {
 		_ = f.Close() // and with it the replaced file's lock
 		a.f, a.moved = nf, true
 	}
+}
+
+// logReplaced says what a file another one took the place of held and had not replayed: a.f, size bytes of it,
+// about to be let go. restoreDeleted has said so already for a file it made again or could not.
+func (a *AuditSpool) logReplaced(size int64) {
+	waiting := size - a.consumed
+	if a.moved { // the cursor still describes the file before a.f
+		waiting = size
+	}
+	if !a.replacementLogged && waiting > 0 {
+		slog.Error("wardynd: another file took the audit spool's place while wardynd had it open; events that waited in the old one and are not in the new one are lost",
+			slog.String("path", a.path), slog.Int64("waiting_bytes", waiting))
+	}
+	a.replacementLogged = false
 }
 
 // restoreDeleted makes the spool again after someone deleted its file: a.f still holds the file, size bytes of it, so
@@ -152,12 +172,14 @@ func (a *AuditSpool) restoreDeleted(size int64) error {
 		}
 	}
 	if errors.Is(err, fs.ErrExist) {
+		a.replacementLogged = true
 		log.Error("wardynd: the audit spool file was deleted while wardynd had it open, and another one took its place; the events that waited in the deleted one are lost")
 		return errSpoolReplaced
 	}
 	if err != nil {
 		return err
 	}
+	a.replacementLogged = true
 	log.Error("wardynd: the audit spool file was deleted while wardynd had it open; it was made again with the events that still waited in it")
 	a.dirUnsynced = true
 	a.syncOwedDir()
@@ -221,11 +243,11 @@ func (a *AuditSpool) keepNamed() error {
 // catchUp brings the cursor and the count of waiting lines in step with the spool's size on disk. Lines another
 // process appended are counted here, from their own bytes alone, so the gauge needs no read of the file unless the
 // count is wrong (miscounted). replaced is true when the file is not the one they described (another one, or one
-// emptied in place): both are then read again.
+// emptied in place, however far it has grown since): both are then read again.
 //
 // Caller must hold a.mu and the file lock.
 func (a *AuditSpool) catchUp(size int64) (replaced bool) {
-	if a.moved || size < a.counted {
+	if a.moved || size < a.counted || !a.tailUnchanged() {
 		a.seed(size)
 		a.moved = false
 		return true
@@ -242,6 +264,36 @@ func (a *AuditSpool) catchUp(size int64) (replaced bool) {
 		a.recount(size)
 	}
 	return false
+}
+
+// markTail records the bytes ending at counted. A file emptied in place that has grown past counted again differs
+// there, which its size alone does not show. Bytes that cannot be read leave no mark.
+func (a *AuditSpool) markTail() {
+	sum, ok := spoolTail(a.f, a.counted)
+	if !ok {
+		a.markAt = 0
+		return
+	}
+	a.mark, a.markAt = sum, a.counted
+}
+
+// tailUnchanged is whether the bytes markTail recorded are still there. Ones that cannot be read count as
+// changed: reading the spool again replays, and never skips.
+func (a *AuditSpool) tailUnchanged() bool {
+	if a.markAt == 0 {
+		return true
+	}
+	sum, ok := spoolTail(a.f, a.markAt)
+	return ok && sum == a.mark
+}
+
+// spoolTail digests at most spoolCursorAnchor bytes of f ending at end.
+func spoolTail(f io.ReaderAt, end int64) (sum [sha256.Size]byte, ok bool) {
+	buf := make([]byte, min(end, spoolCursorAnchor))
+	if _, err := f.ReadAt(buf, end-int64(len(buf))); err != nil {
+		return sum, false
+	}
+	return sha256.Sum256(buf), true
 }
 
 // seed reads the cursor back and counts the un-replayed lines of the spool's first size bytes.
