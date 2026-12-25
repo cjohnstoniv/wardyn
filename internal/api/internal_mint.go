@@ -449,10 +449,12 @@ func mintUnreachable(err error) bool {
 
 // tokenRenewResponse is the POST /api/v1/internal/token/renew success body: a
 // FRESH run token carrying the same short TTL, plus its expiry so the caller can
-// schedule the next renew before this one lapses.
+// schedule the next renew before this one lapses. SpentTokens, on the run's own renewal only, is
+// renewalSpentTokens; a proxy that predates it ignores it.
 type tokenRenewResponse struct {
-	Token     string `json:"token"`
-	ExpiresAt string `json:"expires_at"`
+	Token       string `json:"token"`
+	ExpiresAt   string `json:"expires_at"`
+	SpentTokens int64  `json:"spent_tokens,omitempty"`
 }
 
 // handleInternalTokenRenew issues a FRESH run token to a caller presenting a
@@ -544,6 +546,13 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	// Read before anything is minted: a replacement proxy opens on this answer, so it must not go out without the
+	// count. A failed read is retryable, like the run's own read above.
+	spent, err := s.renewalSpentTokens(r.Context(), run)
+	if err != nil {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonRunRenewReadFailed, loggedMsg(r.Context(), "read the run's model tokens", err))
+		return
+	}
 	// A run on a runner takes its owner's LEASE-send slot before anything is minted or stamped: a renewal
 	// that meets another lease sender answers 503 having changed nothing, and the proxy keeps its current
 	// token and retries in a minute (renewRetry); it never tears down on a 5xx.
@@ -624,8 +633,9 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 	s.recordAudit(r.Context(), ev)
 
 	writeJSON(w, http.StatusOK, tokenRenewResponse{
-		Token:     id.Token,
-		ExpiresAt: id.Expiry.UTC().Format(time.RFC3339),
+		Token:       id.Token,
+		ExpiresAt:   id.Expiry.UTC().Format(time.RFC3339),
+		SpentTokens: spent,
 	})
 }
 
