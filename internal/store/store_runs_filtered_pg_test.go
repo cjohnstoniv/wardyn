@@ -342,7 +342,7 @@ func TestPG_CountHiddenRuns_ServiceOnly(t *testing.T) {
 
 // TestPG_ListRunsFiltered_QueryEscaping pins that a literal '%'/'_' in ?q=
 // matches literally rather than as a LIKE wildcard, and that the match is a
-// case-insensitive substring over title/task/repo/created_by.
+// case-insensitive substring over title, task, workspace (repository, else folder path) and created_by.
 func TestPG_ListRunsFiltered_QueryEscaping(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
@@ -372,6 +372,18 @@ func TestPG_ListRunsFiltered_QueryEscaping(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Errorf("q=REFUND (case-insensitive): got %d row(s), want 2", len(got))
+	}
+
+	// A run with no repository is found by the folder path the workspace list shows for it.
+	folder := newFilterRun(owner, types.RunRunning)
+	folder.Repo, folder.WorkspacePath = "", "/srv/ledger-notes"
+	folder = persistRun(t, ctx, pool, folder)
+	got, err = pg.ListRunsFiltered(ctx, store.RunFilter{Owner: owner, Query: "ledger-notes"}, store.Page{})
+	if err != nil {
+		t.Fatalf("ListRunsFiltered: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != folder.ID {
+		t.Errorf("q=ledger-notes: got %+v, want the folder run", got)
 	}
 }
 
