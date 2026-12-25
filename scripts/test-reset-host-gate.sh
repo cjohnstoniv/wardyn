@@ -227,6 +227,7 @@ run_failed() {
       case "$*" in
         *" config") echo "name: compose" ;;
         "volume ls "*) if [ "${kept}" = 1 ] || ! grep -q ' down -v' "${calllog}"; then echo compose_postgres_data; fi ;;
+        "ps -a "*"--filter volume=compose_postgres_data"*) echo box-holding-it ;;
         "ps -a "*"--filter "*) echo c-own ;;
         "ps -a "*)
           if there 'rm -f c-own'; then echo c-own,run; fi
@@ -248,6 +249,24 @@ run_failed() {
 }
 run_failed "a-failed-compose-down-is-reported"   ' down -v'      1 "compose down failed"
 run_failed "a-volume-left-behind-is-reported"    'nothing-fails' 1 "could not remove these volumes, with the data in them: compose_postgres_data"
+grep -qF 'compose_postgres_data is used by: box-holding-it' "${WORK}/out-a-volume-left-behind-is-reported" \
+  || fail "reset-all does not name the container that holds the volume"
+
+# make reset names it too.
+(
+  set -euo pipefail
+  HOME="${WORK}/home-reset-held"
+  docker() { case "$*" in *" config") echo "name: compose" ;; "volume ls "*) echo compose_postgres_data ;; "ps -a --filter volume=compose_postgres_data"*) echo box-holding-it ;; esac; }
+  # shellcheck source=/dev/null
+  . "${FUNCS}"
+  cmd_up() { echo "cmd_up ran"; }
+  export WARDYN_FORCE_RESET=1
+  cmd_reset < /dev/null
+) > "${WORK}/out-reset-held" 2>&1 && fail "reset went on with a volume left: $(cat "${WORK}/out-reset-held")"
+grep -qF 'compose_postgres_data is used by: box-holding-it' "${WORK}/out-reset-held" \
+  || fail "reset does not name the container that holds the volume: $(cat "${WORK}/out-reset-held")"
+if grep -q 'cmd_up ran' "${WORK}/out-reset-held"; then fail "reset started the stack with a volume left"; fi
+echo "ok  reset-names-the-container-holding-a-volume"
 run_failed "a-sandbox-left-behind-is-reported"   '^rm -f c-own'  0 "sandbox containers"
 run_failed "a-test-postgres-left-is-reported"    '^rm -f -v pg'  0 "wardyn-test-pg"
 run_failed "an-image-left-behind-is-reported"    '^rmi '         0 "wardyn/wardynd:local"

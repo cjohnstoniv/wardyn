@@ -33,6 +33,14 @@ _docker_present() {
   done
 }
 
+# _volume_holders NAME… — a line for each volume a container, running or stopped, still uses, naming those containers.
+_volume_holders() {
+  for _vh_v in "$@"; do
+    _vh_by="$(docker ps -a --filter "volume=${_vh_v}" --format '{{.Names}}' 2>/dev/null | tr '\n' ' ' || true)"
+    [ -z "${_vh_by}" ] || printf '\n    %s is used by: %s' "${_vh_v}" "${_vh_by}"
+  done
+}
+
 # _compose_project — the project name compose gives this stack, which its volume names start with. Never guessed.
 _compose_project() {
   _cp_all="$(compose config 2>/dev/null)" || _unanswered "docker compose config"
@@ -126,7 +134,9 @@ cmd_reset() {
   # compose exits 0 when it leaves a volume another container still uses.
   _rs_left="$(_docker_present volume "${_rs_proj}_postgres_data" "${_rs_proj}_audit" "${WARDYN_NS:-wardyn}-recordings")" \
     || die "reset is INCOMPLETE: docker did not answer whether the volumes are gone, so nothing was started. Run it again."
-  [ -z "${_rs_left}" ] || die "reset is INCOMPLETE: still there, with the data in it: ${_rs_left}(another container uses it?). Nothing was started; clear that, then run it again."
+  # shellcheck disable=SC2086 — word-split names by construction
+  [ -z "${_rs_left}" ] || die "reset is INCOMPLETE: still there, with the data in it: ${_rs_left}(another container uses it?).$(_volume_holders ${_rs_left})
+  Nothing was started; remove those containers, then run it again."
   log "Volumes removed — bringing up a fresh, empty Wardyn"
   cmd_up
 }
@@ -165,7 +175,8 @@ _ra_incomplete() {
 _ra_gone() {
   _rg_kind=$1; _rg_what=$2; shift 2
   if _rg_left="$(_docker_present "${_rg_kind}" "$@")"; then
-    [ -z "${_rg_left}" ] || _ra_incomplete "could not remove these ${_rg_what}: ${_rg_left}"
+    # shellcheck disable=SC2086 — word-split names by construction
+    [ -z "${_rg_left}" ] || _ra_incomplete "could not remove these ${_rg_what}: ${_rg_left}$([ "${_rg_kind}" != volume ] || _volume_holders ${_rg_left})"
   else
     _ra_incomplete "docker did not answer whether these are gone, ${_rg_what}: $*"
   fi
