@@ -169,32 +169,31 @@ func TestAttachedExecOutputIsCutAtTheDrainLimit(t *testing.T) {
 // command wrote and its exit code, while a process left behind holds the output open.
 func TestAttachedExecWaitsForASessionThatPaused(t *testing.T) {
 	shortDrainLimit(t)
-	// More than the stream takes unread, which leaves the end of it in the pipe when the command exits.
-	const size = 4 << 20
 	c := newRig(t).client(t)
-	exited := filepath.Join(t.TempDir(), "exited")
-	s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c",
-		`trap "" HUP; sleep 15 & head -c ` + strconv.Itoa(size) + ` /dev/zero; : > ` + exited + `; exit 3`}})
+	count := filepath.Join(t.TempDir(), "count")
+	// The writer fills everything between it and the session, which takes nothing, and is killed while it waits. Each
+	// write is small enough for the pipe to take whole or not at all, so count says how much it wrote.
+	s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; sleep 15 &
+(i=0; while printf %04096d 0; do i=$((i+1)); echo $i > "$0"; done) & w=$!
+sleep 1.5; kill -9 $w; exit 3`, count}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	go func() { _, _ = io.Copy(io.Discard, s.Stderr) }()
-	var got int64
-	for { // until the command has exited, with its last bytes still in the pipe
-		n, err := io.CopyN(io.Discard, s.Stdout, 4096)
-		if got += n; err != nil {
-			t.Fatalf("the output ended after %d bytes: %v", got, err)
-		}
-		if _, err := os.Stat(exited); err == nil {
-			break
-		}
+	time.Sleep(1500*time.Millisecond + drainWait + 4*outputDrainLimit + time.Second)
+	b, err := os.ReadFile(count)
+	if err != nil {
+		t.Fatal(err)
 	}
-	time.Sleep(drainWait + 4*outputDrainLimit + time.Second)
-	n, _ := io.Copy(io.Discard, s.Stdout)
+	wrote, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.Copy(io.Discard, s.Stdout)
 	code, err := s.Wait()
-	if got += n; got != size || err != nil || code != 3 || n == 0 {
-		t.Fatalf("%d bytes, %d of them after the pause, exit %d, %v; want all %d and 3", got, n, code, err, size)
+	if got != wrote*4096 || err != nil || code != 3 {
+		t.Fatalf("%d bytes, exit %d, %v; want all %d and 3", got, code, err, wrote*4096)
 	}
 }
 
