@@ -148,7 +148,8 @@ func (t *logTail) poll(fetch logFetch) ([]types.AuditEvent, error) {
 
 // followEnd says when a follow of a finished run stops. The run turns terminal BEFORE its completion row is
 // written, and the revoke/teardown rows land after that again: two more reads (one, if it brings nothing new),
-// and for a run that completed or failed, further reads until the completion row is seen or completionWait ends.
+// and for a run that completed or failed after its agent started, further reads until the completion row is seen
+// or completionWait ends.
 type followEnd struct {
 	drains int
 	since  time.Time      // the first read that found the run terminal
@@ -165,14 +166,16 @@ func (f *followEnd) see(e types.AuditEvent) {
 	}
 }
 
-// owed is whether the completion row is still to come. A killed or stopped run need not have one.
-func (f *followEnd) owed(state types.RunState) bool {
-	return (state == types.RunCompleted || state == types.RunFailed) && !f.other && f.row.kind == completionAbsent
+// owed is whether the completion row is still to come. A killed or stopped run need not have one, nor does a run
+// with no agent_exec_id: its agent never started or was never tracked, so no watcher is left to write a row late.
+func (f *followEnd) owed(run types.AgentRun) bool {
+	return (run.State == types.RunCompleted || run.State == types.RunFailed) && run.AgentExecID != "" &&
+		!f.other && f.row.kind == completionAbsent
 }
 
 // done is asked after each read, with how many events it printed.
-func (f *followEnd) done(state types.RunState, fresh int) bool {
-	if !state.IsTerminal() {
+func (f *followEnd) done(run types.AgentRun, fresh int) bool {
+	if !run.State.IsTerminal() {
 		return false
 	}
 	if f.since.IsZero() {
@@ -180,5 +183,5 @@ func (f *followEnd) done(state types.RunState, fresh int) bool {
 	}
 	drained := f.drains >= 2 || (f.drains > 0 && fresh == 0)
 	f.drains++
-	return drained && (!f.owed(state) || time.Since(f.since) >= completionWait)
+	return drained && (!f.owed(run) || time.Since(f.since) >= completionWait)
 }

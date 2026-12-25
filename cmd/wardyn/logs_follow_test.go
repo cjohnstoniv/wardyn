@@ -250,7 +250,7 @@ func TestLogsCmd_FollowWaitsForTheCompletionLine(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if !strings.HasPrefix(r.URL.Path, "/api/v1/audit") {
-					_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunCompleted})
+					_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunCompleted, AgentExecID: "exec-1"})
 					return
 				}
 				page := []types.AuditEvent{}
@@ -302,5 +302,38 @@ func TestLogsCmd_NonFollowPrintsOldestFirstFromAnOldServer(t *testing.T) {
 	}
 	if a, b, c := strings.Index(out, "step.0"), strings.Index(out, "step.1"), strings.Index(out, "step.2"); a < 0 || a > b || b > c {
 		t.Errorf("want oldest first:\n%s", out)
+	}
+}
+
+// A run whose launch failed before its agent started owes no completion row: the follow stops after its two reads,
+// with no wait and no warning.
+func TestLogsCmd_FollowDoesNotWaitForARunThatNeverStarted(t *testing.T) {
+	old := completionWait
+	completionWait = time.Minute // a follow that waits fails the test by the context below
+	t.Cleanup(func() { completionWait = old })
+	runID := uuid.New()
+	var reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/audit") {
+			_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunFailed})
+			return
+		}
+		reads.Add(1)
+		_ = json.NewEncoder(w).Encode([]types.AuditEvent{})
+	}))
+	t.Cleanup(srv.Close)
+	root := rootCmd()
+	var errOut strings.Builder
+	root.SetOut(&strings.Builder{})
+	root.SetErr(&errOut)
+	root.SetArgs([]string{"run", "logs", runID.String(), "--interval", "1ms", "--url", srv.URL, "--token", "tok"})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := root.ExecuteContext(ctx); err != nil {
+		t.Fatalf("run logs: %v", err)
+	}
+	if n := reads.Load(); n != 2 || errOut.Len() != 0 {
+		t.Errorf("%d audit reads, stderr %q; want 2 reads and no warning", n, errOut.String())
 	}
 }

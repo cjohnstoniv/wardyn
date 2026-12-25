@@ -840,8 +840,8 @@ only at the end.`,
 				if err != nil {
 					return err
 				}
-				if end.done(run.State, fresh) {
-					if end.owed(run.State) {
+				if end.done(run, fresh) {
+					if end.owed(run) {
 						fmt.Fprintf(cmd.ErrOrStderr(), "warning: the run ended but no completion line arrived; check again with 'wardyn run logs --follow=false %s'\n", id)
 					}
 					return nil

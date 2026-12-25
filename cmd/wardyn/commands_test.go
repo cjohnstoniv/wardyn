@@ -1593,7 +1593,6 @@ func TestLogsCmd_FollowFindsAReplayedEventOlderThanTheNewestOne(t *testing.T) {
 		return types.AuditEvent{ID: uuid.New(), Time: t0.Add(after), Action: action, Outcome: "success"}
 	}
 	trail := []types.AuditEvent{ev("run.dispatch", 0), ev("egress.decision", 20*time.Second)}
-	shortCompletionWait(t) // this trail never gets a run.complete
 	srv := logsTrailServer(t, runID, &trail, 3, func(poll int) {
 		if poll == 2 { // the spool drains: stored last, stamped long ago
 			trail = append(trail, ev("credential.mint", time.Second))
@@ -1648,7 +1647,6 @@ func TestLogsCmd_FollowKeepsPrintingAfterRetentionDropsTheOldestRows(t *testing.
 // audit-event polls plus a run whose state flips to COMPLETED must print
 // both events, exactly once each, and return without hanging.
 func TestLogsCmd_FollowStopsAtTerminalState(t *testing.T) {
-	shortCompletionWait(t) // this trail never gets a run.complete
 	runID := uuid.New()
 	t0 := time.Now().UTC().Truncate(time.Second)
 	var pollN int
