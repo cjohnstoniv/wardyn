@@ -123,6 +123,7 @@ static NSString *const wardynScreenTrustCAs = @"Trust the list's CAs";
 static NSString *const wardynScreenFullDiskAccess = @"Full Disk Access";
 static NSString *const wardynScreenInstallRosetta = @"Install Rosetta";
 static NSString *const wardynScreenNoCerts = @"The install list has no certificates.";
+static NSString *const wardynScreenNoRosetta = @"Not available yet: this window has no internet access.";
 
 void wardynWindowAction(int n); // screen_darwin.go (cgo export): the open edit window's Go callback n
 
@@ -265,7 +266,10 @@ static NSString *wardynScreenReadCode(NSString *path) {
 			trust.toolTip = wardynScreenNoCerts;
 		}
 		add(wardynScreenFullDiskAccess, @selector(act:), WARDYN_WINDOW_FULL_DISK_ACCESS);
-		add(wardynScreenInstallRosetta, @selector(act:), WARDYN_WINDOW_INSTALL_ROSETTA);
+		// The window's only network lets nothing out, so Apple's installer cannot download.
+		NSButton *rosetta = add(wardynScreenInstallRosetta, @selector(act:), WARDYN_WINDOW_INSTALL_ROSETTA);
+		rosetta.enabled = NO;
+		rosetta.toolTip = wardynScreenNoRosetta;
 		self.buttons = row;
 	}
 	[self hide];
