@@ -285,7 +285,9 @@ export function RunsScreen() {
     () => (serviceRuns ? filterBySegment(serviceRuns, "services") : filterBySegment(runsList, filters.segment)),
     [runsList, serviceRuns, filters.segment],
   );
-  const sections: RunSections = React.useMemo(() => sectionRuns(shownRuns), [shownRuns]);
+  // Grouped as of the read, not only when the rows change: unchanged rows still move across midnight and 7 or 30 days.
+  const readAt = q.dataUpdatedAt;
+  const sections: RunSections = React.useMemo(() => sectionRuns(shownRuns, readAt || Date.now()), [shownRuns, readAt]);
   const workspaceOptions = React.useMemo(
     () => {
       const labels = [...runsList, ...(serviceRuns ?? [])].map((r) => r.repo || r.workspace_path).filter((l): l is string => !!l);
@@ -359,7 +361,7 @@ export function RunsScreen() {
         <div className="mt-4 overflow-hidden rounded-xl border border-border bg-card">
           <ErrorState message={loadMessage} onRetry={retry} />
           {/* Retry resends the same filters, and one of them may be what was refused. */}
-          {activeFilter && (
+          {!runsFiltersAreDefault(effectiveFilters) && (
             <div className="flex justify-center pb-6">
               <Button variant="outline" onClick={clearFilters}>
                 Clear filters
@@ -432,15 +434,18 @@ export function RunsScreen() {
                   </Button>
                 }
               />
-              <div className="px-4 pb-4 text-center">
-                <RunsAgedNote
-                  older={hiddenOlder}
-                  killed={hiddenKilled}
-                  endedWithin={filters.endedWithin}
-                  onShow30={() => setFilters({ ...filters, endedWithin: "30d" })}
-                  onIncludeKilled={() => setFilters({ ...filters, includeKilled: true })}
-                />
-              </div>
+              {/* The hidden counts cover every segment unless the server read this one alone (Services). */}
+              {(filters.segment === "all" || serviceRuns) && (
+                <div className="px-4 pb-4 text-center">
+                  <RunsAgedNote
+                    older={hiddenOlder}
+                    killed={hiddenKilled}
+                    endedWithin={filters.endedWithin}
+                    onShow30={() => setFilters({ ...filters, endedWithin: "30d" })}
+                    onIncludeKilled={() => setFilters({ ...filters, includeKilled: true })}
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <div className="mt-4 space-y-5">

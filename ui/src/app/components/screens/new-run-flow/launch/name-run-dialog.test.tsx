@@ -246,12 +246,37 @@ describe("Name this run: a dialog left open", () => {
     preflight.mockRejectedValue(refusal(422, "General is switched off right now.", "runner_pool_unavailable"));
     open();
     const box = await dialog();
-    await within(box).findByRole("alert");
+    await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "x");
+    const alert = await within(box).findByRole("alert");
     expect(preflight).toHaveBeenCalledTimes(1);
+    let answer!: (e: unknown) => void;
+    preflight.mockImplementationOnce(() => new Promise((_ok, no) => (answer = no)));
     await act(() => vi.advanceTimersByTimeAsync(61_000));
     await waitFor(() => expect(preflight).toHaveBeenCalledTimes(2));
-    expect(await within(box).findByRole("alert")).toHaveTextContent("General is switched off right now.");
+    // While the recheck is out the same alert stays, not announced again, and it still holds Launch.
+    expect(within(box).getByRole("alert")).toBe(alert);
     expect(launchButton()).toBeDisabled();
+    await act(async () => answer(refusal(422, "General is switched off right now.", "runner_pool_unavailable")));
+    expect(within(box).getByRole("alert")).toHaveTextContent("General is switched off right now.");
+    expect(launchButton()).toBeDisabled();
+    preflight.mockResolvedValue(CLEAR);
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    await waitFor(() => expect(launchButton()).toBeEnabled());
+    expect(within(box).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps Launch enabled and focused while an old success is rechecked", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open();
+    const box = await dialog();
+    await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "x");
+    await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW);
+    launchButton().focus();
+    preflight.mockImplementation(() => new Promise(() => {}));
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    await waitFor(() => expect(preflight).toHaveBeenCalledTimes(2));
+    expect(launchButton()).toBeEnabled();
+    expect(launchButton()).toHaveFocus();
   });
 
   it("asks again when the request changes under it, instead of staying on Checking", async () => {

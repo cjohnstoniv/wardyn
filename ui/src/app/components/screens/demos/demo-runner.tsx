@@ -65,9 +65,10 @@ function loadStore(): Record<string, string> {
 function saveStore(map: Record<string, string>): void {
   lsSet(STORE_KEY, Object.keys(map).length ? JSON.stringify(map) : null);
 }
-function forgetStored(demoId: string): void {
+// Only the entry of the run named: a late answer about an older run leaves a restarted demo's entry.
+function forgetStored(demoId: string, runId: string): void {
   const store = loadStore();
-  if (demoId in store) {
+  if (store[demoId] === runId) {
     delete store[demoId];
     saveStore(store);
   }
@@ -138,20 +139,22 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
       if (fresh === "unreadable") continue;
       if (!fresh) {
         setRuns((m) => {
+          if (m[demoId]?.id !== tracked.id) return m;
           const n = { ...m };
           delete n[demoId];
           return n;
         });
-        forgetStored(demoId);
+        forgetStored(demoId, tracked.id);
         continue;
       }
-      setRuns((m) => ({ ...m, [demoId]: { id: fresh.id, state: fresh.state } }));
+      // Start again may have replaced the run while this read was out: its answer is then about no card.
+      setRuns((m) => (m[demoId]?.id !== tracked.id ? m : { ...m, [demoId]: { id: fresh.id, state: fresh.state } }));
       // Never re-attach a dead run on reload — but keep it tracked in memory
       // for THIS session regardless of outcome (not just FAILED): a
       // terminated card still offers "Turn this into a policy" against
       // whatever the sandbox actually did. Starting again is what forgets it
       // (start() overwrites this entry with the new run).
-      if (isTerminalRunState(fresh.state)) forgetStored(demoId);
+      if (isTerminalRunState(fresh.state)) forgetStored(demoId, tracked.id);
     }
   }, []);
   usePoll(refresh, 2000, !anyPending);
@@ -238,7 +241,7 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
     // the real terminal state (KILLED), and the card stays tracked so "Turn
     // this into a policy" has a runId to work from. Only starting again
     // forgets it (start() overwrites this entry).
-    forgetStored(demo.id);
+    forgetStored(demo.id, runId);
   }, [refresh]);
 
   return { runs, starting, start, end, createErrors };

@@ -32,7 +32,7 @@ import { useConsoleMode } from "../wardyn/console-view";
 import { useShellSetupStatus } from "../wardyn/model-access-context";
 import { PageHeader } from "../wardyn/page-header";
 import { Chip } from "../wardyn/primitives";
-import { EmptyState, ErrorState, TableSkeleton } from "../wardyn/states";
+import { EmptyState, ErrorState, StaleNote, TableSkeleton } from "../wardyn/states";
 import { PAUSE_REASON, RESUME_OFF_SENTENCE, RUN_SCHEDULE, RUN_SCHEDULE_REFUSAL } from "../wardyn/copy/run-schedules";
 import { refusalSentence } from "./new-run-flow/launch/refusal-text";
 import { Notice } from "../wardyn/notice";
@@ -92,11 +92,14 @@ export function SchedulesScreen() {
   const off = scheduledRuns(status) === false;
   const [rows, setRows] = React.useState<RunSchedule[] | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
-  // A refused Resume's sentence, under its row. It stays when the screen turns to its off form.
-  const [rowErrors, setRowErrors] = React.useState<Record<string, string | undefined>>({});
+  // A refused Pause or Resume's sentence, under its row. It stays when the screen turns to its off form, and goes once a
+  // read shows the row in the state that was asked for.
+  const [rowErrors, setRowErrors] = React.useState<Record<string, { text: string; verb: "pause" | "resume" } | undefined>>({});
   const [busy, setBusy] = React.useState<ReadonlySet<string>>(() => new Set());
   // Bumped by every change made here: a list read that began before one is older than what is on screen.
   const changes = React.useRef(0);
+  // And only the newest read answers: the mount read and a Retry are outside usePoll's own guard.
+  const newest = React.useRef(0);
   const [toDelete, setToDelete] = React.useState<RunSchedule | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
@@ -106,13 +109,21 @@ export function SchedulesScreen() {
 
   const load = React.useCallback(async () => {
     const before = changes.current;
+    const mine = ++newest.current;
     try {
       const list = await runSchedules.list(admin);
-      if (before !== changes.current) return;
+      if (before !== changes.current || mine !== newest.current) return;
       setRows(list);
       setLoadError(null);
+      // Still refused only while the row is not yet where the press asked for it: paused for a Resume, active for a Pause.
+      setRowErrors((all) =>
+        Object.fromEntries(Object.entries(all).filter(([id, failed]) => {
+          const row = list.find((r) => r.id === id);
+          return !!failed && !!row && !!row.paused === (failed.verb === "resume");
+        })),
+      );
     } catch (e) {
-      setLoadError(getErrorMessage(e));
+      if (mine === newest.current) setLoadError(getErrorMessage(e));
     }
   }, [admin]);
   React.useEffect(() => {
@@ -143,7 +154,7 @@ export function SchedulesScreen() {
       replace(await runSchedules[verb](sc.id));
       swapped.current = sc.id;
     } catch (e) {
-      setRowErrors((all) => ({ ...all, [sc.id]: resumeRefusal(e) }));
+      setRowErrors((all) => ({ ...all, [sc.id]: { text: resumeRefusal(e), verb } }));
       // The switch went off after this page read it: read it again, so every Resume turns unavailable.
       if (e instanceof HttpError && e.reason === OFF_REASON) void refresh();
     } finally {
@@ -178,6 +189,8 @@ export function SchedulesScreen() {
           {RUN_SCHEDULE.OFF_BANNER}
         </Notice>
       )}
+      {/* A later read that failed: the rows below are the last ones that loaded. */}
+      {loadError !== null && rows !== null && <StaleNote onRetry={() => void load()} />}
       {loadError !== null && rows === null ? (
         <ErrorState message={loadError} onRetry={() => void load()} />
       ) : rows === null ? (
@@ -207,7 +220,7 @@ export function SchedulesScreen() {
                   const reasonId = `schedule-${sc.id}-reason`;
                   const offId = `schedule-${sc.id}-off`;
                   const errorId = `schedule-${sc.id}-error`;
-                  const error = rowErrors[sc.id] ?? null;
+                  const error = rowErrors[sc.id]?.text ?? null;
                   const below = !!paused || error !== null;
                   return (
                     <React.Fragment key={sc.id}>

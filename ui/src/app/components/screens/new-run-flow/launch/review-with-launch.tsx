@@ -7,11 +7,13 @@
 // on Launched, carrying the run it made so the screen can show it at once.
 
 import * as React from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { toast } from "../../../../lib/account-toasts";
 import { useRequestLeave } from "../../../../lib/use-unsaved-guard";
 import type { CreateRunResult } from "../../../../lib/types/run-create";
+import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
 import { useRequestIdentity } from "../../../wardyn/operator-context";
-import { newRunHref } from "../draft/new-run-url";
+import { newRunHref, parseNewRunSearch } from "../draft/new-run-url";
 import { useNewRunDispatch, useNewRunDraft, useNewRunPendingLaunch, type LaunchedState, type NewRunScreenProps } from "../new-run-route";
 import { useDriveCatalogue } from "../steps/files/file-sources";
 import { ReviewScreen } from "../review/review-screen";
@@ -28,19 +30,23 @@ export function ReviewWithLaunch(props: NewRunScreenProps) {
   // A catalogue still loading, or that failed, is unknown, not "no drives": pass nothing then.
   const ownDriveIds = React.useMemo(() => (catalogue ? new Set(catalogue.drives.filter((d) => d.owned).map((d) => d.id)) : undefined), [catalogue]);
   const requestLeave = useRequestLeave();
+  const [params] = useSearchParams();
   const created = (result: CreateRunResult, edited: boolean) => {
-    const state: LaunchedState = { created: result, owner: principal, ...(edited && { keepDraft: true }) };
+    const state: LaunchedState = { created: result, owner: principal, ...(edited && { keepDraft: true, draftHref: newRunHref({ screen: "review", view: "pretty" }, parseNewRunSearch(params)) }) };
     void navigate(newRunHref({ screen: "launched", runId: result.id }), { state });
   };
   // A schedule is done with the draft, as a launch is: what was typed does not come back. Edits made while it was
-  // out are asked about before they go.
+  // out are asked about before they go. The schedule is announced first and the dialog closed, so staying neither
+  // reads as "nothing was made" nor leaves Create schedule ready to make a second one.
   const scheduled = (edited: boolean) => {
     const leave = () => {
       dispatch({ type: "reset", owner: draft.owner });
       void navigate("/runs/schedules");
     };
-    if (edited) requestLeave(leave);
-    else leave();
+    if (!edited) return leave();
+    setNaming(false);
+    toast.success(RUN_SCHEDULE.CREATED, { duration: Infinity, closeButton: true, action: { label: RUN_SCHEDULE.LINK, onClick: () => requestLeave(leave) } });
+    requestLeave(leave);
   };
   return (
     <>

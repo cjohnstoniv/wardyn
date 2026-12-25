@@ -66,3 +66,8 @@ describe("ServiceSection: numbers as typed", () => {
     expect(port).toHaveAttribute("aria-invalid", "true");
   });
 });
+
+it("shows the draft's typed text when the field mounts again, not the number that stands for it", () => {
+  render(<ServiceSection service={{ restart: "on_failure", port: -1 }} typed={{ port: "80a" }} onKeepRunning={vi.fn()} onRestart={vi.fn()} onPort={vi.fn()} onHealth={vi.fn()} onProbe={vi.fn()} />);
+  expect(screen.getByRole("textbox", { name: T.PORT_LABEL })).toHaveValue("80a");
+});

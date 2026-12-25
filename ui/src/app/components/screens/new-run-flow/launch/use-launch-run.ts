@@ -34,7 +34,9 @@ export interface PendingLaunch {
 
 /** True while nothing a create sends has changed: the answer may then clear the draft. */
 export const unchangedSince = (now: NewRunDraft, sent: NewRunDraft): boolean =>
-  now.revision === sent.revision && now.launch === sent.launch && now.schedule === sent.schedule && now.doc === sent.doc;
+  now.revision === sent.revision && now.launch === sent.launch && now.schedule === sent.schedule && now.doc === sent.doc &&
+  // A size still being typed was not sent either.
+  !now.guided.mainDriveEdit;
 
 export function usePendingLaunch(): PendingLaunch {
   const inFlight = React.useRef(false);

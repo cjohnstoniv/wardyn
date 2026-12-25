@@ -25,7 +25,12 @@ export interface ServiceSectionProps {
   refusal?: string;
   /** The checks say the person's limits pause idle runs, which freezes a service that waits for requests. */
   pauses?: boolean;
+  /** The number fields' text as the draft holds it, so text that is no number survives leaving the step. */
+  typed?: Partial<Record<TypedField, string>>;
+  onTyped?: (field: TypedField, text: string) => void;
 }
+
+type TypedField = "port" | "interval" | "failures";
 
 /**
  * The number the field says, never a different one: 0 when empty (the server fills a health check's 0 with its
@@ -35,10 +40,11 @@ const typedNumber = (text: string): number => (/^\s*(\d+(\.\d*)?|\.\d+)?\s*$/.te
 const shown = (n: number | undefined): string => (n ? String(n) : "");
 
 /** A numeric field that keeps what was typed: the draft's number redraws it only when it says something else. */
-function NumberInput({ value, onValue, ...props }: Omit<React.ComponentProps<typeof Input>, "value" | "onChange"> & {
-  value: number | undefined; onValue: (n: number) => void;
+function NumberInput({ value, onValue, typed, onTyped, ...props }: Omit<React.ComponentProps<typeof Input>, "value" | "onChange"> & {
+  value: number | undefined; onValue: (n: number) => void; typed?: string; onTyped?: (text: string) => void;
 }) {
-  const [text, setText] = React.useState(() => shown(value));
+  const [local, setText] = React.useState(() => shown(value));
+  const text = typed ?? local;
   return (
     <Input
       {...props}
@@ -46,6 +52,7 @@ function NumberInput({ value, onValue, ...props }: Omit<React.ComponentProps<typ
       value={typedNumber(text) === (value ?? 0) ? text : shown(value)}
       onChange={(e) => {
         setText(e.target.value);
+        onTyped?.(e.target.value);
         onValue(typedNumber(e.target.value));
       }}
     />
@@ -56,7 +63,7 @@ const FIELD_ID: Record<ServiceField, string> = { port: "nr-service-port", path: 
 const FIELD_TEXT: Record<ServiceField, string> = { port: E.PORT_INVALID, path: E.PATH_INVALID, interval: E.EVERY_INVALID, failures: E.FAILURES_INVALID };
 
 /** "Keep it running" under an Automation / script's command: restart it when it fails, and check it on a port inside the sandbox. */
-export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHealth, onProbe, refusal, pauses }: ServiceSectionProps) {
+export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHealth, onProbe, refusal, pauses, typed, onTyped }: ServiceSectionProps) {
   const health = service?.health;
   const problems = serviceProblems(service);
   // A field's invalid mark and the id of the sentence under it (and of its help, when it has one).
@@ -99,7 +106,7 @@ export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHe
           <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_2fr]">
             <div className="flex flex-col gap-2">
               <Label htmlFor={FIELD_ID.port}>{T.PORT_LABEL}</Label>
-              <NumberInput {...attrs("port", "nr-service-port-help")} className="font-mono" value={service.port} onValue={onPort} />
+              <NumberInput {...attrs("port", "nr-service-port-help")} className="font-mono" value={service.port} onValue={onPort} typed={typed?.port} onTyped={(t) => onTyped?.("port", t)} />
               <p id="nr-service-port-help" className="text-xs leading-snug text-muted-foreground">{T.PORT_HELP}</p>
               {error("port")}
             </div>
@@ -114,7 +121,7 @@ export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHe
             <div className="flex flex-col gap-2">
               <Label htmlFor={FIELD_ID.interval}>{T.EVERY_LABEL}</Label>
               <span className="flex items-center gap-2 text-sm">
-                <NumberInput {...attrs("interval")} className="w-20" placeholder={String(DEFAULT_HEALTH_INTERVAL_SEC)} disabled={noCheck} value={health?.interval_sec} onValue={(n) => onHealth({ interval_sec: n })} />
+                <NumberInput {...attrs("interval")} className="w-20" placeholder={String(DEFAULT_HEALTH_INTERVAL_SEC)} disabled={noCheck} value={health?.interval_sec} onValue={(n) => onHealth({ interval_sec: n })} typed={typed?.interval} onTyped={(t) => onTyped?.("interval", t)} />
                 {T.SECONDS}
               </span>
               {error("interval")}
@@ -122,7 +129,7 @@ export function ServiceSection({ service, onKeepRunning, onRestart, onPort, onHe
             <div className="flex flex-col gap-2">
               <Label htmlFor={FIELD_ID.failures}>{T.FAILURES_LABEL}</Label>
               <span className="flex items-center gap-2 text-sm">
-                <NumberInput {...attrs("failures")} className="w-16" placeholder={String(DEFAULT_HEALTH_FAILURES)} disabled={noCheck} value={health?.failure_threshold} onValue={(n) => onHealth({ failure_threshold: n })} />
+                <NumberInput {...attrs("failures")} className="w-16" placeholder={String(DEFAULT_HEALTH_FAILURES)} disabled={noCheck} value={health?.failure_threshold} onValue={(n) => onHealth({ failure_threshold: n })} typed={typed?.failures} onTyped={(t) => onTyped?.("failures", t)} />
                 {T.FAILED_CHECKS}
               </span>
               {error("failures")}

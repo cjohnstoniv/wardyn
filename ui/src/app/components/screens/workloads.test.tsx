@@ -273,6 +273,34 @@ describe("Workload drawer", () => {
     expect(getMock).toHaveBeenCalledWith("far-away", "service:far");
   });
 
+  const refocus = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  const fullPage = () => Array.from({ length: LIST_LIMIT }, (_, i) => wl({ name: `w${i}` }));
+
+  it("keeps one slow read of an off-page workload across polls", async () => {
+    getMock.mockReset();
+    listMock.mockImplementation(async () => fullPage());
+    let answer!: (w: Workload) => void;
+    getMock.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderScreen("/workloads?workload=far-away&owner=service%3Afar");
+    await waitFor(() => expect(getMock).toHaveBeenCalledTimes(1));
+    await refocus();
+    await refocus();
+    expect(getMock).toHaveBeenCalledTimes(1);
+    await act(async () => answer(wl({ name: "far-away", owner: "service:far" })));
+    expect(screen.getByRole("dialog")).toHaveTextContent("far-away");
+  });
+
+  it("says an off-page workload it could not read again is old, though the list read fine", async () => {
+    getMock.mockReset().mockResolvedValueOnce(wl({ name: "far-away", owner: "service:far" })).mockRejectedValue(new Error("down"));
+    listMock.mockImplementation(async () => fullPage());
+    renderScreen("/workloads?workload=far-away&owner=service%3Afar");
+    await screen.findByRole("dialog");
+    expect(screen.queryByText(STALE_NOTE)).toBeNull();
+    await refocus();
+    // The drawer is modal, so the note behind it is read as hidden content.
+    expect(await screen.findByText(STALE_NOTE)).toBeInTheDocument();
+  });
+
   it("a reason the console does not tell reads as the server's own sentence", async () => {
     listMock.mockResolvedValue([wl({ name: "odd", generation: 2, current_generation: 1, last_refusal: { generation: 2, reason: "some_new_reason", message: "The ceiling refused it.", at: ago(MIN) } })]);
     renderScreen();

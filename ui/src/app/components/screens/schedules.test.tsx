@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../../lib/api/core";
 import type { RunSchedule } from "../../lib/api/run-schedules";
 import { PAUSE_REASON, RESUME_OFF_SENTENCE, RUN_SCHEDULE } from "../wardyn/copy/run-schedules";
+import { STALE_NOTE } from "../wardyn/states";
 
 const api = vi.hoisted(() => ({ list: vi.fn(), pause: vi.fn(), resume: vi.fn(), remove: vi.fn(), create: vi.fn() }));
 vi.mock("../../lib/api/run-schedules", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../lib/api/run-schedules")>()), runSchedules: api }));
@@ -173,5 +174,34 @@ describe("SchedulesScreen", () => {
     await userEvent.click(confirm);
     await waitFor(() => expect(screen.queryByText("Docs sync")).not.toBeInTheDocument());
     expect(api.remove).toHaveBeenCalledWith("s-2");
+  });
+
+  const refocus = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+
+  it("lets only the newest read answer, and says when a later one fails", async () => {
+    let first!: (rows: RunSchedule[]) => void;
+    api.list.mockReturnValueOnce(new Promise((resolve) => (first = resolve))).mockResolvedValueOnce([active]);
+    show();
+    await refocus();
+    expect(await screen.findByText("Nightly bump")).toBeInTheDocument();
+    await act(async () => first([paused]));
+    expect(screen.queryByText("Docs sync")).not.toBeInTheDocument();
+    expect(screen.queryByText(STALE_NOTE)).not.toBeInTheDocument();
+    api.list.mockRejectedValue(new Error("down"));
+    await refocus();
+    expect(await screen.findByText(STALE_NOTE)).toBeInTheDocument();
+    expect(screen.getByText("Nightly bump")).toBeInTheDocument();
+  });
+
+  it("drops a refused Resume's sentence once a read shows the schedule active", async () => {
+    api.resume.mockRejectedValue(new HttpError(422, RESUME_OFF_SENTENCE, "scheduled_runs_off"));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Resume Docs sync" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(RESUME_OFF_SENTENCE);
+    await refocus();
+    expect(screen.getByRole("alert")).toHaveTextContent(RESUME_OFF_SENTENCE);
+    api.list.mockResolvedValue([active, { ...paused, paused: undefined }]);
+    await refocus();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

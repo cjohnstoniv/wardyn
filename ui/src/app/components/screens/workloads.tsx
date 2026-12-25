@@ -65,21 +65,47 @@ export function WorkloadsScreen() {
   const openName = params.get("workload");
   const openOwner = params.get("owner");
   const listed = rows?.find((w) => sameWorkload(w, openName, openOwner)) ?? null;
-  // The list is one page: a linked workload past a full one is read by itself, again after each poll.
+  // The list is one page: a linked workload past a full one is read by itself, again after each poll. One such read is out
+  // at a time, so a slow one is not thrown away by the next poll; it is dropped only when the drawer's target changes or
+  // the list gains or loses it.
   const [linked, setLinked] = React.useState<Workload | null>(null);
+  const [linkedFailed, setLinkedFailed] = React.useState(false);
   const full = (rows?.length ?? 0) >= LIST_LIMIT;
+  const offPage = !!openName && full && !listed;
+  const reading = React.useRef<object | null>(null);
+  React.useEffect(
+    () => () => {
+      reading.current = null;
+      setLinkedFailed(false);
+    },
+    [offPage, openName, openOwner],
+  );
+  // What the list last said of it is kept, so leaving the page never brings an older read back.
   React.useEffect(() => {
-    if (!openName || !full || listed) return;
-    let live = true;
-    workloadsApi
-      .get(openName, openOwner ?? undefined)
-      .then((w) => live && setLinked(w))
-      // Gone closes the drawer; a failed read keeps what was last read.
-      .catch((e) => live && e instanceof HttpError && e.status === 404 && setLinked(null));
-    return () => {
-      live = false;
+    if (listed) setLinked(listed);
+  }, [listed]);
+  React.useEffect(() => {
+    if (!offPage || reading.current) return;
+    const mine = {};
+    reading.current = mine;
+    const answer = (then: () => void) => {
+      if (reading.current !== mine) return;
+      reading.current = null;
+      then();
     };
-  }, [rows, full, listed, openName, openOwner]);
+    workloadsApi.get(openName, openOwner ?? undefined).then(
+      (w) => answer(() => {
+        setLinked(w);
+        setLinkedFailed(false);
+      }),
+      // Gone closes the drawer; a failed read keeps what was last read, and says it is old.
+      (e) => answer(() => {
+        const gone = e instanceof HttpError && e.status === 404;
+        if (gone) setLinked(null);
+        setLinkedFailed(!gone);
+      }),
+    );
+  }, [rows, offPage, openName, openOwner]);
   const selected = listed ?? (full && linked && sameWorkload(linked, openName, openOwner) ? linked : null);
   const open = (w: Workload | null) => setParams(w ? { workload: w.name, owner: w.owner } : {}, { replace: true });
   // A name-only link takes the owner it first resolved to, so a poll never moves the open drawer to another owner's.
@@ -161,7 +187,7 @@ export function WorkloadsScreen() {
     <PageContainer width="list" className="space-y-5 pb-24">
       <PageHeader title={W.TITLE} />
       <div className="overflow-hidden rounded-xl border border-border bg-card">
-        {failed && rows && <StaleNote onRetry={load} />}
+        {rows && (failed || linkedFailed) && <StaleNote onRetry={load} />}
         {body}
       </div>
       {/* Keyed, so an open delete confirmation never carries over to another workload. */}

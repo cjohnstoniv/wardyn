@@ -36,7 +36,7 @@ import { CC_META } from "../wardyn/cc-meta";
 import { baseStatus } from "../../lib/test-fixtures";
 import { STATES } from "../wardyn/states";
 import { HttpError } from "../../lib/api/core";
-import { RUNS_INCLUDE_KILLED } from "../wardyn/copy/runs-landing";
+import { RUNS_INCLUDE_KILLED, RUNS_SECTION } from "../wardyn/copy/runs-landing";
 
 const run = (over: Partial<AgentRun> = {}): AgentRun => ({
   id: "run-1",
@@ -800,3 +800,39 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
     await screen.findByText("From three days ago");
   });
 });
+
+describe("RunsScreen — filters and groups", () => {
+  it("offers no reveal of hidden runs under a segment the server did not count alone", async () => {
+    listRunsFilteredMock.mockResolvedValue({ runs: [], truncated: false, hiddenOlder: 0, hiddenKilled: 1, countsRead: true });
+    renderScreen("user", "/runs?segment=apps");
+    await screen.findByText("No runs match these filters");
+    expect(screen.queryByText(/killed run/)).not.toBeInTheDocument();
+  });
+
+  it("can clear the filters when only the Services read fails", async () => {
+    listRunsFilteredMock.mockImplementation((f: { service?: boolean }) =>
+      f.service ? Promise.reject(new Error("down")) : Promise.resolve({ runs: [run()], truncated: false, hiddenOlder: 0, hiddenKilled: 0 }),
+    );
+    renderScreen("user", "/runs?segment=services");
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filters" }, { timeout: 5000 }));
+    await screen.findByText("Fix flaky auth tests");
+  });
+
+  it("moves an unchanged ended run out of today once a later read lands on another day", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 5, 10, 23, 59, 0));
+      const at = new Date().toISOString();
+      const ended = run({ state: "COMPLETED", created_at: at, updated_at: at, ended_at: at });
+      listRunsFilteredMock.mockImplementation(async () => ({ runs: [{ ...ended }], truncated: false, hiddenOlder: 0, hiddenKilled: 0 }));
+      renderScreen("user");
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(screen.getByRole("heading", { name: RUNS_SECTION.ENDED_TODAY })).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+      expect(screen.queryByRole("heading", { name: RUNS_SECTION.ENDED_TODAY })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
