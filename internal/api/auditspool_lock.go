@@ -306,8 +306,11 @@ func (a *AuditSpool) compactedAway(size int64) bool {
 	return err == nil && string(end) == spoolMovedMark
 }
 
-// spoolTail digests at most spoolCursorAnchor bytes of f ending at end.
-func spoolTail(f io.ReaderAt, end int64) (sum [sha256.Size]byte, ok bool) {
+// errSpoolEndUnread ends a pass that retired nothing because the end of the spool could not be read.
+var errSpoolEndUnread = errors.New("audit spool: the end of the file cannot be read")
+
+// spoolTail digests at most spoolCursorAnchor bytes of f ending at end. A variable, so a test can fail it.
+var spoolTail = func(f io.ReaderAt, end int64) (sum [sha256.Size]byte, ok bool) {
 	buf := make([]byte, min(end, spoolCursorAnchor))
 	if _, err := f.ReadAt(buf, end-int64(len(buf))); err != nil {
 		return sum, false
@@ -401,6 +404,10 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 	}
 	defer unlock()
 	if !current {
+		if _, ok := spoolTail(a.f, a.counted); !ok {
+			// The next pass could not tell the content either and would replay the same window: wait for a tick.
+			return errors.Join(replayErr, errSpoolEndUnread)
+		}
 		return replayErr
 	}
 	if a.windowTorn && size > a.windowBase+chunkLen {

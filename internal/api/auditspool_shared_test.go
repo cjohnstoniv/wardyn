@@ -5,7 +5,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -693,6 +695,35 @@ func TestAuditSpoolRefilledDuringAPassWithNoMark(t *testing.T) {
 		t.Fatalf("Drain = %d, %v", n, err)
 	}
 	spoolDrained(t, daemon, fresh...)
+}
+
+// spoolRecorderOnce takes max events and refuses any more, so lines replayed again end the drain.
+type spoolRecorderOnce struct {
+	appendingRecorder
+	max int
+}
+
+func (r *spoolRecorderOnce) Record(ctx context.Context, ev types.AuditEvent) error {
+	if len(r.ids) >= r.max {
+		return errors.New("replayed again")
+	}
+	return r.appendingRecorder.Record(ctx, ev)
+}
+
+// While the end of the spool cannot be read a pass retires nothing, and the tick ends instead of replaying the same
+// lines at once. They are retired once it can be read.
+func TestAuditSpoolUnreadableEndEndsTheTick(t *testing.T) {
+	_, daemon, _ := spoolPair(t)
+	evs := spoolAppend(t, daemon, 3)
+	was := spoolTail
+	t.Cleanup(func() { spoolTail = was })
+	spoolTail = func(io.ReaderAt, int64) (sum [sha256.Size]byte, ok bool) { return sum, false }
+	rec := &spoolRecorderOnce{max: len(evs)}
+	if n, err := daemon.drainUntilIdle(t.Context(), rec, 100); !errors.Is(err, errSpoolEndUnread) || n != len(evs) {
+		t.Fatalf("drainUntilIdle = %d, %v; want %d replayed and the unread end reported", n, err, len(evs))
+	}
+	spoolTail = was
+	spoolDrained(t, daemon, evs...)
 }
 
 // Another process's compaction is not reported as a lost spool: what waited is in the new file.
