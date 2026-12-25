@@ -521,3 +521,28 @@ func TestPass_APutBackCopyWhoseNameIsGoneKeepsTheSave(t *testing.T) {
 		t.Errorf("kept %v, refusal %q, want the save kept under the name the refusal gives", kept, reason)
 	}
 }
+
+// One watch keeps one trash folder: a file kept at a path does not stop a later delete below a folder of that name.
+func TestCopyToTrash_AFolderNamedLikeAKeptFile(t *testing.T) {
+	dir, trash := t.TempDir(), t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	putSyncFile(t, filepath.Join(dir, "a"), "the file", 0o644)
+	if _, err := copyToTrash(root, "a", trash); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	putSyncFile(t, filepath.Join(dir, "a", "b"), "in the folder", 0o644)
+	kept, err := copyToTrash(root, "a/b", trash)
+	if err != nil || kept != filepath.Join(trash, "a.2", "b") || getSyncFile(t, kept) != "in the folder" {
+		t.Errorf("kept = %q, %v; want a.2/b", kept, err)
+	}
+	if got := getSyncFile(t, filepath.Join(trash, "a")); got != "the file" {
+		t.Errorf("the first kept file = %q", got)
+	}
+}

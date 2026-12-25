@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 )
 
 // errSavedLocally is a pull's install or delete that found a laptop save, or delete, made after its
@@ -88,7 +89,7 @@ func (sy *Syncer) moveToTrash(rel string, walked *syncFile) error {
 	if !sy.unchangedLocally(rel, walked) {
 		return errSavedLocally
 	}
-	trash, err := copyToTrash(sy.Root, rel, filepath.Join(sy.Opts.Trash, filepath.FromSlash(rel)))
+	trash, err := copyToTrash(sy.Root, rel, sy.Opts.Trash)
 	if err != nil {
 		return err
 	}
@@ -122,9 +123,36 @@ func (sy *Syncer) putBack(aside, rel string, err error) error {
 	return err
 }
 
-// copyToTrash copies the laptop file name into dst, a new file outside the root, and answers where the copy is:
-// a watch deletes one path more than once into the same folder, so a later copy is dst.2, dst.3 and so on.
-func copyToTrash(root *os.Root, name, dst string) (string, error) {
+// trashPath is where the trash folder keeps name. A kept file may have the name of one of name's folders (a watch
+// deleted it first), so that folder is then <folder>.2, .3 and so on.
+func trashPath(trash, name string) (string, error) {
+	dirs := strings.Split(name, "/")
+	leaf := dirs[len(dirs)-1]
+	at := trash
+	for _, d := range dirs[:len(dirs)-1] {
+		next := filepath.Join(at, d)
+		for n := 2; ; n++ {
+			fi, err := os.Lstat(next)
+			if errors.Is(err, fs.ErrNotExist) || err == nil && fi.IsDir() {
+				break
+			}
+			if err != nil {
+				return "", err
+			}
+			next = filepath.Join(at, fmt.Sprintf("%s.%d", d, n))
+		}
+		at = next
+	}
+	return filepath.Join(at, leaf), nil
+}
+
+// copyToTrash copies the laptop file name into the trash folder, a new file outside the root, and answers where the
+// copy is: a watch deletes one path more than once into the same folder, so a later copy is .2, .3 and so on.
+func copyToTrash(root *os.Root, name, trash string) (string, error) {
+	dst, err := trashPath(trash, name)
+	if err != nil {
+		return "", err
+	}
 	src, err := openFileIn(root, name, os.O_RDONLY)
 	if err != nil {
 		return "", err
