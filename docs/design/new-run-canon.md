@@ -198,6 +198,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `COMMAND_REQUIRED` | deviation (lead wording 2026-10-17, FR-0099) | A command run needs a command to run. |
 | `WHERE_LABEL` | mock | Where should it run? |
 | `POOL_LABEL` | mock | Pool |
+| `POOL_HIGHEST_LIMITS(amounts)` | deviation (0.12.2, awaiting owner approval) | Highest per-run limits, each counted separately across its runners: {amounts} |
 | `POOL_HELP` | deviation (DS-5 §8) | A pool is required. Pools you can use stay visible, with the reason when one can't take this run. |
 | `POOLS_ORG` | deviation (pool words) | Organization pools |
 | `POOLS_USER` | deviation (pool words) | User pools |

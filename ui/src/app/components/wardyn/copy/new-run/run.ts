@@ -109,6 +109,8 @@ export const NR_RUN = {
   COMMAND_HELP: "Run verbatim in the sandbox. The run ends when the command exits.",
   WHERE_LABEL: "Where should it run?",
   POOL_LABEL: "Pool",
+  /** pending owner approval: a user pool of several runners, whose per-run limits are maxima taken one by one. */
+  POOL_HIGHEST_LIMITS: (amounts: string | number) => `Highest per-run limits, each counted separately across its runners: ${amounts}`,
   POOL_HELP:
     "A pool is required. Pools you can use stay visible, with the reason when one can't take this run.",
   /** The pool select's two kinds of pool (M-POOLS v6 words); the select does not group by them yet. */
