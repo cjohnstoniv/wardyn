@@ -235,7 +235,8 @@ func TestARepeatedStopOfAContainedRunSucceeds(t *testing.T) {
 		return m.MutationFinished(t.Context(), method, ref, uuid.Nil, uuid.Nil, cause)
 	}
 	contained := func(t *testing.T, kind types.RunnerActionKind) (*Manager, uuid.UUID, time.Time) {
-		m, _, _, org := managerFixture(t)
+		m, sub, _, org := managerFixture(t)
+		m.sub = endingSub{sub}
 		id := createLocal(t, m, org)
 		if err := m.MutationFinished(t.Context(), runnerwire.MethodCreateSandbox, "", id, uuid.Nil, nil); err != nil {
 			t.Fatal(err)
@@ -263,25 +264,30 @@ func TestARepeatedStopOfAContainedRunSucceeds(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	gen := uuid.New()
 	for name, tc := range map[string]struct {
+		by    types.RunnerActionKind
 		op    string
 		saved func(*localRun, *types.RunnerMutationFailure)
 		kept  bool
 	}{
-		"stop":  {runnerwire.MethodStopProxy, nil, false},
-		"other": {runnerwire.MethodReplaceProxy, nil, true},
-		"end":   {runnerwire.MethodEnd, nil, true},
-		"started": {runnerwire.MethodStopProxy, func(r *localRun, f *types.RunnerMutationFailure) {
+		"proxy stop":              {types.RunnerActionStopProxy, runnerwire.MethodStopProxy, nil, false},
+		"other":                   {types.RunnerActionEnd, runnerwire.MethodReplaceProxy, nil, true},
+		"stop after an end":       {types.RunnerActionEnd, runnerwire.MethodStop, nil, false},
+		"end after an end":        {types.RunnerActionEnd, runnerwire.MethodEnd, nil, false},
+		"kill after an end":       {types.RunnerActionEnd, runnerwire.MethodKill, nil, true},
+		"stop after a proxy stop": {types.RunnerActionStopProxy, runnerwire.MethodStop, nil, true},
+		"end after a proxy stop":  {types.RunnerActionStopProxy, runnerwire.MethodEnd, nil, true},
+		"started": {types.RunnerActionStopProxy, runnerwire.MethodStopProxy, func(r *localRun, f *types.RunnerMutationFailure) {
 			r.Generation, f.Generation, r.ExecID = gen, gen, "exec"
 			r.Executions = map[uuid.UUID]string{gen: runnerwire.MethodStart}
 		}, false},
-		"other generation": {runnerwire.MethodStopProxy, func(_ *localRun, f *types.RunnerMutationFailure) { f.Generation = gen }, true},
-		"unknown execution": {runnerwire.MethodStopProxy, func(r *localRun, f *types.RunnerMutationFailure) {
+		"other generation": {types.RunnerActionStopProxy, runnerwire.MethodStopProxy, func(_ *localRun, f *types.RunnerMutationFailure) { f.Generation = gen }, true},
+		"unknown execution": {types.RunnerActionStopProxy, runnerwire.MethodStopProxy, func(r *localRun, f *types.RunnerMutationFailure) {
 			r.Generation, f.Generation = gen, gen
 			r.Executions = map[uuid.UUID]string{gen: runnerwire.MethodStart}
 		}, true},
 	} {
 		logged.Reset()
-		m, id, _ := contained(t, types.RunnerActionStopProxy)
+		m, id, _ := contained(t, tc.by)
 		r := m.state.Runs[id]
 		failure := types.RunnerMutationFailure{ID: uuid.New(), Generation: r.Generation, Operation: tc.op, Contained: true}
 		if tc.saved != nil {

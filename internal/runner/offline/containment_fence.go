@@ -34,6 +34,22 @@ func (m *Manager) beginContainment(a runnerwire.PendingAction, r localRun) error
 	return m.save()
 }
 
+// containmentCovers reports whether a confirmed containment of kind already did all that a call of method would do. A
+// stop and an end both leave the sandbox stopped and kept.
+func containmentCovers(kind types.RunnerActionKind, method string) bool {
+	need := types.RunnerActionKill
+	switch method {
+	case runnerwire.MethodStopProxy:
+		need = types.RunnerActionStopProxy
+	case runnerwire.MethodStop, runnerwire.MethodEnd:
+		need = types.RunnerActionEnd
+	case runnerwire.MethodKill:
+	default:
+		return false
+	}
+	return containmentRank(kind) >= containmentRank(need)
+}
+
 func containmentRank(kind types.RunnerActionKind) int {
 	switch kind {
 	case types.RunnerActionKill:

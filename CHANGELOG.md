@@ -57,7 +57,7 @@ migration. Read "Before you upgrade", because a few scripts and refusals changed
 **Runners and local VMs**
 
 - A restarted Docker runner reports runs that still use an old relay address (#4874). A connected runner reports a lost relay even while Docker is not running.
-- A kept run can get a new proxy after an upgrade when an earlier runner had saved an error for a proxy stop that had in fact worked (#4875).
+- A kept run can get a new proxy after an upgrade when an earlier runner had saved an error for a repeated stop that had in fact worked (#4875).
 - A failed move at the end of a drive fill is reported as a copy failure (#4872).
 - The VM guest sensor tries again when it cannot write its ready file (#4873).
 - The Kubernetes fit check counts the disk of extra containers (#4891), and long container names no longer lose their usage readings.
