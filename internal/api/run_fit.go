@@ -215,6 +215,9 @@ func quotaNearFullWarning(quota string, pct int, axes []runner.QuotaAxis) string
 
 func nodeFitWarning(n *runner.NodeShortfall) string {
 	need := []string{fitAmount("cpu", n.CPUMillis), fitAmount("memory", n.MemoryBytes)}
+	if n.StorageBytes > 0 {
+		need = append(need, fitAmount("ephemeral-storage", n.StorageBytes))
+	}
 	return fmt.Sprintf("no node this run may be placed on is large enough for %s. It may wait unscheduled until one is.",
 		strings.Join(need, ", "))
 }

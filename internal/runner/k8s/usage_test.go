@@ -227,6 +227,43 @@ func TestSampleUsage_OnlyRunningContainersCount(t *testing.T) {
 	}
 }
 
+// A container whose key is as long as the accumulator takes, and one byte longer, is counted once: the pod's status
+// and its metrics name it alike, and the same sample read again adds nothing.
+func TestSampleUsage_LongNamesAreCountedOnce(t *testing.T) {
+	ns := strings.Repeat("n", 63)
+	for _, keyLen := range []int{runusage.MaxInstanceKey, runusage.MaxInstanceKey + 1} {
+		d, cs := newTestDriver(t, Config{Namespaces: []string{ns}})
+		run := uuid.New()
+		name := agentPodName(run)
+		long := strings.Repeat("c", keyLen-len(ns+"/"+name+"/"))
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: wardynLabels(run, componentAgent, nil)},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: long, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}}
+		if _, err := cs.CoreV1().Pods(ns).Create(context.Background(), p, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		sample := strings.Replace(nsMetric(ns, name, time.Second, "1", "1Mi"), `"name":"c"`, `"name":"`+long+`"`, 1)
+		d.metricsRead = func(context.Context, string, string) ([]byte, error) { return metricsList(sample), nil }
+		var st types.RunUsageState
+		var once float64
+		for i := range 2 {
+			got, err := d.SampleUsage(context.Background(), []string{name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u := got[name]; !u.Complete || len(u.Parts) != 1 {
+				t.Fatalf("a %d-byte key: reading = %+v, want one part and Complete", keyLen, u)
+			}
+			st = runusage.Apply(st, got[name], time.Now().Add(-time.Hour), time.Now(), runusage.SampleInterval)
+			if i == 0 {
+				once = st.CPUSeconds
+			}
+		}
+		if once <= 0 || st.CPUSeconds != once || len(st.Counters) != 1 {
+			t.Errorf("a %d-byte key: %v CPU seconds after one sample, %v after the same one again (%d counters)", keyLen, once, st.CPUSeconds, len(st.Counters))
+		}
+	}
+}
+
 // The longest valid namespace, pod and container names still make keys the accumulator takes, a different one for
 // each container; a key that already fits is left as it is.
 func TestUsageInstance_LongNamesStayValidAndDistinct(t *testing.T) {

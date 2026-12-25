@@ -6,6 +6,7 @@
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -81,8 +82,10 @@ func nodeShortfall(nodes []nodeInfo, pods []podDemand) *runner.NodeShortfall {
 		if slices.ContainsFunc(nodes, func(n nodeInfo) bool { return n.holds(p, p.placement) }) {
 			continue
 		}
-		cand := runner.NodeShortfall{CPUMillis: p.requests.Cpu().MilliValue(), MemoryBytes: p.requests.Memory().Value()}
-		if short == nil || cand.CPUMillis > short.CPUMillis || (cand.CPUMillis == short.CPUMillis && cand.MemoryBytes > short.MemoryBytes) {
+		cand := runner.NodeShortfall{CPUMillis: p.requests.Cpu().MilliValue(), MemoryBytes: p.requests.Memory().Value(),
+			StorageBytes: p.requests.StorageEphemeral().Value()}
+		if short == nil || cmp.Or(cmp.Compare(cand.CPUMillis, short.CPUMillis), cmp.Compare(cand.MemoryBytes, short.MemoryBytes),
+			cmp.Compare(cand.StorageBytes, short.StorageBytes)) > 0 {
 			short = &cand
 		}
 	}
