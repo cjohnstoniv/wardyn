@@ -157,8 +157,10 @@ func (c *capsReporter) resendMacOS(ctx context.Context) {
 	resendMacOSCaps(ctx, c.online.Load(), &c.dirty, &c.last, &c.sendMu, c.send, c.ack, c.extra.macOSVM.current)
 }
 
-// resendRelay sends the caps again after the relay's status changed.
+// resendRelay sends the caps again after the relay's status changed. They are marked unsent before the
+// session is read: with none online yet, afterOnline sends on the mark.
 func (c *capsReporter) resendRelay(ctx context.Context) {
+	c.dirty.Store(true)
 	if peer := c.online.Load(); peer != nil {
 		if err := c.send(ctx, peer, false, true); err != nil {
 			slog.WarnContext(ctx, "runner caps after a relay change failed", "error", err)
