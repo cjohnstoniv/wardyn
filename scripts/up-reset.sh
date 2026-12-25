@@ -110,7 +110,7 @@ cmd_reset() {
   elif [ "${_host_rc}" = 0 ] || [ "${_host_rc}" = 2 ]; then
     warn "Host-mode wardynd is running (PID ${_host_pid}) — the containerized wardynd this brings up needs its :8080."
     if _confirm_host_stop "Stop the host daemon first (make stop-host)?"; then
-      make -C "${REPO_ROOT}" stop-host
+      make -C "${REPO_ROOT}" stop-host STOP_HOST_PID="${_host_pid}"
       _host_seen="$(_host_state)"
     else
       warn "Left the host daemon up — the fresh containerized wardynd will fail to bind :8080."
@@ -376,7 +376,10 @@ cmd_reset_all() {
     || die "reset-all: what it would remove changed while this waited for your answer. Nothing was removed; run it again to see the new list."
   _ra_undone=""
 
-  [ "${_ra_host_live}" = 1 ] && make -C "${REPO_ROOT}" stop-host
+  if [ "${_ra_host_live}" = 1 ]; then
+    make -C "${REPO_ROOT}" stop-host STOP_HOST_PID="${_ra_host_pid}" \
+      || die "reset-all: the host-mode wardynd was not stopped. Nothing was removed."
+  fi
 
   # Reap per-run sandbox containers + their internal networks BEFORE compose
   # down/-v drops the Postgres volume — compose down never touches these (see

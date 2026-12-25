@@ -73,7 +73,10 @@ run_case() {
   )
 
   local got=0
-  grep -q -- '-C .*stop-host' "${calllog}" && got=1
+  if grep -q -- '-C .*stop-host' "${calllog}"; then
+    got=1
+    grep -q 'stop-host STOP_HOST_PID=999999$' "${calllog}" || fail "${name}: the shown PID was not passed: $(cat "${calllog}")"
+  fi
   if [ "${got}" != "${want}" ]; then
     fail "${name}: stop-host called=${got}, want ${want} — calls were: $(cat "${calllog}")"
   fi
