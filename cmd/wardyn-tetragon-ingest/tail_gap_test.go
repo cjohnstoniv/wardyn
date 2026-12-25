@@ -316,6 +316,40 @@ func TestTailExport_ReadsWhatARenamedFileGotAfterItsLastRead(t *testing.T) {
 	}
 }
 
+// A file that took the export's name and lost it again, with none in its place yet, is read all the same.
+func TestTailExport_ReadsAFileRenamedAwayWithNoneInItsPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	writeFile(t, path, "history\n")
+	opened := make(chan struct{}, 8)
+	var renames atomic.Int32
+	mapper, sink := startTail(t, path, func(r io.Reader) io.Reader {
+		opened <- struct{}{}
+		return &eofReader{r: r, atEOF: func() {
+			switch renames.Add(-1) {
+			case 1: // the read that finds the end of the first file
+				if err := os.Rename(path, path+".1"); err != nil {
+					t.Error(err)
+				}
+				writeFile(t, path, "new\n")
+			case 0: // its last read
+				if err := os.Rename(path, path+".2"); err != nil {
+					t.Error(err)
+				}
+			}
+		}}
+	})
+	<-opened
+	appendLine(t, path, "one\n")
+	waitLines(t, mapper, "one")
+	renames.Store(2)
+	waitLines(t, mapper, "one,new")
+	writeFile(t, path, "next\n")
+	waitLines(t, mapper, "one,new,next")
+	if got := sink.droppedCount(); got != 0 {
+		t.Errorf("dropped = %d, want 0", got)
+	}
+}
+
 // What a rotated file still held past the last read is counted; a file truncated in place is read from its start.
 func TestReopenAt(t *testing.T) {
 	dir := t.TempDir()
