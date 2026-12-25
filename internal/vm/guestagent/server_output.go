@@ -20,6 +20,11 @@ const drainWait = 2 * time.Second
 // itself wrote is there to read at once, so nothing of it is left then, however slowly the session takes the rest.
 const outputIdle = 100 * time.Millisecond
 
+// outputDrainLimit is how long past its drain wait a copy may go on, for a process the exec left behind that writes
+// without a pause.
+// ponytail: a session slower than the pipe's buffer over this long loses the end of the output.
+var outputDrainLimit = 30 * time.Second
+
 // outputCopy copies one output of an attached exec to its session.
 type outputCopy struct {
 	r    io.Reader
@@ -41,7 +46,9 @@ func startCopy(r io.Reader, send func(io.Reader)) *outputCopy {
 
 func (c *outputCopy) Read(p []byte) (int, error) {
 	began := int64(time.Since(c.born)) + 1
-	c.reading.Store(began)
+	if !c.reading.CompareAndSwap(0, began) {
+		return 0, io.EOF // cut while the last read was being sent
+	}
 	n, err := c.r.Read(p)
 	if !c.reading.CompareAndSwap(began, 0) {
 		return 0, io.EOF // cut meanwhile: the session has its exit code and takes no more
@@ -50,16 +57,23 @@ func (c *outputCopy) Read(p []byte) (int, error) {
 }
 
 // wait returns once the copy has ended, or, past until or once the session is gone, once it only waits for a process
-// the exec left behind; nothing more is sent then. The exec's process must have exited.
-// ponytail: a process left behind that writes without a pause is copied until it ends or the session does.
+// the exec left behind, or once outputDrainLimit past until is over; nothing more is sent after it returns. The exec's
+// process must have exited.
 func (c *outputCopy) wait(session context.Context, until time.Time) {
 	t := time.NewTicker(outputIdle / 2)
 	defer t.Stop()
+	last := until.Add(outputDrainLimit)
 	for {
 		select {
 		case <-c.done:
 			return
 		case <-t.C:
+		}
+		if time.Now().After(last) {
+			if c.reading.Swap(copyCut) == 0 {
+				<-c.done // a send is in progress: the next read ends the copy
+			}
+			return
 		}
 		began := c.reading.Load()
 		idle := began > 0 && time.Since(c.born)-time.Duration(began) >= outputIdle
