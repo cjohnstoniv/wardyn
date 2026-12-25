@@ -528,8 +528,8 @@ func (s *Server) elevationApproval(ctx context.Context, m store.ExpiredMembershi
 }
 
 // elevationView is an elevation's own fields of a request view: the unit, the duration and, once
-// applied, the membership's end, or noEnd when a unit admin's write made it permanent. Only a membership that
-// is gone leaves neither; a failed read is err, so an unreadable membership never reads as an ended elevation.
+// applied, the membership's end, or noEnd when a unit admin's write made it permanent. A membership that is
+// gone, or that another approval wrote, leaves neither; a failed read is err, so an unreadable membership never reads as an ended elevation.
 func elevationView(s *Server, ctx context.Context, ch types.GovernanceChange) (requestFields, error) {
 	var p elevationPayload
 	if json.Unmarshal(ch.Payload, &p) != nil {
@@ -540,11 +540,12 @@ func elevationView(s *Server, ctx context.Context, ch types.GovernanceChange) (r
 		return f, nil
 	}
 	err := s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) error {
-		m, err := store.GetGovernanceMembershipByKeyQ(ctx, q, p.UnitID, string(types.CapabilitySubjectUser), p.Subject, false)
+		m, err := store.GetMembershipWithChangeQ(ctx, q, p.UnitID, string(types.CapabilitySubjectUser), p.Subject)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
-		if err == nil {
+		// A row with no recorded change (written before one was kept) still answers for the request.
+		if err == nil && (m.ChangeID == nil || *m.ChangeID == ch.ID) {
 			f.endsAt, f.noEnd = m.ExpiresAt, m.ExpiresAt == nil
 		}
 		return err

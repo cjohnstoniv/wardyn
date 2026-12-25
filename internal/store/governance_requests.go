@@ -26,10 +26,14 @@ type ElevationSweeper interface {
 	SweepExpiredMemberships(ctx context.Context, now time.Time, limit int) ([]types.GovernanceMembership, error)
 }
 
-// ListGovernanceRequests is the changes of the request kinds that are pending or were decided at or after
-// decidedSince, newest first. Every pending one still inside its TTL is returned, so a caller that filters
-// them by who may see a request misses none; of the decided ones and the lapsed ones (pending past their
-// TTL, read as expired) at most the 500 most recent by decision or expiry. Both halves test expiry as the
+// GovernanceRecentRequestsMax bounds the decided and lapsed requests one inbox read goes through.
+const GovernanceRecentRequestsMax = 10000
+
+// ListGovernanceRequests is the changes of the request kinds that are pending, or were decided or lapsed
+// undecided at or after decidedSince, newest first. Every pending one still inside its TTL is returned, so a
+// caller that filters them by who may see a request misses none; of the decided ones and the lapsed ones
+// (read as expired, dated by their expiry) at most the GovernanceRecentRequestsMax most recent by decision
+// or expiry, and one more, so a caller can tell the set was cut. Both halves test expiry as the
 // read state does (expires_at <= now(), one database clock reading per statement), so a row is in exactly one.
 // page cuts that candidate set, in the order proposed_at then id, both newest first: the id is the unique
 // tiebreak. The zero Page reads every candidate.
@@ -39,10 +43,11 @@ func (s PG) ListGovernanceRequests(ctx context.Context, kinds []string, decidedS
 		UNION ALL
 		(SELECT ` + governanceChangeColsRead + ` FROM governance_changes
 			WHERE target_kind = ANY($1)
-				AND ((state <> 'pending' AND decided_at >= $2) OR (state = 'pending' AND expires_at <= now()))
-			ORDER BY COALESCE(decided_at, expires_at) DESC LIMIT 500)
+				AND ((state NOT IN ('pending', 'expired') AND decided_at >= $2)
+					OR (state IN ('pending', 'expired') AND expires_at <= now() AND expires_at >= $2))
+			ORDER BY COALESCE(decided_at, expires_at) DESC LIMIT $3)
 		ORDER BY proposed_at DESC, id DESC`
-	stmt, args := page.appendTo(q, []any{kinds, decidedSince})
+	stmt, args := page.appendTo(q, []any{kinds, decidedSince, GovernanceRecentRequestsMax + 1})
 	return collect(ctx, s.Pool, "list", "governance requests", stmt, args, scanGovernanceChange)
 }
 
@@ -87,6 +92,13 @@ func scanExpiredMembership(row pgx.Row) (ExpiredMembership, error) {
 		return ExpiredMembership{}, fmt.Errorf("store: scan expired governance membership: %w", err)
 	}
 	return e, nil
+}
+
+// GetMembershipWithChangeQ is the membership at one natural key, live or ended, with the change that wrote it
+// (nil when none was recorded); ErrNotFound when there is none.
+func GetMembershipWithChangeQ(ctx context.Context, q Querier, unitID uuid.UUID, subjectType, subject string) (ExpiredMembership, error) {
+	return scanExpiredMembership(q.QueryRow(ctx, `SELECT `+governanceMembershipCols+`, change_id FROM governance_memberships
+		WHERE unit_id = $1 AND subject_type = $2 AND subject = $3`, unitID, subjectType, subject))
 }
 
 // SetMembershipChangeQ records the governance change that wrote membership id, on the transaction that wrote it.

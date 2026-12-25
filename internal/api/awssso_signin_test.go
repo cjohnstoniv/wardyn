@@ -940,6 +940,26 @@ func TestAWSServerSignIn_ReplacedOnAnotherReplica(t *testing.T) {
 	}
 }
 
+// A replica with no copy of a sign-in whose store read fails answers the retryable 503, never none, which
+// the console takes as final.
+func TestAWSServerSignIn_StoreBlipOnAnotherReplica(t *testing.T) {
+	e := newServerSignIn(t, pinnedTo("111111111111", "AdministratorAccess"))
+	got := e.start(t)
+	down := &atomic.Bool{}
+	down.Store(true)
+	cfg := e.srv.cfg
+	cfg.Secrets = unavailableReads{Store: e.sec, down: down}
+	other := &serverSignIn{srv: New(cfg), p: e.p, clk: e.clk, audit: e.audit, member: e.member}
+	if _, w := other.poll(t, e.member, got.SignInID); w.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(w.Body.String(), `"reason":"`+reasonCaptureSignInBusy+`"`) {
+		t.Fatalf("poll with the store down = %d %s, want 503 %s", w.Code, w.Body.String(), reasonCaptureSignInBusy)
+	}
+	down.Store(false)
+	if st, w := other.poll(t, e.member, got.SignInID); st.State != awsSignInWaiting {
+		t.Fatalf("poll once the store answers = %s, want waiting", w.Body.String())
+	}
+}
+
 // Once WARDYN_AWS_SIGNIN is back on sandbox, a pending server sign-in's GET
 // answers none and its choice 409; neither redeems nor stores, and the pending
 // record is dropped.

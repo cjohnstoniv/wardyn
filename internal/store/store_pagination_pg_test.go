@@ -15,6 +15,7 @@ package store_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -482,4 +483,74 @@ func TestPG_ListApprovalsPageByRunCreatorReadsTheWholeApprovalRow(t *testing.T) 
 			"Both scan through scanApproval, so any difference is the hand-written column list disagreeing with "+
 			"approvalCols — the member's queue serving something other than the row every admin path serves", got, want)
 	}
+}
+
+// Rows that share a timestamp still have one order, so offset pages neither repeat nor skip one.
+func TestPG_OffsetPages_BreakTimeTiesByID(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := t.Context()
+	pg := store.NewPG(pool)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	const n = 6
+	creator := "tie-" + uuid.NewString()
+	var runs, approvals []string
+	var one uuid.UUID
+	for i := range n {
+		r := newRun(types.RunRunning)
+		r.CreatedBy, r.CreatedAt, r.UpdatedAt = creator, at, at
+		persistRun(t, ctx, pool, r)
+		runs = append(runs, r.ID.String())
+		if i == 0 {
+			one = r.ID
+		}
+		ap := types.ApprovalRequest{ID: uuid.New(), RunID: one, Kind: types.ApprovalEgressDomain,
+			RequestedScope: []byte(`{"host":"` + r.ID.String() + `.example.com"}`), State: types.ApprovalPending, RequestedAt: at}
+		if _, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, ap.RunID), ap); err != nil {
+			t.Fatalf("create approval: %v", err)
+		}
+		approvals = append(approvals, ap.ID.String())
+	}
+	descending := func(ids []string) []string {
+		slices.Sort(ids)
+		slices.Reverse(ids)
+		return ids
+	}
+	walk := func(name string, want []string, page func(store.Page) ([]string, error)) {
+		t.Helper()
+		var got []string
+		for i := range n {
+			ids, err := page(store.Page{Limit: 1, Offset: i})
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			got = append(got, ids...)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s pages = %v, want id descending %v", name, got, want)
+		}
+	}
+	apIDs := func(got []types.ApprovalRequest, err error) ([]string, error) {
+		var ids []string
+		for _, a := range got {
+			ids = append(ids, a.ID.String())
+		}
+		return ids, err
+	}
+	descending(runs)
+	descending(approvals)
+	walk("runs", runs, func(p store.Page) ([]string, error) {
+		got, err := pg.ListRunsPage(ctx, p)
+		var ids []string
+		for _, r := range got {
+			ids = append(ids, r.ID.String())
+		}
+		return ids, err
+	})
+	walk("approvals", approvals, func(p store.Page) ([]string, error) { return apIDs(pg.ListApprovalsPage(ctx, "", p)) })
+	walk("approvals by creator", approvals, func(p store.Page) ([]string, error) {
+		return apIDs(pg.ListApprovalsPageByRunCreator(ctx, creator, "", p))
+	})
+	walk("approvals by run", approvals, func(p store.Page) ([]string, error) {
+		return apIDs(pg.ListApprovalsPageByRun(ctx, one, "", p))
+	})
 }

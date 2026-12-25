@@ -178,17 +178,18 @@ func (s *Server) awsSignInStoredPair(ctx context.Context, scope awsSSOScope, id,
 
 // awsSignInDoneReply is done for sign-in id when scope's stored session is
 // the one it stored: the account, role and renewal bound read back from it,
-// with accountName when AWS listed it. ok=false: it stored none.
-func (s *Server) awsSignInDoneReply(ctx context.Context, scope awsSSOScope, id, accountName string) (awsSignInReply, bool) {
+// with accountName when AWS listed it. ok=false: it stored none; err: the
+// session could not be read.
+func (s *Server) awsSignInDoneReply(ctx context.Context, scope awsSSOScope, id, accountName string) (awsSignInReply, bool, error) {
 	if id == "" || !scope.namespaced() {
-		return awsSignInReply{}, false
+		return awsSignInReply{}, false, nil
 	}
 	blob, found, err := s.readAWSSSOBlob(secretstore.WithPurpose(ctx, secretstore.PurposeStatus), scope)
 	if err != nil || !found || blob.SourceRunID != "" || blob.SignInID != id {
-		return awsSignInReply{}, false
+		return awsSignInReply{}, false, err
 	}
 	return awsSignInReply{Flow: "server", SignInID: id, State: awsSignInDone, AccountID: blob.AccountID, RoleName: blob.RoleName,
-		AccountName: accountName, RenewsUntil: awsSignInExpiresAt(blob.lastUsable())}, true
+		AccountName: accountName, RenewsUntil: awsSignInExpiresAt(blob.lastUsable())}, true, nil
 }
 
 // replaceAWSSignInPending writes rec over scope's pending sign-in while it is
@@ -207,19 +208,20 @@ func (s *Server) replaceAWSSignInPending(ctx context.Context, scope awsSSOScope,
 }
 
 // findAWSSignIn is the caller's own sign-in id: this replica's copy, else the
-// one stored in the caller's namespace for this door, read once.
-func (s *Server) findAWSSignIn(ctx context.Context, scope awsSSOScope, id string) (awsSignInPending, bool) {
+// one stored in the caller's namespace for this door, read once. err is that
+// read failing: the sign-in may still be stored.
+func (s *Server) findAWSSignIn(ctx context.Context, scope awsSSOScope, id string) (awsSignInPending, bool, error) {
 	if id == "" || !scope.namespaced() {
-		return awsSignInPending{}, false
+		return awsSignInPending{}, false, nil
 	}
 	if rec, ok := s.awsSignIns.get(scope, id); ok {
-		return rec, true
+		return rec, true, nil
 	}
 	rec, ok, err := s.readAWSSignInPending(ctx, scope)
 	if err != nil || !ok || rec.SignInID != id {
-		return awsSignInPending{}, false
+		return awsSignInPending{}, false, err
 	}
-	return rec, true
+	return rec, true, nil
 }
 
 // adoptAWSSignInChoice is this replica's copy rec, or the same sign-in's stored record cur when another replica has
@@ -250,7 +252,8 @@ func (s *Server) advanceAWSSignIn(w http.ResponseWriter, r *http.Request, t logi
 		st = s.redeemAWSSignIn(ctx, t, &rec)
 	}
 	if st.status == 0 && st.state == awsSignInDone {
-		if reply, ok := s.awsSignInDoneReply(ctx, t.scope, rec.SignInID, st.accountName); ok {
+		// A session that cannot be read back still answers done, from the step itself.
+		if reply, ok, _ := s.awsSignInDoneReply(ctx, t.scope, rec.SignInID, st.accountName); ok {
 			writeJSON(w, http.StatusOK, reply)
 			return
 		}

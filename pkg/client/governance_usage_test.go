@@ -18,7 +18,8 @@ import (
 
 func TestUnitModelUsageWire(t *testing.T) {
 	unit := uuid.New()
-	since := time.Now().UTC().Truncate(time.Second).Add(-72 * time.Hour)
+	// The bounds carry a fraction: the server reads it, so the client sends it.
+	since := time.Now().UTC().Truncate(time.Second).Add(-72*time.Hour + 250*time.Millisecond)
 	until, updated := since.Add(48*time.Hour), since.Add(time.Hour)
 	var gotPath, gotSince, gotUntil string
 	var sentSince, sentUntil bool
@@ -51,7 +52,7 @@ func TestUnitModelUsageWire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UnitModelUsage: %v", err)
 	}
-	if gotPath != "GET /api/v1/governance/units/"+unit.String()+"/model-usage" || gotSince != since.Format(time.RFC3339) || gotUntil != until.Format(time.RFC3339) {
+	if gotPath != "GET /api/v1/governance/units/"+unit.String()+"/model-usage" || gotSince != since.Format(time.RFC3339Nano) || gotUntil != until.Format(time.RFC3339Nano) {
 		t.Errorf("request = %s since=%q until=%q", gotPath, gotSince, gotUntil)
 	}
 	if !got.Since.Equal(since) || !got.Until.Equal(until) || len(got.Units) != 1 {

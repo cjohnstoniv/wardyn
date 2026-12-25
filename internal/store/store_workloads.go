@@ -855,8 +855,9 @@ func (s PG) RestoreWorkloadRun(ctx context.Context, e WorkloadRunEnd, refusal Wo
 			e.AfterRunID = nil
 			return oweWorkloadRunEnd(ctx, q, e)
 		}
-		_, err = q.Exec(ctx, `UPDATE workloads SET current_run_id = $2, current_generation = 0, last_refusal = $3 WHERE current_run_id = $1`,
-			*e.AfterRunID, e.RunID, b)
+		// A refusal already stored is newer than this wait (recording a run clears it), so it stays.
+		_, err = q.Exec(ctx, `UPDATE workloads SET current_run_id = $2, current_generation = 0, last_refusal = COALESCE(last_refusal, $3)
+			WHERE current_run_id = $1`, *e.AfterRunID, e.RunID, b)
 		restored = err == nil
 		return err
 	})

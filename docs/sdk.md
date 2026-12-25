@@ -862,6 +862,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 - A profile allows this only with `limits.allow_child_runs`, set both when the run started and now.
 - A run reads and kills only its own children; any other id answers `404` `child_run_not_found`.
 - The child has the parent's owner, agent, image, repositories, model provider, components, runner, pool, client and environment.
+- A runner pool that sets a concurrent run limit allows no child runs, even with room free: every run for it is queued first, and a child never waits. It answers `409` `child_run_runner_unavailable`, and trying again does not help.
 - Its policy is the parent's current policy, with the parent's live denies and data_out rule, met with the owner's current ceiling. Its own `policy_overlay` may only narrow.
 - A tree is its first run and at most three generations below it.
 - A child run's token names its parent runs in nested `act` claims, nearest first, under the run's own (the embedded identity provider). Its model-gateway token does too, with the first run's portal in `wardyn_delegate`; that portal's revoke with `cut_in_flight=true` cuts every run in the tree and refuses their revives. Under SPIRE the lineage is in the run's record and its audit rows only.
@@ -2285,7 +2286,7 @@ On `GET /runs/{id}/walls`, the security tier's paths carry `reason_required` and
 | Reason | Meaning |
 |---|---|
 | `walls_rate_limited` | (429): too many Walls view reads from one caller. Retry after the `Retry-After` seconds. |
-| `walls_snapshot_gone` | (409): the topology snapshot a continuation page named expired or is another caller's or replica's; fetch the first page again. |
+| `walls_snapshot_gone` | (409): the topology snapshot a continuation page named expired or is another caller's or replica's. Behind several replicas, ask for the same page again a few times, as the console does, then fetch the first page again. |
 | `walls_query_invalid` | (400): `window`, `edges`, `limit` or `cursor` is not a value the Walls view route takes. |
 | `walls_view_unavailable` | (501): this server does not serve that Walls view route yet, or its store cannot read decision rows. |
 
@@ -2347,7 +2348,7 @@ applied only once another approver approves it. The SDK never reads it as a save
   image by digest; `ImageOffered` on the list says whether the caller may ask), `ApproveGovernanceRequest` and
   `RejectGovernanceRequest(ctx, id, reason)` (`POST /api/v1/governance/requests/{id}/approve` and `/reject`) are the
   held requests. Any signed-in person reaches them; the list holds the requests the caller asked or may decide
-  (pending, and decided in the last day) and `offered`, the units the caller may ask an elevation in. The requests page by `?limit=` and `?offset=` over the ones the caller may see (200 unless asked for more, at most 1000), with `X-Wardyn-Truncated: true` while another page follows; `ListGovernanceRequests` reads every page. The
+  (pending, and decided or lapsed in the last day) and `offered`, the units the caller may ask an elevation in. The requests page by `?limit=` and `?offset=` over the ones the caller may see (200 unless asked for more, at most 1000), with `X-Wardyn-Truncated: true` while another page follows; `ListGovernanceRequests` reads every page. One read goes through at most the 10000 most recent decided or lapsed requests, and sets the header when there were more. The
   requester's own reject withdraws. A server without requests answers `404`, returned as the `*APIError`.
   `PlanGovernance` and `ApplyGovernanceResult` leave memberships with an `expires_at` (elevations) out of both
   sides, so a saved document never writes one back as permanent or prunes it.

@@ -87,3 +87,37 @@ func TestVisibleRequestPageStopsReadingOnceThePageIsFound(t *testing.T) {
 		t.Errorf("the store handed out %d candidates, want one chunk of %d", feed.read, requestScanChunk)
 	}
 }
+
+// TestVisibleRequestPageMarksACutCandidateSet: a person's decided request behind more decisions than one read
+// used to keep is still served, and a candidate set the store cut is marked, on no empty later page.
+func TestVisibleRequestPageMarksACutCandidateSet(t *testing.T) {
+	feed := &requestFeed{}
+	decided := func(by string) {
+		feed.rows = append(feed.rows, types.GovernanceChange{ID: uuid.New(), ProposedBy: by, State: types.GovernanceChangeApplied})
+	}
+	for range 600 {
+		decided("someone-else")
+	}
+	decided("me")
+	mine := func(ch types.GovernanceChange) bool { return ch.ProposedBy == "me" }
+	read := func(offset int) (int, bool) {
+		t.Helper()
+		page, more, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 3, Offset: offset}, mine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(page), more
+	}
+	if n, more := read(0); n != 1 || more {
+		t.Errorf("under the bound = %d rows, truncated %v; want 1, false", n, more)
+	}
+	for len(feed.rows) <= store.GovernanceRecentRequestsMax {
+		decided("someone-else")
+	}
+	if n, more := read(0); n != 1 || !more {
+		t.Errorf("past the bound = %d rows, truncated %v; want 1, true", n, more)
+	}
+	if n, more := read(1); n != 0 || more {
+		t.Errorf("an empty later page = %d rows, truncated %v; want 0, false", n, more)
+	}
+}

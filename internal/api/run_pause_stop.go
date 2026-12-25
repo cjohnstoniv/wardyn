@@ -449,7 +449,8 @@ func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser,
 // reconcileStoppedResume settles a stopped pause's owed record before Resume claims it, under the run's lock held on
 // ctx and on any runtime: a stop whose agent's exit was never confirmed is confirmed (settleStopped) before Resume starts
 // the agent, and errStopUnconfirmed, or stopMCPUnconfirmed naming the servers, answers one it still cannot confirm;
-// errPauseRevokeUnfinished answers one whose stop is confirmed but whose revoke is not. A settled record is cleared.
+// errPauseRevokeUnfinished answers one whose stop is confirmed but whose revoke is not. A settled record stays: a
+// runtime call cut before this can still land, and the pause sweep looks again before it deletes the record.
 func (s *Server) reconcileStoppedResume(ctx context.Context, cur types.AgentRun) error {
 	st, ok := s.cfg.Store.(store.PauseSettler)
 	if !ok {
@@ -472,7 +473,6 @@ func (s *Server) reconcileStoppedResume(ctx context.Context, cur types.AgentRun)
 	default:
 		return errStopUnconfirmed
 	}
-	s.clearPauseSettle(ctx, cur.ID, due)
 	return nil
 }
 
