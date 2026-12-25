@@ -1695,9 +1695,8 @@ jobs:
         if: steps.plan.outputs.run == 'true'
         with:
           suite: k8s
-      # The pinned binary is linux-amd64 only; on the arm64 runner kind-action fetches its own.
       - uses: ./.github/actions/kind-binary
-        if: steps.plan.outputs.run == 'true' && runner.arch == 'X64'
+        if: steps.plan.outputs.run == 'true'
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         if: steps.plan.outputs.run == 'true'
         with:
