@@ -14,9 +14,10 @@ import type { AuditEvent } from "../../../lib/types";
 
 type Filter = { action?: string; actionPrefix?: string } | undefined;
 const answer = vi.hoisted(() => ({ fn: (_f: Filter): Promise<unknown[]> => Promise.resolve([]) }));
+const ended = vi.hoisted(() => ({ at: undefined as string | undefined }));
 vi.mock("../../../lib/api/runs", () => ({
   runs: {
-    getRun: (id: string) => Promise.resolve({ id, state: "COMPLETED", task: "t", agent: "a" }),
+    getRun: (id: string) => Promise.resolve({ id, state: "COMPLETED", task: "t", agent: "a", ended_at: ended.at }),
     getGrants: () => Promise.resolve([]),
   },
 }));
@@ -53,6 +54,7 @@ function hook(id = "run-1") {
 
 beforeEach(() => {
   answer.fn = () => Promise.resolve([]);
+  ended.at = undefined;
   getRecording.mockClear();
 });
 
@@ -124,6 +126,25 @@ describe("useRunDetail recording index", () => {
     await waitFor(() => expect(result.current.run?.id).toBe("run-2"));
     expect(result.current.recordingAudit).toEqual([]);
     expect(result.current.recordingIndex).toBe("failed");
+  });
+});
+
+describe("useRunDetail just after a run ends", () => {
+  it("lists a recording written after the last read, without a reload", async () => {
+    vi.useFakeTimers();
+    try {
+      ended.at = new Date().toISOString();
+      const { result } = hook();
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(result.current.recordingAudit).toEqual([]);
+      answer.fn = (f) => Promise.resolve(isDesktop(f) ? [] : [DESKTOP]);
+      await act(() => vi.advanceTimersByTimeAsync(31_000));
+      answer.fn = (f) => Promise.resolve(isDesktop(f) ? [DESKTOP] : []);
+      await act(() => vi.advanceTimersByTimeAsync(31_000));
+      expect(desktopKeys(result.current.recordingAudit)).toEqual(["run-1~desktop-a"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
