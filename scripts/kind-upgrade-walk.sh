@@ -194,7 +194,10 @@ kubectl create namespace wardyn-runs >/dev/null
 
 CALICO_VERSION="v3.28.0"
 step "installing Calico ${CALICO_VERSION} (same recipe as deploy/kind/quickstart.sh)"
-kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml"
+# Retried: kubectl reads a URL once, and one 503 there fails the whole walk.
+curl -fsSL --retry 20 --retry-all-errors --retry-max-time 300 --retry-delay 10 --connect-timeout 20 -o "${WORK}/calico.yaml" \
+  "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" || die "could not download the Calico ${CALICO_VERSION} manifest"
+kubectl apply -f "${WORK}/calico.yaml"
 kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
 kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
 
