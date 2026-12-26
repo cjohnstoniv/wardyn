@@ -266,7 +266,7 @@ wardyn_pick_docker_host() {
 # The desktop tier's wardynd when nothing names one: the release this tree is, never the moving :latest.
 # scripts/release-commit.sh bumps it.
 # shellcheck disable=SC2034 # read by deploy/desktop/install.sh and wardyn-desktop.sh
-WARDYN_RELEASE_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.12.1
+WARDYN_RELEASE_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.12.2
 
 # wardyn_mint_age_key IMAGE FILE — mint the secret-store key with IMAGE into FILE (0600) if nothing is there.
 # Two runs can overlap, and a key that was replaced takes every secret sealed under it along. So the key is
@@ -356,8 +356,42 @@ env_set() {
       || { rm -f "${_es_tmp}"; die "could not rewrite ${_es_file}"; }
     mv "${_es_tmp}" "${_es_file}"
   else
+    # A last line with no newline would take the new setting onto its end.
+    if [ -s "${_es_file}" ] && [ -n "$(tail -c 1 "${_es_file}")" ]; then echo >> "${_es_file}"; fi
     printf '%s=%s\n' "${_es_key}" "${_es_val}" >> "${_es_file}"
   fi
+}
+
+# wardyn_setup_lock — one setup or reset at a time for this user: every checkout shares the same Docker objects and
+# ~/.wardyn. It is flock(2) on fd 9, which the kernel drops when the last process holding the descriptor ends, so a
+# crash leaves nothing to clear. macOS has no flock(1), so its perl takes the same lock; with neither there is no lock.
+# Held across `exec` (same PID). Start anything that outlives the caller with `9>&-`, or it keeps the lock.
+wardyn_setup_lock() {
+  [ "${WARDYN_SETUP_LOCK_PID:-}" != "$$" ] || return 0
+  if ! command -v flock >/dev/null 2>&1 && ! command -v perl >/dev/null 2>&1; then
+    warn "No lock is available here (neither flock nor perl), so do not run another setup or reset until this one ends."
+    export WARDYN_SETUP_LOCK_PID="$$"
+    return 0
+  fi
+  _wsl_file="${HOME}/.wardyn/setup.lock"
+  # A lock file a `sudo` run left owned by root can only be read, which flock(2) accepts on a local disk.
+  [ -e "${_wsl_file}" ] || { mkdir -p "${HOME}/.wardyn" && : >> "${_wsl_file}"; } 2>/dev/null || true
+  [ -r "${_wsl_file}" ] \
+    || die "cannot open ${_wsl_file}: your account may not create or read it. A run under sudo can leave it, or its folder, owned by root. Give it back to your account, then run this again."
+  # Opened for writing too where allowed: on NFS and CIFS an exclusive lock needs it.
+  if [ -w "${_wsl_file}" ]; then exec 9<>"${_wsl_file}"; else exec 9<"${_wsl_file}"; fi
+  _wsl_rc=0
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 9 || _wsl_rc=$?
+  else
+    perl -e 'use Fcntl ":flock"; open(L, "<&=", 9) or exit 2; flock(L, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 1 : 2)' || _wsl_rc=$?
+  fi
+  case "${_wsl_rc}" in
+    0) ;;
+    1) die "could not take ${_wsl_file}: another Wardyn setup or reset is running. Wait for it to finish, then run this again." ;;
+    *) die "could not lock ${_wsl_file}: the lock command failed (exit ${_wsl_rc}). Check that your account can write the file and that its disk supports file locks, then run this again." ;;
+  esac
+  export WARDYN_SETUP_LOCK_PID="$$"
 }
 
 # wardyn_ffmpeg — the ONE ffmpeg the demo pipeline uses, printed on stdout.

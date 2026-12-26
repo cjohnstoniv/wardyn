@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -87,6 +88,11 @@ func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spe
 	if macOS {
 		records, known = true, true
 	}
+	if orgOn && !known {
+		if _, required, _ := s.recordingRequired(ctx, *run); required {
+			records, known = s.awaitTargetRecords(ctx, *run)
+		}
+	}
 	run.NotRecorded = types.NotRecordedFor(orgOn, records || !known)
 	if run.NotRecorded != "" {
 		return s.keepOrHoldNotRecorded(ctx, run, "", "")
@@ -97,6 +103,29 @@ func (s *Server) applyRunRecording(ctx context.Context, run *types.AgentRun, spe
 		}
 	}
 	return true
+}
+
+// A runner that is reconnecting advertises its facts again within moments: a run that requires recording asks
+// every recordingFactsWait, for recordingFactsLimit with the asks' own time in it, before it is held. Variables
+// only so a test can shorten them.
+var (
+	recordingFactsWait  = time.Second
+	recordingFactsLimit = 15 * time.Second
+)
+
+// awaitTargetRecords is targetRecords asked again until the facts can be read, recordingFactsLimit is over or ctx ends.
+func (s *Server) awaitTargetRecords(ctx context.Context, run types.AgentRun) (records, known bool) {
+	ctx, cancel := context.WithTimeout(ctx, recordingFactsLimit)
+	defer cancel()
+	for !known {
+		select {
+		case <-ctx.Done():
+			return false, false
+		case <-time.After(recordingFactsWait):
+		}
+		records, known = s.targetRecords(ctx, run)
+	}
+	return records, true
 }
 
 // recordingFactsUnreadMsg is the failure sentence of a run held because recording is required and whether its

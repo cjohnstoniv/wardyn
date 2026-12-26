@@ -542,7 +542,11 @@ describe("DrivesScreen — the re-home confirm dialog", () => {
   it("a 409 on an edit opens the confirm dialog over the server's text, and confirming retries with ?confirm=rehome", async () => {
     const conflict =
       'this drive is allocated to 2 subjects and this change re-homes them: backend "k8s_pvc_static" -> "k8s_pvc". To move them anyway, confirm in the console\'s drive editor or re-send as PUT /drives/{id}?confirm=rehome.';
-    updateDriveMock.mockRejectedValueOnce(new HttpError(409, conflict, "user_drive_rehome_invalid"));
+    // The server's own string: a Date would cut its microseconds.
+    const reviewed = "2026-01-02T03:04:05.123456Z";
+    updateDriveMock.mockRejectedValueOnce(
+      Object.assign(new HttpError(409, conflict, "user_drive_rehome_invalid"), { driveUpdatedAt: reviewed }),
+    );
     updateDriveMock.mockResolvedValueOnce(HOMES);
     renderScreen();
     await screen.findByText(HOMES.name);
@@ -557,7 +561,8 @@ describe("DrivesScreen — the re-home confirm dialog", () => {
     expect(screen.queryByText(DRIVES.SAVE_REFUSED_TITLE)).not.toBeInTheDocument();
 
     await userEvent.click(within(dialog).getByRole("button", { name: DRIVES.SAVE_CTA }));
-    expect(updateDriveMock).toHaveBeenLastCalledWith(HOMES.id, expect.anything(), true, "");
+    // The warning's version, not the row the screen read.
+    expect(updateDriveMock).toHaveBeenLastCalledWith(HOMES.id, expect.objectContaining({ expected_updated_at: reviewed }), true, "");
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 

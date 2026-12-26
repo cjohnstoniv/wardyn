@@ -198,3 +198,12 @@ it("an answer is fresh for under a minute, then the gate shuts without a new rea
   expect(gate(Date.now())).toBe(false);
   expect(preflight).toHaveBeenCalledTimes(1);
 });
+
+it("still asks again when the answer's deadline has already passed by the time it is watched", async () => {
+  const { rerender } = renderHook(useIntentChecks, { initialProps: params() });
+  await tick();
+  await tick(PREFLIGHT_FRESH_MS + 5_000);
+  rerender(params({ recheckOnExpiry: true }));
+  await tick(10);
+  expect(preflight).toHaveBeenCalledTimes(2);
+});

@@ -254,6 +254,39 @@ func TestPG_Workload_RunRefusalAndRestart(t *testing.T) {
 	}
 }
 
+// A refusal decided with no claim is recorded beside a claim in flight, which it leaves alone, and never for a
+// spec that has a run or was replaced since.
+func TestPG_Workload_RefuseUnclaimedLaunch(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	st := store.NewPG(pool)
+	ctx := t.Context()
+	put := workloadPut("sub-a", "svc", "d1")
+	w := mustPutWorkload(t, st, put)
+	refuse := func(gen int64, want bool) {
+		t.Helper()
+		if ok, err := st.RefuseUnclaimedLaunch(ctx, w.ID, store.WorkloadRefusal{Generation: gen, Reason: "x"}); err != nil || ok != want {
+			t.Fatalf("refusal of generation %d recorded = %v, %v; want %v", gen, ok, err, want)
+		}
+	}
+	claim := mustClaim(t, st, w.ID)
+	refuse(1, true)
+	if v, err := st.GetWorkload(ctx, "sub-a", "svc"); err != nil || v.LaunchClaimUntil == nil || v.LastRefusal == nil || v.LastRefusal.Generation != 1 {
+		t.Fatalf("after the refusal = %+v (%v), want it recorded and the claim held", v.Workload, err)
+	}
+	run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
+	if _, err := st.SetWorkloadRun(ctx, w.ID, claim, 1, run); err != nil {
+		t.Fatal(err)
+	}
+	refuse(1, false)
+	put.Digest = "d2"
+	mustPutWorkload(t, st, put)
+	refuse(1, false)
+	if v, err := st.GetWorkload(ctx, "sub-a", "svc"); err != nil || v.LastRefusal != nil || v.Generation != 2 {
+		t.Fatalf("after the replaced spec's refusal = %+v (%v), want none", v.Workload, err)
+	}
+	mustClaim(t, st, w.ID) // the new spec's launch is not held back
+}
+
 // A claimer whose claim lapsed and was taken again records nothing: neither a refusal over the newer
 // claim, nor one after the newer claimer's run, nor a run of its own.
 func TestPG_Workload_StaleClaimRecordsNothing(t *testing.T) {
@@ -682,6 +715,23 @@ func TestPG_Workload_QueuedReplacementDefersTheEnd(t *testing.T) {
 	}
 	if _, ok := owed()[running]; ok {
 		t.Fatal("the restored run is still owed its end")
+	}
+
+	// A change refused while the replacement waited keeps its reason through the restore.
+	mustPutWorkload(t, st, workloadPut("sub-a", "svc", "d3b"))
+	waiting := persistRun(t, ctx, pool, newRun(types.RunQueued)).ID
+	if _, err := st.SetWorkloadRun(ctx, w.ID, mustClaim(t, st, w.ID), 4, waiting); err != nil {
+		t.Fatal(err)
+	}
+	mustPutWorkload(t, st, workloadPut("sub-a", "svc", "d4"))
+	if err := st.RecordWorkloadRefusal(ctx, w.ID, mustClaim(t, st, w.ID), store.WorkloadRefusal{Generation: 5, Reason: "newer", At: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.RestoreWorkloadRun(ctx, owed()[running], refusal); err != nil || !ok {
+		t.Fatalf("restore after a newer refusal = %v, %v; want restored", ok, err)
+	}
+	if v, err := st.GetWorkload(ctx, "sub-a", "svc"); err != nil || v.LastRefusal == nil || v.LastRefusal.Reason != "newer" {
+		t.Fatalf("after the restore = %+v (%v), want the newer refusal kept", v, err)
 	}
 
 	// A wait whose replacement no workload holds any more: the running run is owed its end at once.

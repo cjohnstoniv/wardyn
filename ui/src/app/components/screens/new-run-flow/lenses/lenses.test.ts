@@ -271,6 +271,7 @@ describe("local validators", () => {
     expect(stepIssues("files", { no_repositories_or_drives: true })).toEqual([]);
     expect(firstInvalidStep(START)).toBeUndefined();
     expect(localIssues(START, {}, { format: "yaml", text: "", diagnostics: [], validated: false }).map((i) => i.code)).toEqual(["doc_invalid"]);
+    expect(localIssues(START, {}, { format: "yaml", text: "", diagnostics: [], validated: true }).map((i) => i.code)).toEqual(["doc_unapplied"]);
   });
 });
 

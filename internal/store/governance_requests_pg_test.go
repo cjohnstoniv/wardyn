@@ -225,6 +225,7 @@ func TestPendingReadsReachPastTheBound(t *testing.T) {
 		{"new-", now, store.MaxGovernanceChangeList + 1, 3600},
 		{"lapsed-", now.Add(-2 * time.Hour), store.MaxGovernanceChangeList + 1, -3600},
 		{"at-", now.Add(-2 * time.Hour), 1, 0},
+		{"stale-", now.Add(-72 * time.Hour), 1, -48 * 3600},
 	} {
 		if _, err := pool.Exec(ctx, seed, types.GovernanceTargetElevation, prefix+s.key, s.proposed, s.n, s.expires); err != nil {
 			t.Fatal(err)
@@ -256,8 +257,11 @@ func TestPendingReadsReachPastTheBound(t *testing.T) {
 	if n := count(requests, "at-1", types.GovernanceChangeExpired); n != 1 || count(requests, "at-1", "") != 1 {
 		t.Errorf("the request at its expiry is listed %d times as expired, want once", n)
 	}
-	if n, all := count(requests, "lapsed-", types.GovernanceChangeExpired), count(requests, "lapsed-", ""); n != all || all > store.MaxGovernanceChangeList {
-		t.Errorf("the request list holds %d lapsed requests, %d as expired; want every one expired and at most %d", all, n, store.MaxGovernanceChangeList)
+	if n, all := count(requests, "lapsed-", types.GovernanceChangeExpired), count(requests, "lapsed-", ""); n != all || all != store.MaxGovernanceChangeList+1 {
+		t.Errorf("the request list holds %d lapsed requests, %d as expired; want all %d, expired", all, n, store.MaxGovernanceChangeList+1)
+	}
+	if n := count(requests, "stale-", ""); n != 0 {
+		t.Errorf("a request that lapsed two days ago is listed %d times", n)
 	}
 }
 

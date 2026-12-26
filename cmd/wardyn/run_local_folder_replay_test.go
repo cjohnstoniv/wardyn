@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -15,8 +16,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/spf13/cobra"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
 // A re-run that gets an earlier attempt's --local-folder run back answers that run's own outcome and never syncs the
@@ -116,5 +119,35 @@ func TestSyncCommandKeepsTheDestination(t *testing.T) {
 		if got := syncCommand(id, args[0], args[1]); got != want {
 			t.Errorf("syncCommand(%q) = %s, want %s", args, got, want)
 		}
+	}
+}
+
+// --timeout is one deadline: a setup read of the folder's sync that hangs ends at it, with exit 124.
+func TestSeedThenWait_TimeoutBoundsTheFolderSync(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	id := uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/runs/"+id.String() {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(types.AgentRun{ID: id, State: types.RunRunning})
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetErr(io.Discard)
+	start := time.Now()
+	err := seedThenWait(cmd, sdk.New(srv.URL, "tok"), sdk.CreateRunResult{AgentRun: types.AgentRun{ID: id}}, t.TempDir(), "", true, 500*time.Millisecond)
+	if exitCodeFor(err) != 124 || time.Since(start) > 5*time.Second {
+		t.Errorf("after %s: %v (exit %d), want exit 124 at the deadline", time.Since(start), err, exitCodeFor(err))
+	}
+	if cmd.Context() != t.Context() {
+		t.Error("the command's own context was not put back")
 	}
 }

@@ -69,6 +69,8 @@ export interface NewRunScreenProps {
   /** Moves to another screen, keeping the template or run the draft was seeded from in the URL. */
   go: (loc: NewRunLocation, opts?: { replace?: boolean }) => void;
   seedError?: unknown;
+  /** The template or run the draft is seeded from now, which the Launched URL does not name. */
+  draftFrom?: NewRunFrom;
   startFromScratch: () => void;
 }
 type Screen = React.ComponentType<NewRunScreenProps>;
@@ -118,6 +120,8 @@ function guardTarget(draft: NewRunDraft, loc: NewRunLocation): NewRunLocation | 
 export interface LaunchedState {
   created: CreateRunResult;
   owner: string;
+  /** The draft was edited while the create was out, so Launched leaves it as it is. */
+  keepDraft?: boolean;
 }
 /** Launched state from another person (Back into their entry) is never shown. */
 const foreignLaunched = (state: unknown, principal: string): boolean => {
@@ -131,6 +135,12 @@ const seedKey = (from: NewRunFrom) =>
 function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Record<NewRunScreenName, Screen> }) {
   const draft = useNewRunDraft();
   const dispatch = useNewRunDispatch();
+  // A create that is out reads the draft from here; null once New Run has closed, so a later draft is never taken for it.
+  const sentFrom = useNewRunPendingLaunch().draft;
+  React.useEffect(() => {
+    sentFrom.current = draft;
+    return () => void (sentFrom.current = null);
+  }, [sentFrom, draft]);
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
@@ -139,7 +149,7 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
   const from = React.useMemo<NewRunFrom>(() => ({ template: parsed.template, again: parsed.again }), [parsed]);
   const key = seedKey(from);
   const owned = operatorResolved && !!principal && draft.owner === principal;
-  const [seeded, setSeeded] = React.useState<{ key: string; error?: unknown }>({ key: "" });
+  const [seeded, setSeeded] = React.useState<{ key: string; from?: NewRunFrom; error?: unknown }>({ key: "" });
 
   // A different person: everything of the previous one goes, the URL included.
   // The link they had open is never read as the new person, even for the one
@@ -187,16 +197,27 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
       (seed) => {
         if (controller.signal.aborted) return;
         dispatch({ type: "seed", origin: seed.origin, intent: seed.intent });
-        setSeeded({ key });
+        setSeeded({ key, from });
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setSeeded({ key, error });
+        if (!controller.signal.aborted) setSeeded({ key, from, error });
       },
     );
     return () => controller.abort();
   }, [owned, key, stale, from, seeded.key, loaders, dispatch, draft.owner]);
 
-  const target = owned && !key ? guardTarget(draft, parsed.location) : undefined;
+  // The guard is for arriving at a screen. An edit made on it that leaves an earlier step incomplete (Review's
+  // command, emptied to be retyped) keeps the person there; Review's blockers hold Launch.
+  const admitted = React.useRef<NewRunScreenName | undefined>(undefined);
+  const at = screenOf(parsed.location);
+  const target = owned && !key && admitted.current !== at ? guardTarget(draft, parsed.location) : undefined;
+  React.useEffect(() => {
+    admitted.current = owned && !target ? at : undefined;
+  });
+  // A screen whose URL names no template or run holds a draft of its own, so the seed before it is over.
+  React.useEffect(() => {
+    if (owned && !key && at !== "launched" && seeded.key) setSeeded({ key: "" });
+  }, [owned, key, at, seeded.key]);
   const targetHref = target ? newRunHref(target) : "";
   React.useEffect(() => {
     if (targetHref) void navigate(targetHref, { replace: true });
@@ -215,14 +236,16 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
   }, [requestLeave, navigate]);
   // The draft lives as long as New Run is open on the same seed, so moving between its own screens (Back,
   // Forward) loses nothing; a move to another template or run would seed over it.
+  // The Launched URL names no template or run, so a draft kept under it is still the one that was seeded last.
+  const heldKey = screenOf(parsed.location) === "launched" ? seeded.key : key;
   const staysWithDraft = React.useCallback(
     (href: string) => {
       const url = new URL(href, window.location.origin);
       const to = parseNewRunSearch(url.searchParams);
       // The launched screen starts a fresh draft, so landing there loses this one.
-      return url.pathname.endsWith(NEW_RUN_PATH) && to.location.screen !== "launched" && seedKey({ template: to.template, again: to.again }) === key;
+      return url.pathname.endsWith(NEW_RUN_PATH) && to.location.screen !== "launched" && seedKey({ template: to.template, again: to.again }) === heldKey;
     },
-    [key],
+    [heldKey],
   );
   useUnsavedGuard("new-run-flow", isDirty(draft), () =>
     [draft.launch.title, draft.launch.description, draft.intent.workload?.task, draft.doc?.text].filter(Boolean).join("\n\n"), staysWithDraft);
@@ -241,7 +264,7 @@ function NewRunFlow({ loaders, screens }: { loaders: SeedLoaders; screens: Recor
   const Current = screens[name];
   return (
     <div className={FRAME[name]}>
-      <Current location={parsed.location} go={go} seedError={seeded.error} startFromScratch={startFromScratch} />
+      <Current location={parsed.location} go={go} seedError={seeded.error} startFromScratch={startFromScratch} draftFrom={seeded.from} />
     </div>
   );
 }

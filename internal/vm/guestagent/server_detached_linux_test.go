@@ -135,6 +135,75 @@ func TestAttachedExecDoesNotWaitForAProcessLeftBehind(t *testing.T) {
 	}
 }
 
+// A process left behind that never stops writing, much or little, puts the exit code off by the drain limit only when
+// the session keeps up, and the session is told its output was cut.
+func TestAttachedExecOutputIsCutAtTheDrainLimit(t *testing.T) {
+	shortDrainLimit(t)
+	c := newRig(t).client(t)
+	for _, tc := range []struct {
+		writer string
+		tty    bool
+	}{{"yes", false}, {"yes", true}, {"while echo x; do sleep 0.01; done", false}} {
+		s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; (` + tc.writer + `) & exit 3`}, TTY: tc.tty})
+		if err != nil {
+			t.Fatal(err)
+		}
+		end := time.AfterFunc(drainWait+5*time.Second, func() { s.Close() }) // no exit code by then
+		var stdout, stderr lastBytes
+		read := make(chan struct{})
+		go func() { defer close(read); _, _ = io.Copy(&stderr, s.Stderr) }()
+		_, _ = io.Copy(&stdout, s.Stdout)
+		<-read
+		code, err := s.Wait()
+		end.Stop()
+		s.Close()
+		told := string(stderr) == outputCut
+		if tc.tty {
+			told = string(stdout) == outputCut
+		}
+		if err != nil || code != 3 || !told {
+			t.Errorf("%+v: exit %d, %v, told of the cut %v; want 3 and a notice about %v after the exit", tc, code, err, told, drainWait+outputDrainLimit)
+		}
+	}
+}
+
+// lastBytes keeps the end of what is written to it, as long as the cut's notice.
+type lastBytes []byte
+
+func (l *lastBytes) Write(p []byte) (int, error) {
+	b := append(*l, p...)
+	*l = append((*l)[:0:0], b[max(len(b)-len(outputCut), 0):]...)
+	return len(p), nil
+}
+
+// A session that takes nothing until long past the drain limit, a pager or a paused terminal, then gets every byte the
+// command wrote and its exit code, while a process left behind holds the output open.
+func TestAttachedExecWaitsForASessionThatPaused(t *testing.T) {
+	shortDrainLimit(t)
+	c := newRig(t).client(t)
+	// What the stream takes unread, and an end that waits in the pipe when the command exits.
+	const size = 4<<20 + 48<<10
+	s, err := c.Exec(ctxT(t), ExecRequest{Argv: []string{"sh", "-c", `trap "" HUP; sleep 15 & head -c "$0" /dev/zero; exit 3`, strconv.Itoa(size)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	go func() { _, _ = io.Copy(io.Discard, s.Stderr) }()
+	time.Sleep(drainWait + 4*outputDrainLimit + 2*time.Second)
+	got, _ := io.Copy(io.Discard, s.Stdout)
+	code, err := s.Wait()
+	if got != size || err != nil || code != 3 {
+		t.Fatalf("%d bytes, exit %d, %v; want all %d and 3", got, code, err, size)
+	}
+}
+
+func shortDrainLimit(t *testing.T) {
+	t.Helper()
+	orig := outputDrainLimit
+	outputDrainLimit = 300 * time.Millisecond
+	t.Cleanup(func() { outputDrainLimit = orig })
+}
+
 func TestDetachedExecGetsATerminalWhenAskedFor(t *testing.T) {
 	if _, err := os.Stat("/dev/ptmx"); err != nil {
 		t.Skip("no /dev/ptmx")

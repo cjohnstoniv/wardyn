@@ -184,7 +184,7 @@ export const credentials = {
   // power). 204; any other answer throws, so a token that is still live is
   // never reported revoked.
   async revokeToken(id: string): Promise<void> {
-    const res = await wfetch(`/tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const res = await wfetch(`/tokens/${encodeURIComponent(id)}`, { method: "DELETE", asPerson: true });
     if (!res.ok) throw new HttpError(res.status, await errText(res));
   },
 
@@ -192,7 +192,7 @@ export const credentials = {
   // `principal` resolves exactly as the secrets routes' ?owner= does — an
   // email, an OIDC subject, or the bare subject an inventory row names.
   async erase(principal: string): Promise<EraseResult> {
-    const res = await wfetch(`/people/${encodeURIComponent(principal)}/credentials`, { method: "DELETE" });
+    const res = await wfetch(`/people/${encodeURIComponent(principal)}/credentials`, { method: "DELETE", asPerson: true });
     if (!res.ok) {
       throw new HttpError(res.status, await errText(res));
     }

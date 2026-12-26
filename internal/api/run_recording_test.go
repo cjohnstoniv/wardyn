@@ -6,7 +6,9 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -111,5 +113,52 @@ func TestRecordingHold_NamesAnUnreadableSetting(t *testing.T) {
 	reason, msg = recordingHold(false, "ci", nil)
 	if reason != placement.ReasonRunnerRecordingOff || msg != runnerpool.RunnerRecordingOffMsg("ci") {
 		t.Errorf("known setting: = (%s, %q), want the pool's sentence", reason, msg)
+	}
+}
+
+// flakyRecorder is a runner whose capabilities cannot be read for the first fails reads, as a reconnecting
+// runner's cannot.
+type flakyRecorder struct {
+	runner.Runner
+	reads *int
+	fails int
+}
+
+func (f flakyRecorder) Capabilities(context.Context) (runner.Capabilities, error) {
+	if *f.reads++; *f.reads <= f.fails {
+		return runner.Capabilities{}, errors.New("reconnecting")
+	}
+	return runner.Capabilities{SessionRecording: true}, nil
+}
+
+// hangingCapabilities is a runner that answers no capabilities read: it returns when the read's context ends.
+type hangingCapabilities struct{ runner.Runner }
+
+func (hangingCapabilities) Capabilities(ctx context.Context) (runner.Capabilities, error) {
+	<-ctx.Done()
+	return runner.Capabilities{}, ctx.Err()
+}
+
+// TestAwaitTargetRecords: facts that come back are used; facts that never do stay unknown once the limit is over,
+// whether each read fails at once or hangs.
+func TestAwaitTargetRecords(t *testing.T) {
+	wait, limit := recordingFactsWait, recordingFactsLimit
+	t.Cleanup(func() { recordingFactsWait, recordingFactsLimit = wait, limit })
+	recordingFactsWait = time.Millisecond
+	for _, tc := range []struct {
+		name  string
+		rn    runner.Runner
+		limit time.Duration
+		known bool
+	}{
+		{"back after two reads", flakyRecorder{reads: new(int), fails: 2}, time.Minute, true},
+		{"never back", flakyRecorder{reads: new(int), fails: math.MaxInt}, 50 * time.Millisecond, false},
+		{"a read that hangs", hangingCapabilities{}, 50 * time.Millisecond, false},
+	} {
+		recordingFactsLimit = tc.limit
+		s := &Server{cfg: Config{Runner: tc.rn}}
+		if records, known := s.awaitTargetRecords(context.Background(), types.AgentRun{}); records != tc.known || known != tc.known {
+			t.Errorf("%s = records %v, known %v; want both %v", tc.name, records, known, tc.known)
+		}
 	}
 }

@@ -192,8 +192,18 @@ func SendGit(ctx context.Context, w io.Writer, sy *Syncer, c *ssh.Client, runID,
 		return err
 	}
 	if sent {
-		fmt.Fprintf(w, "git: %s at %s is already in the sandbox\n", branch, head[:12])
-		return nil
+		// The state is this computer's memory: the sandbox's directory or repository may be gone since.
+		held, err := sandboxGit(c, heldGitScript(sy.Opts.Remote, branch, head))
+		if err != nil {
+			return err
+		}
+		if held == "held" {
+			fmt.Fprintf(w, "git: %s at %s is already in the sandbox\n", branch, head[:12])
+			return nil
+		}
+		if branch, head, _, err = bundleCurrentBranch(ctx, root, tmp.Name(), nil, sy.Opts.OrgDeny); err != nil {
+			return err
+		}
 	}
 	remote := syncGitBundlePath(runID, "laptop")
 	if err := sy.UploadFile(tmp.Name(), remote); err != nil {
@@ -439,6 +449,7 @@ const sendGitIncomplete = ".git/wardyn-setup-incomplete"
 const (
 	gitDanglingLink = ".git in the synced directory is a link to something that does not exist; it is left as it is: remove it or point it at a repository"
 	gitUnfinished   = "this send did not finish setting up the repository in the synced directory; it is kept, and the next --git carries on with it if no other send has finished it"
+	gitStaged       = "the repository in the synced directory is not finished setting up and its index differs from HEAD, so it may hold staged changes and is left as it is: in the sandbox, check git status, keep what you want, run git reset, then send with --git again"
 	gitTooOld       = "the sandbox's git is older than 2.29 and cannot hold SHA-256 history; update git in the sandbox image, or send from a SHA-1 repository"
 	gitPullNothing  = "the repository in the synced directory is not finished and has no commits to bring back; send with --git to finish it"
 )
@@ -467,6 +478,10 @@ const (
 // built only if there is none (and HEAD has a commit to build it from).
 // A send that took <branch> for the sandbox's reads HEAD again first and
 // fails if it moved: a newer send writes HEAD, then <branch>.
+// Otherwise, before HEAD or a branch is written, an index that differs from
+// HEAD ends the send: it may hold staged work, which idx would drop. A send
+// cut after it moved the branch leaves such an index too; git reset in the
+// sandbox clears both.
 // HEAD is otherwise written only when it is on another branch; if that branch
 // got a commit meanwhile, HEAD goes back to it with its index, and the send
 // fails: the next one finds the commit as the sandbox's work. A send that
@@ -511,7 +526,8 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"s= && if { h=$(git rev-parse -q --verify 'HEAD^{commit}') && { ! git merge-base --is-ancestor \"$h\" \"$t\" || ! git symbolic-ref -q HEAD >/dev/null; }; } || " +
 		"{ p=$(git symbolic-ref -q HEAD) && [ \"$p\" != " + ref + " ] && o=$(git rev-parse -q --verify " + ref + ") && ! git merge-base --is-ancestor \"$o\" \"$t\" && s=$p; }; then " +
 		"{ [ -z \"$s\" ] || [ \"$(git symbolic-ref -q HEAD)\" = \"$s\" ]; } && git update-ref " + laptop + " \"$t\" && { [ -e .git/index ] || [ -z \"$h\" ] || idx; } && out=existing; " +
-		"else p=$(git symbolic-ref -q HEAD) && { [ \"$p\" = " + ref + " ] || { git symbolic-ref HEAD " + ref + " && " +
+		"else if [ -e .git/index ] && ! git diff --cached --quiet --ignore-submodules=none; then echo " + cliutil.ShellQuote(gitStaged) + " >&2; exit 1; fi; " +
+		"p=$(git symbolic-ref -q HEAD) && { [ \"$p\" = " + ref + " ] || { git symbolic-ref HEAD " + ref + " && " +
 		"{ [ \"$(git rev-parse -q --verify \"$p\" || :)\" = \"$h\" ] || { git symbolic-ref HEAD \"$p\" && idx; false; }; }; }; } && " +
 		"o=$(git rev-parse -q --verify " + ref + " || :) && " +
 		"{ [ -z \"$o\" ] || git merge-base --is-ancestor \"$o\" \"$t\"; } && git update-ref " + ref + " \"$t\" \"$o\" && " +
@@ -519,6 +535,14 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"{ rmdir " + m + " 2>/dev/null || [ ! -d " + m + " ]; }; then echo \"$out\"; " +
 		"else echo " + cliutil.ShellQuote(gitUnfinished) + " >&2; exit 1; fi; " +
 		"else " + check + "git fetch -q --no-tags " + b + " " + cliutil.ShellQuote("+refs/heads/"+branch+":refs/remotes/laptop/"+branch) + "; echo existing; fi; rm -f " + b
+}
+
+// heldGitScript prints "held" when the repository in dir is set up and still has commit on branch, or on its ref for
+// the laptop's branch, and nothing otherwise.
+func heldGitScript(dir, branch, commit string) string {
+	// A repository a send has not finished setting up is not held: the next send carries on with it.
+	return "cd " + cliutil.ShellQuote(dir) + " 2>/dev/null && { [ -L .git ] || [ ! -d " + cliutil.ShellQuote(sendGitIncomplete) + " ]; } && for r in " + cliutil.ShellQuote("refs/heads/"+branch) + " " + cliutil.ShellQuote("refs/remotes/laptop/"+branch) +
+		"; do git --git-dir=.git merge-base --is-ancestor " + cliutil.ShellQuote(commit) + " \"$r\" 2>/dev/null && { echo held; break; }; done; :"
 }
 
 // pullGitScript is the sandbox side of PullCommits: it bundles the commits on
@@ -570,11 +594,67 @@ func PullCommits(ctx context.Context, w io.Writer, sy *Syncer, c *ssh.Client, ru
 		return err
 	}
 	branch := reviewBranch(runID)
-	if _, err := laptopGit(ctx, root, pullCommitsFetch(tmp.Name(), branch)...); err != nil {
+	old, tip, kept, err := keepDivergedTip(ctx, root, tmp.Name(), branch)
+	if err != nil {
 		return err
+	}
+	if err := publishReviewTip(ctx, root, tmp.Name(), branch, old, tip); err != nil {
+		return err
+	}
+	if kept != "" {
+		fmt.Fprintf(w, "git: the old tip of %s is not in the sandbox's history; it is kept on the branch %s\n", branch, kept)
 	}
 	fmt.Fprintf(w, "git: fetched %s commit(s) from the sandbox into the branch %s; review it with 'git log %s'. Your working tree is unchanged\n", Shown(out), branch, branch)
 	return nil
+}
+
+// keepDivergedTip fetches the bundle's objects and, when its head does not contain branch's tip, keeps that tip on a
+// branch of its own, so publishReviewTip never drops a commit made on the review branch here. It returns the tip branch
+// has ("" when there is no branch), the bundle's head, and the name the old tip is kept under ("" when it needs none).
+func keepDivergedTip(ctx context.Context, root, bundle, branch string) (old, tip, kept string, err error) {
+	// for-each-ref, unlike rev-parse --verify, tells a missing branch (no output) from a failed read.
+	if old, err = laptopGit(ctx, root, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch); err != nil {
+		return "", "", "", err
+	}
+	if _, err = laptopGit(ctx, root, pullCommitsFetch(bundle, "HEAD")...); err != nil { // the objects, no ref
+		return "", "", "", err
+	}
+	heads, err := laptopGit(ctx, root, "bundle", "list-heads", bundle, "HEAD")
+	if err != nil {
+		return "", "", "", err
+	}
+	tip, _, _ = strings.Cut(heads, " ")
+	contains := func(of, commit string) bool {
+		_, err := laptopGit(ctx, root, "merge-base", "--is-ancestor", commit, of)
+		return err == nil
+	}
+	if old == "" || contains(tip, old) {
+		return old, tip, "", nil
+	}
+	// A kept branch is only ever created, never moved: one of that name may hold commits of its own.
+	for i := 1; ; i++ {
+		kept = branch + "-kept-" + old[:12]
+		if i > 1 {
+			kept += fmt.Sprintf("-%d", i)
+		}
+		if _, err = laptopGit(ctx, root, "update-ref", "refs/heads/"+kept, old, ""); err == nil || contains("refs/heads/"+kept, old) {
+			return old, tip, kept, nil
+		}
+		if i == maxConflictCopies {
+			return "", "", "", err
+		}
+	}
+}
+
+// publishReviewTip moves branch to tip, only while it is still at old ("": still not there).
+func publishReviewTip(ctx context.Context, root, bundle, branch, old, tip string) error {
+	ref := "refs/heads/" + branch
+	// update-ref would move a checked-out branch under its work tree. git's fetch refuses one, also on a dry run.
+	if _, err := laptopGit(ctx, root, "fetch", "--dry-run", "-q", "--no-tags", "--no-recurse-submodules", bundle, "+HEAD:"+ref); err != nil {
+		return err
+	}
+	_, err := laptopGit(ctx, root, "update-ref", ref, tip, old)
+	return err
 }
 
 // bundleHash is the object format a bundle's header names: sha256 when it has the object-format capability, SHA-1
@@ -671,10 +751,10 @@ func (sy *Syncer) DownloadFile(src, dst string) error {
 // id, so two runs synced into one repository whose ids start alike never write to the same branch.
 func reviewBranch(runID string) string { return "wardyn/sync-" + runID }
 
-// pullCommitsFetch is the laptop fetch of a sandbox bundle into branch: every
+// pullCommitsFetch is a laptop fetch of a sandbox bundle's refspec: every
 // object checked, no tags, and no submodule the bundle names fetched.
-func pullCommitsFetch(bundle, branch string) []string {
-	return []string{"-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-recurse-submodules", bundle, "+HEAD:refs/heads/" + branch}
+func pullCommitsFetch(bundle, refspec string) []string {
+	return []string{"-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-recurse-submodules", bundle, refspec}
 }
 
 // stderrCap bounds the gateway's stderr kept for an error message; the rest is read and dropped.

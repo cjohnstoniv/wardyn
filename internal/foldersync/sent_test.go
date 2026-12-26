@@ -485,3 +485,157 @@ func TestAdoptState_TakesOverOnlyItsOwnPair(t *testing.T) {
 		t.Error("an unreadable earlier state was ignored")
 	}
 }
+
+// editOnOpen runs edit just before each of the client's file opens, with the count of opens so far.
+type editOnOpen struct {
+	net.Conn
+	opens atomic.Int32
+	edit  func(n int32)
+}
+
+func (c *editOnOpen) Write(b []byte) (int, error) {
+	const openRequest = 3 // SSH_FXP_OPEN, after the packet's four-byte length
+	if len(b) > 4 && b[4] == openRequest {
+		c.edit(c.opens.Add(1))
+	}
+	return c.Conn.Write(b)
+}
+
+// A sandbox file that reads shorter than listed is read again, one that was only appended to is installed,
+// and one rewritten under every read never is. A read that is thrown away leaves the pass budget whole.
+func TestSync_AFileChangingDuringAPull(t *testing.T) {
+	const full = "the whole rewritten file"
+	line := "log line\n"
+	for _, tc := range []struct {
+		name   string
+		budget int64                // 0: the default
+		listed string               // the sandbox's content as the walk lists it
+		edit   func(n int32) string // the sandbox's content as open n finds it; "": left as it is
+		want   string               // the laptop's content after the pass
+		opens  int32                // the opens expected; 0: not checked
+	}{
+		{"settles", 0, full + " (walked)", func(n int32) string {
+			return map[int32]string{1: "the", 2: full}[n]
+		}, full, 0},
+		{"settles with budget for one read", int64(len(full)) + 10, full + " (walked)", func(n int32) string {
+			return map[int32]string{1: full[:len(full)-1], 2: full}[n]
+		}, full, 0},
+		{"only appended to", 0, line, func(n int32) string { return strings.Repeat(line, int(n)+1) }, line + line, 0},
+		{"keeps changing", 0, full + " (walked)", func(n int32) string {
+			return strings.Repeat(string(rune('a'+n)), 10+int(n))
+		}, "first", 0},
+		{"keeps changing past the budget for discarded reads", 40, full + " (walked)", func(n int32) string {
+			return strings.Repeat(string(rune('a'+n)), 31-int(n))
+		}, "first", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sy, box, root := pipeSyncer(t, true)
+			putSyncFile(t, filepath.Join(root, "a.txt"), "first", 0o644)
+			pass(t, sy)
+			if tc.budget != 0 {
+				sy.Opts.MaxPullBytes = tc.budget
+			}
+			near, far := net.Pipe()
+			srv, err := sftp.NewServer(far)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.Serve() }()
+			b := filepath.Join(box, "a.txt")
+			putSyncFile(t, b, tc.listed, 0o644)
+			c := &editOnOpen{Conn: near, edit: func(n int32) {
+				if body := tc.edit(n); body != "" {
+					putSyncFile(t, b, body, 0o644)
+				}
+			}}
+			if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sy.Client.Close() })
+			rep := pass(t, sy)
+			if got := getSyncFile(t, filepath.Join(root, "a.txt")); got != tc.want {
+				t.Errorf("laptop = %q, want %q (report %+v)", got, tc.want, rep)
+			}
+			if pulled := tc.want != "first"; pulled != slices.Equal(rep.Pulled, []string{"a.txt"}) || pulled != (len(rep.Refused) == 0) {
+				t.Errorf("report = %+v", rep)
+			}
+			if got := c.opens.Load(); tc.opens != 0 && got != tc.opens {
+				t.Errorf("%d opens, want %d", got, tc.opens)
+			}
+			// What was recorded is what was installed: a sandbox no one edited again has nothing more to bring.
+			if strings.HasPrefix(tc.name, "settles") {
+				if again := pass(t, sy); !again.Empty() {
+					t.Errorf("a second pass = %+v", again)
+				}
+			}
+		})
+	}
+}
+
+// editOnStat runs edit once, just before the client's first lstat after it opened a file.
+type editOnStat struct {
+	net.Conn
+	opened, done atomic.Bool
+	edit         func()
+}
+
+func (c *editOnStat) Write(b []byte) (int, error) {
+	const openRequest, lstatRequest = 3, 7 // SSH_FXP_OPEN and SSH_FXP_LSTAT
+	if len(b) > 4 {
+		if b[4] == openRequest {
+			c.opened.Store(true)
+		}
+		if b[4] == lstatRequest && c.opened.Load() && c.done.CompareAndSwap(false, true) {
+			c.edit()
+		}
+	}
+	return c.Conn.Write(b)
+}
+
+// A file appended to after it was read to its end is not counted as brought back whole: what was read is
+// installed and the file is listed, and one that read as empty is read again rather than installed.
+func TestSync_AFileGrowingAfterItWasRead(t *testing.T) {
+	const tail = "the result\n"
+	for _, tc := range []struct {
+		name, listed, want string
+		runner, short      bool
+	}{
+		{"a part was read", "a log line\n", "a log line\n", false, true},
+		{"a part was read, on a runner pass", "a log line\n", "a log line\n", true, true},
+		{"nothing was read", "", tail, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sy, box, root := pipeSyncer(t, true)
+			sy.Opts.RunnerPass = tc.runner
+			putSyncFile(t, filepath.Join(root, "a.txt"), "first", 0o644)
+			pass(t, sy)
+			near, far := net.Pipe()
+			srv, err := sftp.NewServer(far)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.Serve() }()
+			b := filepath.Join(box, "a.txt")
+			putSyncFile(t, b, tc.listed, 0o644)
+			c := &editOnStat{Conn: near, edit: func() { putSyncFile(t, b, tc.listed+tail, 0o644) }}
+			if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sy.Client.Close() })
+			rep := pass(t, sy)
+			if got := getSyncFile(t, filepath.Join(root, "a.txt")); got != tc.want {
+				t.Errorf("laptop = %q, want %q (report %+v)", got, tc.want, rep)
+			}
+			if listed := len(rep.Refused) == 1; listed != tc.short {
+				t.Errorf("refused = %+v, want listed %v", rep.Refused, tc.short)
+			}
+			if owed := rep.Unsynced == 1 && rep.NotPreserved != ""; owed != (tc.short && tc.runner) {
+				t.Errorf("unsynced %d, not preserved %q", rep.Unsynced, rep.NotPreserved)
+			}
+			pass(t, sy)
+			if got := getSyncFile(t, filepath.Join(root, "a.txt")); got != tc.listed+tail {
+				t.Errorf("laptop after the next pass = %q, want %q", got, tc.listed+tail)
+			}
+		})
+	}
+}

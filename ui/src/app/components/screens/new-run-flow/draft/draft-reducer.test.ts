@@ -97,6 +97,16 @@ describe("draftReducer (U3)", () => {
     expect(isDirty(second)).toBe(true);
   });
 
+  it("commitDoc drops the Files drive size, typed or filled, so the document's stands", () => {
+    const typed = draftReducer(initialDraft("alice"), {
+      type: "guided",
+      patch: { mainDriveText: "7", mainDriveUnit: "GiB", mainDriveEdit: true, mainDriveFill: "7", mainDriveClampNote: "cut" },
+    });
+    const { guided } = draftReducer(typed, { type: "commitDoc", intent: { resources: { disk_mib: 4096 } } });
+    expect(guided).toMatchObject({ mainDriveText: "" });
+    expect([guided.mainDriveUnit, guided.mainDriveEdit, guided.mainDriveFill, guided.mainDriveClampNote]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
   it("commitDoc makes the committed CPU and memory the person's, so leaving macOS takes neither back", () => {
     const filled = draftReducer(seeded(), { type: "guided", patch: { macosFill: { cpu_millis: 4000, memory_mib: 8192 } } });
     expect(draftReducer(filled, { type: "commitDoc", intent: LOADED }).guided.macosFill).toBeUndefined();

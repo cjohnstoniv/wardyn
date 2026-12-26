@@ -188,6 +188,31 @@ func TestGuestMode_ReadyFileOnlyAfterProbeAccepted(t *testing.T) {
 	}
 }
 
+// A failed ready-file write is tried again without another batch.
+func TestGuestMode_ReadyFileWriteIsRetried(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	ready := filepath.Join(dir, "delivered")
+	const probe = "wardyn-sensor-probe-retry"
+	r := &guestReady{path: ready, probe: probe}
+	ev, ok := guestMapper{inner: &gatedMapper{inner: groundtruth.NewMapper(nil), allowUnmapped: true}}.
+		MapLine([]byte(guestExecLine("/bin/sh", "-c ': "+probe+"'")))
+	if !ok {
+		t.Fatal("the probe line did not map")
+	}
+	r.accepted([]types.AuditEvent{ev}) // the directory is missing, so this write fails
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * guestReadyRetry); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("no ready file after the write could succeed")
+		}
+	}
+}
+
 func TestGuestMode_NoRedirects(t *testing.T) {
 	var second atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { second.Add(1) }))

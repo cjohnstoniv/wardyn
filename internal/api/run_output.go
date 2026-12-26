@@ -434,7 +434,9 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 		if len(out) > limit {
 			out, truncated = out[len(out)-limit:], true
 		}
-		s.auditRunOutputRead(r, run, row.Source)
+		if !s.auditRunOutputRead(w, r, run, row.Source) {
+			return
+		}
 		s.writeRunOutput(w, r, id, runOutputResponse{
 			Output: string(out), Truncated: truncated, Complete: true, Source: row.Source, Incomplete: row.Incomplete,
 			CaptureGap: row.CaptureGap, MaskScope: row.MaskScope, CapturedAt: row.CapturedAt, Flushed: runOutputFlushed(row),
@@ -519,18 +521,29 @@ func runOutputFlushed(row store.RunOutput) bool {
 // auditRunOutputRead is an operator's read of another person's terminal text through a run's output: the
 // pane snapshot or the output recovered from the recording, which recordingReader alone is served. It is
 // audited as a replay of the recording is (recordingAuthorizer); the owner's own read, and the command output
-// of any run, write none.
-func (s *Server) auditRunOutputRead(r *http.Request, run types.AgentRun, source string) {
+// of any run, write none. ok is false once a read whose row was neither written nor spooled is answered 503:
+// none of the text may be sent without its receipt.
+func (s *Server) auditRunOutputRead(w http.ResponseWriter, r *http.Request, run types.AgentRun, source string) (ok bool) {
 	if source != paneSnapshotSource && source != recordingOutputSource {
-		return
+		return true
 	}
 	if !s.isOperator(r.Context()) || run.CreatedBy == principalFromRequest(r) {
-		return
+		return true
 	}
 	actorType, actor := actorFromRequest(r)
-	s.recordAudit(r.Context(), s.auditEvent(&run.ID, actorType, actor, auditRunOutputRead, run.ID.String(), "success",
-		mustJSON(map[string]string{"source": source})))
+	if !s.recordAuditDurably(r.Context(), s.auditEvent(&run.ID, actorType, actor, auditRunOutputRead, run.ID.String(), "success",
+		mustJSON(map[string]string{"source": source}))) {
+		slog.ErrorContext(r.Context(), "wardyn: run output read receipt not recorded; output withheld", slog.String("run", run.ID.String()))
+		w.Header().Set("Retry-After", "30")
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, runOutputReceiptFailedMsg)
+		return false
+	}
+	return true
 }
+
+// runOutputReceiptFailedMsg is the 503 a read of another person's terminal text gets when its receipt could not be
+// put on record.
+const runOutputReceiptFailedMsg = "Wardyn could not record this read in the audit log, so the output was not sent. Try again in a minute."
 
 // portalReadsOwnCommandOutput is whether a delegated request reads the command output of a non-interactive run
 // that the request's own issuer-portal person created.

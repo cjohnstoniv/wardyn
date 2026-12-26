@@ -12,6 +12,7 @@ import { Chip } from "../app/components/wardyn/primitives";
 import { DesktopWatermark, WatermarkControl } from "../app/components/wardyn/desktop-watermark";
 import { originWS } from "../app/lib/base-path";
 import { DESKTOP } from "../app/components/wardyn/copy/desktop";
+import { isMacPlatform } from "../app/components/attach-terminal-clipboard";
 import { isEscapeChord, keysymOf } from "./keysym";
 import { RfbClient, type RfbDisplay } from "./rfb";
 
@@ -421,6 +422,13 @@ function inputHandlers(canvas: React.RefObject<HTMLCanvasElement | null>, client
       if (e.key === "AltGraph" && ctrl !== undefined && e.timeStamp - ctrlDown.at < ALTGR_CTRL_MS) {
         pressed.delete("ControlLeft");
         client.current?.key(ctrl, false);
+      }
+      // On a Mac, Option picks the character (@ on several layouts): let Alt go, or the desktop gets an Alt chord.
+      if (e.altKey && !e.ctrlKey && !e.metaKey && [...e.key].length === 1 && isMacPlatform()) {
+        for (const code of ["AltLeft", "AltRight"]) {
+          const alt = pressed.get(code);
+          if (alt !== undefined && pressed.delete(code)) client.current?.key(alt, false);
+        }
       }
       pressed.set(e.code, sym);
       client.current?.key(sym, true);

@@ -264,11 +264,15 @@ export function AuditScreen() {
   const eventsQuery = useQuery(
     {
       queryKey: ["audit", runFilter, "events"],
-      queryFn: () => (runFilter ? api.listAudit(runFilter, { newest: true }) : api.listAudit(undefined)),
+      // Held beside the rows: the query's sharing of equal data would drop a property set on the array itself.
+      queryFn: async () => {
+        const rows = await (runFilter ? api.listAudit(runFilter, { newest: true }) : api.listAudit(undefined));
+        return { rows, truncated: !!rows.truncated };
+      },
     },
     queryClient,
   );
-  const events = eventsQuery.data ?? NO_EVENTS;
+  const events = eventsQuery.data?.rows ?? NO_EVENTS;
   const status: "loading" | "error" | "ready" = eventsQuery.data ? "ready" : eventsQuery.isError ? "error" : "loading";
   // The kernel sensor's health rides along with the audit refresh: "unavailable" and "degraded" are the ABSENCE
   // of events, so an event list structurally cannot show them — a dead sensor reads exactly like a quiet one.
@@ -289,7 +293,7 @@ export function AuditScreen() {
   }, []);
   const { data: eventsData, dataUpdatedAt } = eventsQuery;
   React.useEffect(() => {
-    if (eventsData) dropAbsentKind(eventsData);
+    if (eventsData) dropAbsentKind(eventsData.rows);
   }, [eventsData, dataUpdatedAt, dropAbsentKind]);
 
   // Whether the LAST read actually answered. `status` cannot carry this: the
@@ -478,8 +482,9 @@ export function AuditScreen() {
           was cut off too. Only the real page cap is stated — no invented
           retention/pruning numbers. Both branches ask for LIST_LIMIT and the
           server honors it (its own max), so one cap covers both. */}
+      {/* The server says when rows were left out: a run with exactly a page of events has none. */}
       {status === "ready" && (
-        <TruncatedNote count={events.length} cap={LIST_LIMIT}>
+        <TruncatedNote count={eventsQuery.data?.truncated ? LIST_LIMIT : 0} cap={LIST_LIMIT}>
           {runFilter
             ? `Showing the newest ${LIST_LIMIT} events for this run (truncated) — its earliest events are not shown here.`
             : `Showing the newest ${LIST_LIMIT} events. Older events aren't shown here. Filter by a run to see that run's own trail.`}

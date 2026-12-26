@@ -521,6 +521,7 @@ _confirm_host_stop() {
 # ── up ───────────────────────────────────────────────────────────────────
 
 cmd_up() {
+  wardyn_setup_lock
   cmd_doctor
 
   # Target the host-native `wardyn` the image also builds, for host-side proxy
@@ -835,7 +836,7 @@ cmd_up() {
     log "  Ready — launch a governed run:"
     log "    ${_cli} run --agent claude-code --image ubuntu:24.04 --task-mode exec --task 'echo hi' --policy-file examples/policies/sandbox.yaml --wait"
   else
-    open_url "${_url}"
+    open_url "${_url}" 9>&-  # a browser it starts must not keep the setup lock
     _mode=""
     if [ -z "$(env_get "${ENV_FILE}" WARDYN_OIDC_ISSUER)" ]; then
       case "$(env_get "${ENV_FILE}" WARDYN_LOCAL_MODE | tr '[:upper:]' '[:lower:]')" in

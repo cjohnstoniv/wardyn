@@ -221,6 +221,7 @@ type WorkloadStore interface {
 	WorkloadHoldsRun(ctx context.Context, owner, name string, runID uuid.UUID) (held, deferred bool, err error)
 	DropWorkloadRunEndIfHeld(ctx context.Context, owner, name string, runID uuid.UUID) (held, due bool, err error)
 	RecordWorkloadRefusal(ctx context.Context, id, claim uuid.UUID, r WorkloadRefusal) error
+	RefuseUnclaimedLaunch(ctx context.Context, id uuid.UUID, r WorkloadRefusal) (bool, error)
 	RefuseRecordedLaunch(ctx context.Context, l WorkloadLaunch, refusal WorkloadRefusal) (bool, error)
 	RestartWorkload(ctx context.Context, id uuid.UUID, by ServiceRequester) (Workload, error)
 	SetWorkloadStatusPushed(ctx context.Context, id uuid.UUID, hash string) error
@@ -609,6 +610,23 @@ func (s PG) RecordWorkloadRefusal(ctx context.Context, id, claim uuid.UUID, r Wo
 	return ErrNotFound
 }
 
+// RefuseUnclaimedLaunch stores why the launch of the generation r names, which nobody claimed, was refused, and
+// reports whether it did: only while that generation is the workload's current spec and has no run. It takes no
+// claim, so an apply beside it still launches, and leaves one in flight alone: that launch's own run or refusal
+// replaces r, and r stands when its replica died.
+func (s PG) RefuseUnclaimedLaunch(ctx context.Context, id uuid.UUID, r WorkloadRefusal) (bool, error) {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return false, fmt.Errorf("store: encode workload refusal: %w", err)
+	}
+	tag, err := s.Pool.Exec(ctx, `
+		UPDATE workloads SET last_refusal = $3 WHERE id = $1 AND generation = $2 AND current_generation < generation`, id, r.Generation, b)
+	if err != nil {
+		return false, fmt.Errorf("store: record workload refusal: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // ServiceRequester is the sponsorship of service identity Service through which Person asked for a write, held
 // since Since. The zero value fences nothing.
 type ServiceRequester struct {
@@ -855,8 +873,9 @@ func (s PG) RestoreWorkloadRun(ctx context.Context, e WorkloadRunEnd, refusal Wo
 			e.AfterRunID = nil
 			return oweWorkloadRunEnd(ctx, q, e)
 		}
-		_, err = q.Exec(ctx, `UPDATE workloads SET current_run_id = $2, current_generation = 0, last_refusal = $3 WHERE current_run_id = $1`,
-			*e.AfterRunID, e.RunID, b)
+		// A refusal already stored is newer than this wait (recording a run clears it), so it stays.
+		_, err = q.Exec(ctx, `UPDATE workloads SET current_run_id = $2, current_generation = 0, last_refusal = COALESCE(last_refusal, $3)
+			WHERE current_run_id = $1`, *e.AfterRunID, e.RunID, b)
 		restored = err == nil
 		return err
 	})

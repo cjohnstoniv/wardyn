@@ -485,7 +485,7 @@ func applyElevationChange(s *Server, r *http.Request, q store.Querier, ch types.
 }
 
 // auditElevationEnd writes governance.elevation.expire for an elevation row that has ended, with the
-// approval that wrote it when known (a nil by is an expiry whose approval could not be read).
+// approval that wrote it when known (a nil by is an expiry with no approval to name).
 func (s *Server) auditElevationEnd(ctx context.Context, m types.GovernanceMembership, by *types.GovernanceChange) {
 	s.recordAudit(ctx, s.elevationEndEvent(m, by))
 }
@@ -504,32 +504,48 @@ func (s *Server) elevationEndEvent(m types.GovernanceMembership, by *types.Gover
 	return s.auditEvent(nil, types.ActorSystem, "wardynd", "governance.elevation.expire", m.ID.String(), "success", mustJSON(data))
 }
 
+// elevationApprovalReads is how many times an ended elevation's approval is read before its expiry is written
+// without it: the row is deleted with the event, so no later sweep can add what this one missed.
+const elevationApprovalReads = 3
+
 // elevationApproval is the approval that wrote an ended elevation: the change its row names, else (a row written
-// before the row named one) the latest applied change at its person and unit. A change that cannot be read is
-// logged and leaves the event without one.
+// before the row named one) the latest applied change at its person and unit. A named change that cannot be read
+// is logged and answered with its id alone, so the event still names it (without a ticket).
 func (s *Server) elevationApproval(ctx context.Context, m store.ExpiredMembership) *types.GovernanceChange {
-	if m.ChangeID != nil {
-		ch, err := s.cfg.Store.GetGovernanceChange(ctx, *m.ChangeID)
-		if err != nil {
-			slog.WarnContext(ctx, "wardynd: read the approval of an ended elevation", slog.Any("err", err))
-			return nil
-		}
-		return &ch
-	}
 	var by *types.GovernanceChange
-	key := membershipKey(m.UnitID, m.SubjectType, m.Subject)
-	if err := s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) (err error) {
-		by, err = store.LastAppliedGovernanceChangeQ(ctx, q, types.GovernanceTargetElevation, key)
-		return err
-	}); err != nil {
-		slog.WarnContext(ctx, "wardynd: read the approval of an ended elevation", slog.Any("err", err))
+	var err error
+	for range elevationApprovalReads {
+		if by, err = s.readElevationApproval(ctx, m); err == nil {
+			return by
+		}
+	}
+	slog.WarnContext(ctx, "wardynd: read the approval of an ended elevation", slog.Any("err", err))
+	if m.ChangeID != nil {
+		return &types.GovernanceChange{ID: *m.ChangeID}
 	}
 	return by
 }
 
+// readElevationApproval is one read of elevationApproval's change.
+func (s *Server) readElevationApproval(ctx context.Context, m store.ExpiredMembership) (by *types.GovernanceChange, err error) {
+	if m.ChangeID != nil {
+		ch, err := s.cfg.Store.GetGovernanceChange(ctx, *m.ChangeID)
+		if err != nil {
+			return nil, err
+		}
+		return &ch, nil
+	}
+	key := membershipKey(m.UnitID, m.SubjectType, m.Subject)
+	err = s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) (err error) {
+		by, err = store.LastAppliedGovernanceChangeQ(ctx, q, types.GovernanceTargetElevation, key)
+		return err
+	})
+	return by, err
+}
+
 // elevationView is an elevation's own fields of a request view: the unit, the duration and, once
-// applied, the membership's end, or noEnd when a unit admin's write made it permanent. Only a membership that
-// is gone leaves neither; a failed read is err, so an unreadable membership never reads as an ended elevation.
+// applied, the membership's end, or noEnd when a unit admin's write made it permanent. A membership that is
+// gone, or that another approval wrote, leaves neither; a failed read is err, so an unreadable membership never reads as an ended elevation.
 func elevationView(s *Server, ctx context.Context, ch types.GovernanceChange) (requestFields, error) {
 	var p elevationPayload
 	if json.Unmarshal(ch.Payload, &p) != nil {
@@ -540,11 +556,12 @@ func elevationView(s *Server, ctx context.Context, ch types.GovernanceChange) (r
 		return f, nil
 	}
 	err := s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) error {
-		m, err := store.GetGovernanceMembershipByKeyQ(ctx, q, p.UnitID, string(types.CapabilitySubjectUser), p.Subject, false)
+		m, err := store.GetMembershipWithChangeQ(ctx, q, p.UnitID, string(types.CapabilitySubjectUser), p.Subject)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
-		if err == nil {
+		// A row with no recorded change (written before one was kept) still answers for the request.
+		if err == nil && (m.ChangeID == nil || *m.ChangeID == ch.ID) {
 			f.endsAt, f.noEnd = m.ExpiresAt, m.ExpiresAt == nil
 		}
 		return err

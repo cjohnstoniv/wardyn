@@ -10,21 +10,25 @@
 
 import * as React from "react";
 import { Check } from "lucide-react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { toast } from "../../../../lib/account-toasts";
 import { waitEnded } from "../../../../lib/api/core";
 import { isKillStartedRefusal } from "../../../../lib/api/kill-started";
 import { runs } from "../../../../lib/api/runs";
 import { getErrorMessage } from "../../../../lib/format";
 import { runHeadline } from "../../../../lib/types/runs";
+import { useGuardedNavClick } from "../../../../lib/use-unsaved-guard";
 import { Button, buttonVariants } from "../../../ui/button";
 import { NR_LAUNCH, NR_LAUNCH_STALE } from "../../../wardyn/copy/new-run/launch";
+import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { KillRunDialog } from "../../../wardyn/kill-run-dialog";
 import { Chip, RunStateBadge } from "../../../wardyn/primitives";
 import { ErrorState } from "../../../wardyn/states";
 import { Refusal } from "../../../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../../../wardyn/copy/refusal";
 import { useRequestIdentity } from "../../../wardyn/operator-context";
+import { newRunHref } from "../draft/new-run-url";
+import { isDirty } from "../draft/draft-reducer";
 import { useNewRunDispatch, useNewRunDraft, type LaunchedState, type NewRunScreenProps } from "../new-run-route";
 import { givesUp, placeInLine, waitingBody, waitingSince, type LaunchedRun } from "./launched-model";
 import { useLaunchedRun } from "./use-launched-run";
@@ -40,11 +44,11 @@ function createdFor(state: unknown, principal: string, runId: string): LaunchedR
   return s?.created?.id === runId && s.owner === principal ? (s.created as LaunchedRun) : undefined;
 }
 
-export function LaunchedScreen({ location, go }: NewRunScreenProps) {
-  return location.screen === "launched" ? <Launched runId={location.runId} startAnother={() => go({ screen: "start" })} /> : null;
+export function LaunchedScreen({ location, go, draftFrom }: NewRunScreenProps) {
+  return location.screen === "launched" ? <Launched runId={location.runId} draftFrom={draftFrom} startAnother={() => go({ screen: "start" })} /> : null;
 }
 
-function Launched({ runId, startAnother }: { runId: string; startAnother: () => void }) {
+function Launched({ runId, draftFrom, startAnother }: { runId: string; draftFrom: NewRunScreenProps["draftFrom"]; startAnother: () => void }) {
   const { principal } = useRequestIdentity();
   const router = useLocation();
   const created = React.useMemo(() => createdFor(router.state, principal, runId), [router.state, principal, runId]);
@@ -58,11 +62,13 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
   // a cancel that said nothing was set up into an End run under the press.
   const [killNotStarted, setKillNotStarted] = React.useState(false);
 
-  // The create is done with the draft: what was typed does not come back.
+  // The create is done with the draft: what was typed does not come back. A draft edited while the create was out is
+  // not the one that launched, so it stays.
   const owner = draft.owner;
+  const keepDraft = !!(router.state as Partial<LaunchedState> | null)?.keepDraft;
   React.useEffect(() => {
-    dispatch({ type: "reset", owner });
-  }, [dispatch, owner]);
+    if (!keepDraft) dispatch({ type: "reset", owner });
+  }, [dispatch, owner, keepDraft]);
 
   const loaded = run?.id === runId;
   const waiting = run?.state === "QUEUED";
@@ -79,6 +85,19 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
     wasWaiting.current = waiting;
   }, [waiting]);
 
+  // A pool wait's sentence is the create's last warning. The run page says why it waits in its own panel, so
+  // carrying the create's copy there would show a second sentence that can differ once the wait has changed.
+  const carried = created?.warnings ?? [];
+  const launchWarnings = created?.state === "QUEUED" && created.queue && !scheduledWait(created) ? carried.slice(0, -1) : carried;
+  // A kept draft goes with New Run, so every way out of this screen asks first, and one way leads back to it.
+  const navigate = useNavigate();
+  const leaveClick = useGuardedNavClick((to) => void navigate(to, { state: { launchWarnings } }));
+  const backToDraft = keepDraft && isDirty(draft) && (
+    <Link to={newRunHref({ screen: "review", view: "pretty" }, draftFrom)} className={buttonVariants({ variant: "outline", size: "sm" })}>
+      {NR_SHARED.REVIEW_RUN}
+    </Link>
+  );
+
   // The server answered and has no such run: nothing to retry, so say so and leave through Runs.
   if (run === null) {
     return (
@@ -94,7 +113,8 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
             { label: REFUSAL.CAN_CHANGE, value: RUN_NOT_FOUND.CAN_CHANGE },
           ]}
         >
-          <Link to="/runs" className={buttonVariants({ size: "sm" })}>
+          {backToDraft}
+          <Link to="/runs" onClick={leaveClick("/runs")} className={buttonVariants({ size: "sm" })}>
             {RUN_NOT_FOUND.CTA}
           </Link>
         </Refusal>
@@ -120,10 +140,6 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
   const body = scheduled
     ? undefined
     : waiting ? queue && waitingBody(queue.reason, pool, queue.limit_sentence) : starting ? NR_LAUNCH.STARTING_BODY : undefined;
-  // A pool wait's sentence is the create's last warning. The run page says why it waits in its own panel, so
-  // carrying the create's copy there would show a second sentence that can differ once the wait has changed.
-  const carried = created?.warnings ?? [];
-  const launchWarnings = created?.state === "QUEUED" && created.queue && !scheduledWait(created) ? carried.slice(0, -1) : carried;
   // notStarted is the confirm's own mode when it was opened: a cancel that said nothing was set up asks the server to
   // end the run only while it has not started, and a run that started since this screen last read it is left running.
   const kill = async (id: string, notStarted: boolean) => {
@@ -205,7 +221,8 @@ function Launched({ runId, startAnother }: { runId: string; startAnother: () => 
         <Button type="button" variant="outline" onClick={startAnother}>
           {NR_LAUNCH.START_ANOTHER}
         </Button>
-        <Link to={`/runs/${encodeURIComponent(run.id)}`} state={{ launchWarnings }} className={buttonVariants()}>
+        {backToDraft}
+        <Link to={`/runs/${encodeURIComponent(run.id)}`} state={{ launchWarnings }} onClick={leaveClick(`/runs/${encodeURIComponent(run.id)}`)} className={buttonVariants()}>
           {NR_LAUNCH.VIEW_RUN}
         </Link>
       </div>

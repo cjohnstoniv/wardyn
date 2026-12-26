@@ -392,6 +392,12 @@ describe("walls store: the organisation stop", () => {
     await tick(2_000);
     expect([count(isTopology), result.current.org.status]).toEqual([2, { kind: "ready" }]);
   });
+  it("org store: a page another replica refused is asked again, and page 1 is not", async () => {
+    let asks = 0;
+    mountOrg((u) => (isPage(u) && ++asks % 2 === 1 ? json({ error: "gone", reason: "walls_snapshot_gone" }, 409) : paged(3)(u)));
+    await tick(0);
+    expect([count(isTopology), count(isPage), readKey()?.runs.items.length]).toEqual([1, 4, 3]);
+  });
   it("walls store: a unit run whose topology read finds its snapshot gone reads page 1 again at the floor, not at 30 s", async () => {
     asUnitAdmin();
     let expired = true;

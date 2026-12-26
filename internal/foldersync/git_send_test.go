@@ -7,6 +7,7 @@ package foldersync
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -577,8 +578,8 @@ func TestSendGitScript_ASendThatLosesARaceMovesNothingBack(t *testing.T) {
 }
 
 // A send that moves the branch forward after another send finished, and then
-// fails at the index, puts the marker back and says so: the next send gives
-// the branch its index, where an unmarked .git would keep the older one.
+// fails at the index, puts the marker back and says so: the next send sees the
+// setup unfinished, where an unmarked .git would keep the older index.
 func TestSendGitScript_ABranchMovedWithNoIndexKeepsTheMarker(t *testing.T) {
 	g := newGitRig(t)
 	dir := g.box(t.TempDir())
@@ -605,8 +606,43 @@ func TestSendGitScript_ABranchMovedWithNoIndexKeepsTheMarker(t *testing.T) {
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)
 	}
+	// The index there is now is the older commit's: it is not reset over, and git reset lets the next send finish.
+	if out, errs, rc = g.send(dir); rc == 0 || out != "" || !strings.Contains(errs, gitStaged) {
+		t.Fatalf("send over an index that differs from HEAD: out %q rc %d stderr %q; want a failed send saying %q", out, rc, errs, gitStaged)
+	}
+	g.run(dir, "reset", "-q")
 	out, errs, rc = g.send(dir)
 	g.wantSetUp(dir, out, errs, rc)
+}
+
+// A send that resumes a cut-off setup never resets an index that differs from HEAD: what is staged there
+// would be lost. git reset in the sandbox is the way on.
+func TestSendGitScript_AResumedSendKeepsStagedWork(t *testing.T) {
+	for _, newer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a newer laptop commit %v", newer), func(t *testing.T) {
+			g := newGitRig(t)
+			dir := g.box(t.TempDir())
+			g.cut(dir, "reset")
+			g.write(dir, "main.go", "package staged\n")
+			g.run(dir, "add", "main.go")
+			g.write(dir, "main.go", "package main\n")
+			if newer {
+				g.run(g.lap, "commit", "-q", "--allow-empty", "-m", "second")
+				g.run(g.lap, "bundle", "create", "-q", g.bundle, "refs/heads/feature/x")
+				g.sent, _ = os.ReadFile(g.bundle)
+			}
+			out, errs, rc := g.send(dir)
+			if rc == 0 || out != "" || !strings.Contains(errs, gitStaged) {
+				t.Fatalf("send: out %q rc %d stderr %q; want a failed send saying %q", out, rc, errs, gitStaged)
+			}
+			if v := g.run(dir, "show", ":main.go"); v != "package staged" {
+				t.Errorf("the staged main.go is now %q", v)
+			}
+			if h := g.run(dir, "rev-parse", "HEAD"); h != g.head || !exists(filepath.Join(dir, sendGitIncomplete)) {
+				t.Errorf("HEAD %s, marker %v; want %s and the marker kept", h, exists(filepath.Join(dir, sendGitIncomplete)), g.head)
+			}
+		})
+	}
 }
 
 // A send cut before its index step, then a rewritten laptop branch: the next
@@ -771,6 +807,13 @@ func TestSendGitScript_ABranchANewerSendMovedIsNotTheSandboxsWork(t *testing.T) 
 			}
 			if exec.Command(g.git, "-C", dir, "rev-parse", "-q", "--verify", "refs/remotes/laptop/feature/x").Run() == nil {
 				t.Fatal("the older send wrote refs/remotes/laptop/feature/x before it failed")
+			}
+			// An index built before the newer send moved the branch is not reset over; git reset is the way on.
+			if on == "another branch at the laptop's commit" {
+				if out, errs, rc = g.send(dir); rc == 0 || !strings.Contains(errs, gitStaged) {
+					t.Fatalf("send: out %q rc %d stderr %q; want a failed send saying %q", out, rc, errs, gitStaged)
+				}
+				g.run(dir, "reset", "-q")
 			}
 			out, errs, rc = g.send(dir)
 			g.wantSetUp(dir, out, errs, rc)
@@ -1236,5 +1279,124 @@ func TestSendGit_RefusesADeniedHistoryBeforeUploadOrRecord(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, "laptop-*.bundle")); len(left) != 0 {
 		t.Errorf("a refused send left %v", left)
+	}
+}
+
+// The "already sent" check holds only while the sandbox's repository still has the commit.
+func TestHeldGitScript_ARecreatedSandboxIsNotHeld(t *testing.T) {
+	g := newGitRig(t)
+	dir := g.box(t.TempDir())
+	held := func() string {
+		t.Helper()
+		out, errs, rc := g.sh(heldGitScript(dir, "feature/x", g.head))
+		if rc != 0 {
+			t.Fatalf("rc %d stderr %q", rc, errs)
+		}
+		return out
+	}
+	if got := held(); got != "" {
+		t.Errorf("a directory with no repository: %q", got)
+	}
+	out, errs, rc := g.send(dir)
+	g.wantSetUp(dir, out, errs, rc)
+	g.run(dir, "commit", "-q", "--allow-empty", "-m", "sandbox work")
+	if got := held(); got != "held" {
+		t.Errorf("after a send and a sandbox commit: %q, want held", got)
+	}
+	// As a send cut after the branch update and before the index leaves it.
+	if err := os.Mkdir(filepath.Join(dir, sendGitIncomplete), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, ".git", "index")); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got != "" {
+		t.Errorf("an unfinished repository: %q, want the send to carry on", got)
+	}
+	if out, errs, rc := g.send(dir); rc != 0 || held() != "held" {
+		t.Errorf("the send after an unfinished one: rc %d out %q stderr %q held %q", rc, out, errs, held())
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "index")); err != nil {
+		t.Errorf("the index was not built: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got != "" {
+		t.Errorf("after the repository was removed: %q", got)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got != "" {
+		t.Errorf("after the directory was removed: %q", got)
+	}
+}
+
+// A commit made on the review branch here stays reachable when the sandbox's history does not contain it, also
+// after the same two sandbox tips are pulled again, and the branch is not moved off a commit made during a pull.
+func TestKeepDivergedTip(t *testing.T) {
+	g := newGitRig(t)
+	const branch = "wardyn/sync-1"
+	// bundle is a sandbox tip past the sent base, as a bundle of its own.
+	bundle := func(name string) string {
+		g.run(g.lap, "checkout", "-q", "--detach", g.head)
+		g.run(g.lap, "commit", "-q", "--allow-empty", "-m", name)
+		file := filepath.Join(t.TempDir(), name+".bundle")
+		g.run(g.lap, "bundle", "create", "-q", file, "HEAD")
+		g.run(g.lap, "checkout", "-q", "feature/x")
+		return file
+	}
+	a, b := bundle("a"), bundle("b")
+	pull := func(file string) string {
+		t.Helper()
+		old, tip, kept, err := keepDivergedTip(t.Context(), g.lap, file, branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := publishReviewTip(t.Context(), g.lap, file, branch, old, tip); err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
+	commit := func(on string) string {
+		g.run(g.lap, "checkout", "-q", on)
+		g.run(g.lap, "commit", "-q", "--allow-empty", "-m", "mine")
+		sha := g.run(g.lap, "rev-parse", "HEAD")
+		g.run(g.lap, "checkout", "-q", "feature/x")
+		return sha
+	}
+	if got := pull(a); got != "" {
+		t.Errorf("no review branch yet: kept %q", got)
+	}
+	tipA := g.run(g.lap, "rev-parse", branch)
+	keptA := pull(b)
+	if keptA != branch+"-kept-"+tipA[:12] || g.run(g.lap, "rev-parse", keptA) != tipA {
+		t.Errorf("a diverged tip: kept %q, want a branch at %s", keptA, tipA)
+	}
+	mine := commit(keptA)
+	pull(a)
+	pull(b)
+	if got := g.run(g.lap, "rev-parse", keptA); got != mine {
+		t.Errorf("the kept branch moved off the commit made on it: %s, want %s", got, mine)
+	}
+	// A kept branch that no longer holds the tip is left, and the tip takes another name.
+	pull(a)
+	g.run(g.lap, "branch", "-f", keptA, g.head)
+	if got := pull(b); got != keptA+"-2" || g.run(g.lap, "rev-parse", got) != tipA {
+		t.Errorf("a kept branch in the way: kept %q, want %s-2 at %s", got, keptA, tipA)
+	}
+	old, tip, _, err := keepDivergedTip(t.Context(), g.lap, a, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	during := commit(branch)
+	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip); err == nil || g.run(g.lap, "rev-parse", branch) != during {
+		t.Errorf("a commit made during the pull: err %v, want a refusal that leaves the branch at %s", err, during)
+	}
+	old = during
+	g.run(g.lap, "checkout", "-q", branch)
+	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip); err == nil || g.run(g.lap, "rev-parse", "HEAD") != during {
+		t.Errorf("a checked-out review branch: err %v, want a refusal that leaves it", err)
 	}
 }

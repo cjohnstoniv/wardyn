@@ -56,8 +56,12 @@ export function draftReducer(draft: NewRunDraft, action: DraftAction): NewRunDra
         ...draft, intent: keepModelPick(action.intent, action.intent), doc: undefined, revision: draft.revision + 1,
         origin: draft.origin.kind === "scratch" || draft.origin.kind === "import" ? { kind: "import", loaded: action.intent } : draft.origin,
         // A document the person commits holds the figures they chose, so leaving macOS takes none of them back, and
-        // its agent text is the run as written, so no held text is given back over it.
-        guided: { ...draft.guided, macosFill: undefined, heldText: undefined },
+        // its agent text is the run as written, so no held text is given back over it. Its drive size replaces the
+        // Files field's, typed or filled.
+        guided: {
+          ...draft.guided, macosFill: undefined, heldText: undefined,
+          mainDriveText: "", mainDriveUnit: undefined, mainDriveEdit: undefined, mainDriveFill: undefined, mainDriveClampNote: undefined,
+        },
       };
     case "launchFields":
       return { ...draft, launch: { ...draft.launch, ...action.patch } };
@@ -82,5 +86,5 @@ export function sameValue(a: unknown, b: unknown): boolean {
 /** The unsaved guard's rule. A successful create resets the draft, which clears it. */
 export function isDirty(draft: NewRunDraft): boolean {
   return !sameValue(draft.intent, draft.base) || draft.doc !== undefined ||
-    draft.launch.title !== "" || draft.launch.description !== "" || draft.schedule !== undefined;
+    draft.launch.title !== "" || draft.launch.description !== "" || draft.schedule !== undefined || !!draft.guided.mainDriveEdit;
 }

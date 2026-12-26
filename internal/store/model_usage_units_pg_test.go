@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -214,5 +215,41 @@ func TestUnitOpaqueTunnelsMatchRunCountsPG(t *testing.T) {
 	}
 	if got[unit] != want || len(got) != 1 {
 		t.Errorf("unit tunnels = %v, want %d for the unit and no entry for a unit whose only allow is unmarked", got, want)
+	}
+}
+
+// UnitModelUsage's two reads share one snapshot: a call stored between them is in neither.
+func TestPG_UnitModelUsageConcurrentInsertKeepsOneSnapshot(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	unit := uuid.New()
+	persistUnitRows(t, ctx, pool, unit)
+	r := newRun(types.RunRunning)
+	r.UnitID = &unit
+	run := persistRun(t, ctx, pool, r).ID
+	// The concurrent insert goes through a pool of its own: the read's transaction holds a connection of pool.
+	writer, err := pgxpool.New(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	now := time.Now().UTC()
+	call := func(st store.PG) {
+		t.Helper()
+		u := egress.ModelUsage{CallID: uuid.New(), Vendor: "anthropic", Host: "api.anthropic.com", Model: "claude-x", State: "uncounted", Reason: "stream_cut"}
+		if _, err := st.InsertModelUsage(ctx, run, u, "", now, ""); err != nil {
+			t.Fatalf("insert usage: %v", err)
+		}
+	}
+	call(pg)
+	restore := store.SetModelUsageBetweenReads(func() { call(store.NewPG(writer)) })
+	got, err := pg.UnitModelUsage(ctx, []uuid.UUID{unit}, now.Add(-time.Hour), now.Add(time.Hour))
+	restore()
+	if err != nil || len(got[unit].Groups) != 1 {
+		t.Fatalf("UnitModelUsage = %+v, %v", got, err)
+	}
+	if g := got[unit].Groups[0]; g.UncountedCalls != 1 || g.UncountedReasons["stream_cut"] != 1 {
+		t.Errorf("uncounted %d, reasons %v; want 1 of each", g.UncountedCalls, g.UncountedReasons)
 	}
 }

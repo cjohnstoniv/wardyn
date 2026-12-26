@@ -381,6 +381,8 @@ describe("RunDetailScreen — a kill whose sandbox stop is still being confirmed
   it("E2 → a success row lands → E4: the clean copy, no Kill again, and polling stops", async () => {
     let confirms: AuditEvent[] = [];
     seedConfirm([confirmingKill()], () => confirms);
+    // Ended long enough ago that no late-recording read is left to make.
+    getRunMock.mockResolvedValue({ ...RUN, ended_at: new Date(Date.now() - 600_000).toISOString() });
     renderRun();
     expect(await screen.findByText(/Wardyn is confirming the stop/)).toBeInTheDocument();
     expect(noKillButton()).toBeNull();

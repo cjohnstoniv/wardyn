@@ -100,11 +100,16 @@ func normalizeConfinement(s string) string {
 	return s
 }
 
-// interactiveLine says what the new interactive sandbox does at start: it is idle
-// only when no startup was asked for or the startup is none.
-func interactiveLine(startup *sdk.RunStartup, id string) string {
+// interactiveLine says what the new interactive sandbox does at start: it is idle only when the startup is none, or
+// when a request with no startup field has no --task for the server to seed it with.
+func interactiveLine(body sdk.CreateRunRequest, id string) string {
 	attach := "attach with `wardyn attach " + id + "`"
+	startup := body.Startup
 	switch {
+	case startup == nil && strings.TrimSpace(body.Task) != "" && body.InteractiveStart == "agent":
+		return "  interactive: starts the agent with the task; " + attach
+	case startup == nil && strings.TrimSpace(body.Task) != "":
+		return "  interactive: runs the task as a startup command; " + attach
 	case startup == nil || startup.Kind == sdk.StartupNone:
 		return "  interactive: sandbox is idle; " + attach
 	case startup.Kind == sdk.StartupHarness:
@@ -134,7 +139,7 @@ func printCreatedRun(cmd *cobra.Command, c *sdk.Client, run sdk.AgentRun, body s
 	fmt.Fprintln(cmd.OutOrStdout(), endLine(run))
 	wallPreset.printLine(cmd.Context(), c, cmd.OutOrStdout(), run.ID)
 	if interactive || body.Experience == sdk.ExperienceInteractive {
-		fmt.Fprintln(cmd.OutOrStdout(), interactiveLine(body.Startup, run.ID.String()))
+		fmt.Fprintln(cmd.OutOrStdout(), interactiveLine(body, run.ID.String()))
 	}
 }
 
@@ -304,7 +309,7 @@ func runCmd(client clientFn) *cobra.Command {
 	cmd.Flags().BoolVar(&wait, "wait", false, "block until the run reaches a terminal state and exit with the run's outcome (COMPLETED=0, FAILED=agent exit code, KILLED/STOPPED=2, timeout=124)")
 	cmd.Flags().DurationVar(&maxWait, "max-wait", 0, "how long the run may wait for a free slot in a pool at its run limit (at least 1s; over 7 days is cut to 7). "+
 		"With --wait and no --max-wait the request carries --timeout minus 60s for a --timeout of 2m or more, and half of --timeout for a shorter one, so a run that waits too long should end queue_timeout (exit 1) before --timeout (exit 124); that is the limit asked of the server, not a guarantee")
-	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests and --local-folder's first sync too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
 	sched.register(cmd)
 	addInputFlag(cmd)
 	cmd.Flags().BoolVar(&createJSON, "json", false, "emit the created run (or the --dry-run checklist) as JSON (progress goes to stderr)")
@@ -746,72 +751,6 @@ func parseDecisionUntil(s string) (time.Time, error) {
 	return t, nil
 }
 
-// logTail follows a run's audit-event stream across repeated polls for
-// runLogsCmd. What it keeps is the set of events already printed, never a
-// position: a time filter misses an event the daemon stored late (a spooled
-// event keeps the time it was stamped with), and an offset into the trail runs
-// ahead when retention drops its oldest rows between polls and skips the next
-// event for good. Each poll instead reads the trail newest first, which only
-// ever gains rows at the front and loses them at the far end, and stops at the
-// first event it printed before: everything past that point is older and was
-// printed with it.
-// It keeps the newest logTailSeenMax printed ids: the trail is read newest first and only gains rows at the front, so the newest event printed is always among them, and a long follow stays bounded.
-type logTail struct {
-	seen  map[uuid.UUID]bool
-	order []uuid.UUID // seen's ids, oldest printed first
-}
-
-// logTailSeenMax is how many printed ids a follow keeps: the server's per-run page cap.
-const logTailSeenMax = 1000
-
-// logFetch reads one page of a run's audit trail newest first, from offset events in.
-type logFetch func(offset int) (page []types.AuditEvent, truncated bool, err error)
-
-// poll returns the events no earlier poll returned, oldest first, and marks them. A truncated page is the
-// server's per-run cap (1000 events), not the end of the trail: it pages on until it reaches an event it has
-// seen or the end of the trail. An event that appears on two pages because rows were appended between them is
-// returned once.
-func (t *logTail) poll(fetch logFetch) ([]types.AuditEvent, error) {
-	if t.seen == nil {
-		t.seen = map[uuid.UUID]bool{}
-	}
-	var fresh []types.AuditEvent // newest first
-	got := map[uuid.UUID]bool{}
-	for offset := 0; ; {
-		page, truncated, err := fetch(offset)
-		if err != nil {
-			return nil, err
-		}
-		reached := false
-		for _, e := range page {
-			if t.seen[e.ID] {
-				reached = true
-				break
-			}
-			if !got[e.ID] {
-				got[e.ID] = true
-				fresh = append(fresh, e)
-			}
-		}
-		if reached || !truncated || len(page) == 0 {
-			break
-		}
-		offset += len(page)
-	}
-	slices.Reverse(fresh)
-	for _, e := range fresh {
-		t.seen[e.ID] = true
-		t.order = append(t.order, e.ID)
-	}
-	if over := len(t.order) - logTailSeenMax; over > 0 {
-		for _, id := range t.order[:over] {
-			delete(t.seen, id)
-		}
-		t.order = slices.Clone(t.order[over:])
-	}
-	return fresh, nil
-}
-
 // runMissing says whether the server answered a run read with 404.
 func runMissing(err error) bool {
 	var apiErr *sdk.APIError
@@ -874,13 +813,7 @@ only at the end.`,
 				}
 			}
 			var tail logTail
-			// Polls taken AFTER the run was first seen terminal. The completion
-			// watcher flips the state BEFORE finalizeRunTail writes run.complete,
-			// and the revoke/teardown audits land after that again — so stopping
-			// on the first terminal read drops the completion line this command
-			// promises. Bounded: two extra polls, and it stops as soon as one
-			// comes back with nothing new.
-			drains := 0
+			var end followEnd
 			wait := interval
 			for later := false; ; later = true {
 				newEvents, err := tail.poll(func(offset int) ([]types.AuditEvent, bool, error) {
@@ -889,8 +822,12 @@ only at the end.`,
 				if err != nil {
 					return err
 				}
+				if !follow { // a server too old for ?order=desc answered oldest first, and poll reversed it
+					slices.SortStableFunc(newEvents, func(a, b types.AuditEvent) int { return a.Time.Compare(b.Time) })
+				}
 				for _, e := range newEvents {
 					fmt.Fprintln(cmd.OutOrStdout(), logLine(e))
+					end.see(e)
 				}
 				fresh := len(newEvents)
 				if !follow {
@@ -903,11 +840,11 @@ only at the end.`,
 				if err != nil {
 					return err
 				}
-				if run.State.IsTerminal() {
-					if drains >= 2 || (drains > 0 && fresh == 0) {
-						return nil
+				if end.done(run, fresh) {
+					if end.owed(run) {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: the run ended but no completion line arrived; check again with 'wardyn run logs --follow=false %s'\n", id)
 					}
-					drains++
+					return nil
 				}
 				// A quiet run is read less often (logsMaxInterval at most); anything new, or its end, returns to --interval.
 				wait = nextLogsWait(wait, interval, fresh, run.State.IsTerminal())

@@ -27,6 +27,7 @@ export const RUN_SCHEDULE = {
   REPEAT_MISSING: "Choose a time.",
   CHECKED_EVERY: "Checked again at every start.",
   CREATE: "Create schedule",
+  CREATED: "Schedule created",
 
   TITLE: "Schedules",
   LEDE: "Your repeating runs.",

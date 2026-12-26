@@ -165,7 +165,7 @@ func TestRunPods_ProxiedExtrasArePodsOfTheirOwn(t *testing.T) {
 	d, _ := newTestDriver(t, Config{})
 	plain := runner.Resources{CPUMillis: 1000, MemoryMiB: 2048, DiskMiB: 512}
 	res := plain
-	res.ProxiedExtras = []runner.ExtraContainer{
+	res.Extras = []runner.ExtraContainer{
 		{CPUMillis: 200, MemoryMiB: 256, Network: types.ExtraNetworkProxied},
 		{CPUMillis: 100, MemoryMiB: 128, Network: types.ExtraNetworkProxied},
 	}
@@ -194,6 +194,39 @@ func TestRunPods_ProxiedExtrasArePodsOfTheirOwn(t *testing.T) {
 		if p.services != 1 || p.networkPolicies != want.policies || p.secrets != 0 {
 			t.Errorf("extra %d objects: %d Services, %d NetworkPolicies, %d Secrets; want 1, %d, 0", i, p.services, p.networkPolicies, p.secrets, want.policies)
 		}
+	}
+}
+
+// TestRunPods_SharedExtrasAreInTheAgentPod: a shared extra adds no pod. The agent pod keeps the run's cpu and memory,
+// and counts the extra's disk limit and request floor beside the agent's. A proxied extra after it still carries the
+// run's two extra NetworkPolicies.
+func TestRunPods_SharedExtrasAreInTheAgentPod(t *testing.T) {
+	d, _ := newTestDriver(t, Config{})
+	plain := runner.Resources{CPUMillis: 1000, MemoryMiB: 2048, DiskMiB: 4096}
+	res := plain
+	res.Extras = []runner.ExtraContainer{
+		{CPUMillis: 200, MemoryMiB: 256},
+		{CPUMillis: 100, MemoryMiB: 128, Network: types.ExtraNetworkProxied},
+	}
+	base, err := d.runPods(context.Background(), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods, err := d.runPods(context.Background(), res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pods) != 3 || pods[2].networkPolicies != 2 {
+		t.Fatalf("pods = %+v, want the agent, the proxy and the proxied extra with 2 NetworkPolicies", pods)
+	}
+	if got, was := pods[0].limits.Cpu().MilliValue(), base[0].limits.Cpu().MilliValue(); got != was-100 {
+		t.Errorf("agent pod cpu limit %dm, want %dm less the proxied extra's 100m", got, was)
+	}
+	if got, was := pods[0].limits.StorageEphemeral().Value(), base[0].limits.StorageEphemeral().Value(); was != 4096*mi || got != 2*was {
+		t.Errorf("agent pod ephemeral limit %d beside %d without the extra, want twice %d", got, was, 4096*mi)
+	}
+	if got, was := pods[0].requests.StorageEphemeral().Value(), base[0].requests.StorageEphemeral().Value(); was != ephemeralStorageRequestFloorMiB*mi || got != 2*was {
+		t.Errorf("agent pod ephemeral request %d beside %d without the extra, want twice %d", got, was, ephemeralStorageRequestFloorMiB*mi)
 	}
 }
 
@@ -310,6 +343,16 @@ func TestCheckFit_EmptyForbiddenUnavailableAreDistinct(t *testing.T) {
 	}
 }
 
+// runPodsOf is d.runPods for a size it takes.
+func runPodsOf(t *testing.T, d *Driver, res runner.Resources) []podDemand {
+	t.Helper()
+	pods, err := d.runPods(context.Background(), res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pods
+}
+
 func node(name string, cpuMillis, memMiB int64, labels map[string]string, taints ...corev1.Taint) *corev1.Node {
 	return &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
@@ -369,6 +412,15 @@ func TestCheckFit_NodeShortfallHonoursPlacement(t *testing.T) {
 	fit, _ = d.CheckFit(context.Background(), runner.Resources{CPUMillis: 4000, MemoryMiB: 8192})
 	if fit.NodeShortfall == nil || fit.NodeShortfall.CPUMillis != 4000 || fit.NodeShortfall.MemoryBytes != 8192*mi {
 		t.Fatalf("shortfall = %+v, want the agent's 4000m/8192Mi", fit.NodeShortfall)
+	}
+
+	// A run whose cpu and memory fit and whose disk, the agent's and a shared extra's, does not.
+	low := node("low-disk", 32000, 65536, map[string]string{"pool": "sandbox"})
+	low.Status.Allocatable[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(ephemeralStorageRequestFloorMiB*mi*3/2, resource.BinarySI)
+	if got := nodeShortfall([]nodeInfo{{name: low.Name, labels: low.Labels, allocatable: low.Status.Allocatable, healthy: true}},
+		runPodsOf(t, d, runner.Resources{CPUMillis: 1000, MemoryMiB: 2048, DiskMiB: 4096, Extras: []runner.ExtraContainer{{CPUMillis: 200, MemoryMiB: 256}}})); got == nil ||
+		got.StorageBytes != 2*ephemeralStorageRequestFloorMiB*mi {
+		t.Fatalf("shortfall = %+v, want the agent pod with its %d bytes of disk", got, 2*ephemeralStorageRequestFloorMiB*mi)
 	}
 
 	// Within the TTL a second check reuses the list.

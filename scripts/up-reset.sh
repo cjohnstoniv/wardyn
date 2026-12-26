@@ -33,6 +33,14 @@ _docker_present() {
   done
 }
 
+# _volume_holders NAME… — a line for each volume a container, running or stopped, still uses, naming those containers.
+_volume_holders() {
+  for _vh_v in "$@"; do
+    _vh_by="$(docker ps -a --filter "volume=${_vh_v}" --format '{{.Names}}' 2>/dev/null | tr '\n' ' ' || true)"
+    [ -z "${_vh_by}" ] || printf '\n    %s is used by: %s' "${_vh_v}" "${_vh_by}"
+  done
+}
+
 # _compose_project — the project name compose gives this stack, which its volume names start with. Never guessed.
 _compose_project() {
   _cp_all="$(compose config 2>/dev/null)" || _unanswered "docker compose config"
@@ -92,6 +100,7 @@ _host_state() {
 # daemon it didn't ask to touch.
 # For the FULL undo (host daemon + rundir + compose, no re-up) use reset-all.
 cmd_reset() {
+  wardyn_setup_lock
   warn "reset REMOVES the compose volumes: Postgres (ALL runs + the append-only audit log) and recordings."
   warn "This is irreversible. Plain \`make compose-down\` keeps them; use that if you only want to stop the stack."
   _capture_hint
@@ -109,7 +118,7 @@ cmd_reset() {
   elif [ "${_host_rc}" = 0 ] || [ "${_host_rc}" = 2 ]; then
     warn "Host-mode wardynd is running (PID ${_host_pid}) — the containerized wardynd this brings up needs its :8080."
     if _confirm_host_stop "Stop the host daemon first (make stop-host)?"; then
-      make -C "${REPO_ROOT}" stop-host
+      make -C "${REPO_ROOT}" stop-host STOP_HOST_PID="${_host_pid}"
       _host_seen="$(_host_state)"
     else
       warn "Left the host daemon up — the fresh containerized wardynd will fail to bind :8080."
@@ -125,7 +134,9 @@ cmd_reset() {
   # compose exits 0 when it leaves a volume another container still uses.
   _rs_left="$(_docker_present volume "${_rs_proj}_postgres_data" "${_rs_proj}_audit" "${WARDYN_NS:-wardyn}-recordings")" \
     || die "reset is INCOMPLETE: docker did not answer whether the volumes are gone, so nothing was started. Run it again."
-  [ -z "${_rs_left}" ] || die "reset is INCOMPLETE: still there, with the data in it: ${_rs_left}(another container uses it?). Nothing was started; clear that, then run it again."
+  # shellcheck disable=SC2086 — word-split names by construction
+  [ -z "${_rs_left}" ] || die "reset is INCOMPLETE: still there, with the data in it: ${_rs_left}(another container uses it?).$(_volume_holders ${_rs_left})
+  Nothing was started; remove those containers, then run it again."
   log "Volumes removed — bringing up a fresh, empty Wardyn"
   cmd_up
 }
@@ -164,7 +175,8 @@ _ra_incomplete() {
 _ra_gone() {
   _rg_kind=$1; _rg_what=$2; shift 2
   if _rg_left="$(_docker_present "${_rg_kind}" "$@")"; then
-    [ -z "${_rg_left}" ] || _ra_incomplete "could not remove these ${_rg_what}: ${_rg_left}"
+    # shellcheck disable=SC2086 — word-split names by construction
+    [ -z "${_rg_left}" ] || _ra_incomplete "could not remove these ${_rg_what}: ${_rg_left}$([ "${_rg_kind}" != volume ] || _volume_holders ${_rg_left})"
   else
     _ra_incomplete "docker did not answer whether these are gone, ${_rg_what}: $*"
   fi
@@ -254,6 +266,7 @@ _ra_inventory() {
     for _ra_e in "${_ra_rundir}"/* "${_ra_rundir}"/.[!.]*; do
       [ -e "${_ra_e}" ] || continue
       case "$(basename "${_ra_e}")" in
+        setup.lock) ;;  # held by this run; removing a lock file would let two runs each lock their own
         host-wardynd.pid|host-wardynd.log|claude-creds|claude-subscription.json)
           _ra_install="${_ra_install}$(basename "${_ra_e}") " ;;
         *)
@@ -285,6 +298,7 @@ cmd_reset_all() {
       *) die "reset-all: unknown flag '${_ra_a}' (known: --dry-run --purge-images --purge-env)" ;;
     esac
   done
+  [ "${_ra_dry}" = 1 ] || wardyn_setup_lock
   _ra_rundir="${HOME}/.wardyn"
   # :local is the current locally-built tag; the :demo variants are the
   # pre-rename generation still present on boxes that set up before it.
@@ -312,7 +326,7 @@ cmd_reset_all() {
   # ── manifest ─────────────────────────────────────────────────────────
   log "reset-all — full undo of local Wardyn setup (daemon: ${DOCKER_HOST:-default socket}). Manifest:"
   if [ "${_ra_host_live}" = 1 ]; then
-    _ra_mark 1 "host-mode wardynd (PID ${_ra_host_pid}, ~/.wardyn/host-wardynd.pid) — will be stopped"
+    _ra_mark 1 "host-mode wardynd (PID ${_ra_host_pid}, ~/.wardyn/host-wardynd.pid) — will be stopped, asked separately"
   elif [ -n "${_ra_host_keep}" ]; then
     printf '  [keep]    %s — reset-all removes nothing while it runs\n' "${_ra_host_keep}"
   else
@@ -366,6 +380,13 @@ cmd_reset_all() {
     exit 2
   fi
 
+  # Stopping the daemon has its own yes (WARDYN_FORCE_STOP_HOST), as in reset; nothing is removed under a running one.
+  if [ "${_ra_host_live}" = 1 ] && ! _confirm_host_stop "Stop the host daemon (PID ${_ra_host_pid})? reset-all removes nothing while it runs."; then
+    [ -t 0 ] && { log "Aborted — nothing was removed."; exit 0; }
+    warn "Nothing was removed."
+    exit 2
+  fi
+
   [ "$(_host_state)" = "${_ra_host_seen}" ] \
     || die "reset-all: a host-mode wardynd started or stopped while this waited for your answer. Nothing was removed; run it again."
   _ra_inventory
@@ -373,7 +394,10 @@ cmd_reset_all() {
     || die "reset-all: what it would remove changed while this waited for your answer. Nothing was removed; run it again to see the new list."
   _ra_undone=""
 
-  [ "${_ra_host_live}" = 1 ] && make -C "${REPO_ROOT}" stop-host
+  if [ "${_ra_host_live}" = 1 ]; then
+    make -C "${REPO_ROOT}" stop-host STOP_HOST_PID="${_ra_host_pid}" \
+      || die "reset-all: the host-mode wardynd was not stopped. Nothing was removed."
+  fi
 
   # Reap per-run sandbox containers + their internal networks BEFORE compose
   # down/-v drops the Postgres volume — compose down never touches these (see

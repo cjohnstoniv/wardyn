@@ -16,8 +16,8 @@ export const RUNS_SECTION = {
   // #3039: Starting and Queued rows sit here too, so the section is not named for one state.
   RUNNING: "Active",
   ENDED_TODAY: "Ended today",
-  EARLIER: "Earlier this week",
-  EARLIER_MONTH: "Earlier this month",
+  EARLIER: "Last 7 days",
+  EARLIER_MONTH: "Last 30 days",
   OLDER: "Older",
 } as const;
 

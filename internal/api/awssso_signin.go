@@ -224,14 +224,13 @@ func (s *Server) serveAWSSignInPoll(w http.ResponseWriter, r *http.Request, t lo
 		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
 		return
 	}
-	rec, ok := s.findAWSSignIn(r.Context(), t.scope, id)
+	rec, ok, err := s.findAWSSignIn(r.Context(), t.scope, id)
+	if err != nil {
+		signInReadStep(r.Context(), err).write(w, rec)
+		return
+	}
 	if !ok {
-		// A sign-in that stored its session answers done again.
-		if reply, done := s.awsSignInDoneReply(r.Context(), t.scope, id, ""); done {
-			writeJSON(w, http.StatusOK, reply)
-			return
-		}
-		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
+		s.answerAWSSignInGone(w, r, t.scope, id)
 		return
 	}
 	now := s.cfg.Now().UTC()
@@ -247,23 +246,39 @@ func (s *Server) serveAWSSignInPoll(w http.ResponseWriter, r *http.Request, t lo
 	// then refuses it, so nothing is stored.)
 	cur, ok, err := s.readAWSSignInPending(r.Context(), t.scope)
 	switch {
-	case errors.Is(err, secretstore.ErrUnavailable):
-		// A store blip: 503, which the console and the CLI poll through; AWS is not asked on this poll.
-		busyStep().write(w, rec)
-		return
 	case err != nil:
-		storeErrorStep(r.Context(), "read aws sign-in", err).write(w, rec)
+		// AWS is not asked on this poll.
+		signInReadStep(r.Context(), err).write(w, rec)
 		return
 	case !ok || cur.SignInID != id:
 		s.awsSignIns.drop(id)
-		if reply, done := s.awsSignInDoneReply(r.Context(), t.scope, id, ""); done {
-			writeJSON(w, http.StatusOK, reply)
-			return
-		}
-		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
+		s.answerAWSSignInGone(w, r, t.scope, id)
 		return
 	}
 	s.advanceAWSSignIn(w, r, t, s.adoptAWSSignInChoice(rec, cur), now)
+}
+
+// signInReadStep answers a failed read of a stored sign-in or its session: a store blip is a 503, which the
+// console and the CLI poll through.
+func signInReadStep(ctx context.Context, err error) awsSignInStep {
+	if errors.Is(err, secretstore.ErrUnavailable) {
+		return busyStep()
+	}
+	return storeErrorStep(ctx, "read aws sign-in", err)
+}
+
+// answerAWSSignInGone answers sign-in id with no pending record: done again when it stored its session, else
+// none. A session that cannot be read is neither, as none is final to the console.
+func (s *Server) answerAWSSignInGone(w http.ResponseWriter, r *http.Request, scope awsSSOScope, id string) {
+	reply, done, err := s.awsSignInDoneReply(r.Context(), scope, id, "")
+	switch {
+	case err != nil:
+		signInReadStep(r.Context(), err).write(w, awsSignInPending{})
+	case done:
+		writeJSON(w, http.StatusOK, reply)
+	default:
+		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
+	}
 }
 
 // dropAWSSignInOnSandbox ends the caller's pending server sign-in id once WARDYN_AWS_SIGNIN is sandbox:
@@ -298,7 +313,11 @@ func (s *Server) serveAWSSignInChoice(w http.ResponseWriter, r *http.Request, t 
 		writeErrorReason(w, http.StatusConflict, reasonAWSSignInNotChoosing, awsSignInNotChoosingMsg)
 		return
 	}
-	rec, ok := s.findAWSSignIn(r.Context(), t.scope, body.SignInID)
+	rec, ok, err := s.findAWSSignIn(r.Context(), t.scope, body.SignInID)
+	if err != nil {
+		signInReadStep(r.Context(), err).write(w, rec)
+		return
+	}
 	if !ok {
 		writeJSON(w, http.StatusOK, awsSignInReply{Flow: "server", State: awsSignInNone})
 		return
@@ -306,11 +325,8 @@ func (s *Server) serveAWSSignInChoice(w http.ResponseWriter, r *http.Request, t 
 	// The list the person chose from may have come from another replica.
 	cur, stored, err := s.readAWSSignInPending(r.Context(), t.scope)
 	switch {
-	case errors.Is(err, secretstore.ErrUnavailable):
-		busyStep().write(w, rec)
-		return
 	case err != nil:
-		storeErrorStep(r.Context(), "read aws sign-in", err).write(w, rec)
+		signInReadStep(r.Context(), err).write(w, rec)
 		return
 	case stored && cur.SignInID == rec.SignInID:
 		rec = s.adoptAWSSignInChoice(rec, cur)

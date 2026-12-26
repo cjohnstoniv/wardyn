@@ -123,6 +123,13 @@ func TestJudgeFit_Sentences(t *testing.T) {
 			wantWarnings: []string{
 				"no node this run may be placed on is large enough for 2 CPU, 4Gi memory. It may wait unscheduled until one is."},
 		},
+		{
+			name: "no node with that much disk",
+			fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadOK,
+				NodeShortfall: &runner.NodeShortfall{CPUMillis: 2000, MemoryBytes: 4 * gi, StorageBytes: 20 * gi}},
+			wantWarnings: []string{
+				"no node this run may be placed on is large enough for 2 CPU, 4Gi memory, 20Gi ephemeral storage. It may wait unscheduled until one is."},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := judgeFit(tc.fit, false)
@@ -257,10 +264,10 @@ func TestCreateRun_QuotaBreachRefusesBeforeDispatch(t *testing.T) {
 	}
 }
 
-// TestQueueFitRefuses_CountsTheRunsProxiedExtras: promotion's fit check reads the waiting run's extras and asks about
-// its proxied ones, sizes only. A failed read is an error, so the run keeps its place, and the fit is not asked as if
+// TestQueueFitRefuses_CountsTheRunsExtras: promotion's fit check reads the waiting run's extras and asks about
+// them, sizes and network only. A failed read is an error, so the run keeps its place, and the fit is not asked as if
 // the run had none. A run that asked for no extras costs no read.
-func TestQueueFitRefuses_CountsTheRunsProxiedExtras(t *testing.T) {
+func TestQueueFitRefuses_CountsTheRunsExtras(t *testing.T) {
 	fr := &fitRunner{fakeRunner: &fakeRunner{}, fit: runner.Fit{Quotas: runner.ReadOK, Nodes: runner.ReadSkipped}}
 	s := &Server{cfg: Config{Runner: fr, Store: containersStore{err: errors.New("db down")}}}
 	withExtras := queuedLaunch{Request: json.RawMessage(`{"containers":[{"name":"db"}]}`)}
@@ -278,9 +285,9 @@ func TestQueueFitRefuses_CountsTheRunsProxiedExtras(t *testing.T) {
 		{Name: "side", Image: kernelImage, CPUMillis: 100, MemoryMiB: 128},
 	}}
 	refused, err := s.queueFitRefuses(context.Background(), uuid.New(), withExtras)
-	want := []runner.ExtraContainer{{CPUMillis: 200, MemoryMiB: 256, Network: types.ExtraNetworkProxied}}
-	if err != nil || refused || !reflect.DeepEqual(fr.asked.ProxiedExtras, want) {
-		t.Errorf("queueFitRefuses = %v, %v, asked about %+v; want the proxied extra's size alone", refused, err, fr.asked.ProxiedExtras)
+	want := []runner.ExtraContainer{{CPUMillis: 200, MemoryMiB: 256, Network: types.ExtraNetworkProxied}, {CPUMillis: 100, MemoryMiB: 128}}
+	if err != nil || refused || !reflect.DeepEqual(fr.asked.Extras, want) {
+		t.Errorf("queueFitRefuses = %v, %v, asked about %+v; want both extras' sizes", refused, err, fr.asked.Extras)
 	}
 }
 

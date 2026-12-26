@@ -33,7 +33,8 @@ import { Link } from "react-router-dom";
 import { Loader2, Play, ScrollText, Sparkles, Square } from "lucide-react";
 import { toast } from "../../../lib/account-toasts";
 import { runs as api } from "../../../lib/api/runs";
-import { HttpError } from "../../../lib/api/core";
+import { HttpError, waitEnded } from "../../../lib/api/core";
+import { END_RESULT_UNKNOWN } from "../../wardyn/copy/run-lifetime";
 import { audit, demoAuditRows, egressFromAudit, type DemoAuditRow } from "../../../lib/api/audit";
 import { getErrorMessage, relativeTime } from "../../../lib/format";
 import { lsGet, lsSet } from "../../../lib/storage";
@@ -64,9 +65,10 @@ function loadStore(): Record<string, string> {
 function saveStore(map: Record<string, string>): void {
   lsSet(STORE_KEY, Object.keys(map).length ? JSON.stringify(map) : null);
 }
-function forgetStored(demoId: string): void {
+// Only the entry of the run named: a late answer about an older run leaves a restarted demo's entry.
+function forgetStored(demoId: string, runId: string): void {
   const store = loadStore();
-  if (demoId in store) {
+  if (store[demoId] === runId) {
     delete store[demoId];
     saveStore(store);
   }
@@ -107,19 +109,19 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
     ).then((results) => {
       if (!active) return;
       const next: Record<string, TrackedRun> = {};
-      const keep: Record<string, string> = {};
+      const store = loadStore();
       for (const [demoId, r] of results) {
+        // A demo started again while this read was out has a newer run: the answer is then about no card.
+        if (store[demoId] !== stored[demoId]) continue;
         if (r === "unreadable") {
           // Still tracked under a placeholder state: the poll below re-reads it and settles the real one.
           next[demoId] = { id: stored[demoId], state: "PENDING" };
-          keep[demoId] = stored[demoId];
         } else if (r && !isTerminalRunState(r.state)) {
           next[demoId] = { id: r.id, state: r.state };
-          keep[demoId] = r.id;
-        }
+        } else delete store[demoId];
       }
-      setRuns(next);
-      saveStore(keep);
+      setRuns((m) => ({ ...next, ...m }));
+      saveStore(store);
     });
 
     return () => {
@@ -137,20 +139,22 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
       if (fresh === "unreadable") continue;
       if (!fresh) {
         setRuns((m) => {
+          if (m[demoId]?.id !== tracked.id) return m;
           const n = { ...m };
           delete n[demoId];
           return n;
         });
-        forgetStored(demoId);
+        forgetStored(demoId, tracked.id);
         continue;
       }
-      setRuns((m) => ({ ...m, [demoId]: { id: fresh.id, state: fresh.state } }));
+      // Start again may have replaced the run while this read was out: its answer is then about no card.
+      setRuns((m) => (m[demoId]?.id !== tracked.id ? m : { ...m, [demoId]: { id: fresh.id, state: fresh.state } }));
       // Never re-attach a dead run on reload — but keep it tracked in memory
       // for THIS session regardless of outcome (not just FAILED): a
       // terminated card still offers "Turn this into a policy" against
       // whatever the sandbox actually did. Starting again is what forgets it
       // (start() overwrites this entry with the new run).
-      if (isTerminalRunState(fresh.state)) forgetStored(demoId);
+      if (isTerminalRunState(fresh.state)) forgetStored(demoId, tracked.id);
     }
   }, []);
   usePoll(refresh, 2000, !anyPending);
@@ -225,7 +229,11 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
       // surface the failure instead.
       const alreadyTerminal = e instanceof HttpError && e.status === 409 && /already terminal/i.test(e.message);
       if (!alreadyTerminal) {
-        toast.error("Couldn't end the demo", { description: getErrorMessage(e) });
+        // No answer is not a failure: the run may be ending. Say so and read it again.
+        if (waitEnded(e)) {
+          toast.info(END_RESULT_UNKNOWN);
+          void refresh();
+        } else toast.error("Couldn't end the demo", { description: getErrorMessage(e) });
         return;
       }
     }
@@ -233,8 +241,8 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
     // the real terminal state (KILLED), and the card stays tracked so "Turn
     // this into a policy" has a runId to work from. Only starting again
     // forgets it (start() overwrites this entry).
-    forgetStored(demo.id);
-  }, []);
+    forgetStored(demo.id, runId);
+  }, [refresh]);
 
   return { runs, starting, start, end, createErrors };
 }

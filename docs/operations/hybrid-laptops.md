@@ -303,6 +303,7 @@ Drive roots:
 4. As that person, run `wardyn-runnerd register --org <url> --token-file <file>`, then `launchctl kickstart gui/$(id -u)/com.wardyn.runnerd.managed` (or log out and in).
 5. The person claims the runner as usual, then runs `wardyn login <url>` once (`setup` does that itself).
 
+- **The package receipt (`pkgutil --pkg-info com.wardyn.runnerd.pkg`) records `X.Y.Z` for candidates and the final release alike.** For fleet inventory, collect `/usr/local/wardyn/bin/wardyn-runnerd --version`, which keeps `-rc.N`: a CLI install can replace `/usr/local/bin/wardyn`.
 - **An upgrade restarts the runner only for the person at the console.** Anyone else logged in (fast user switching) keeps running the old one until they log out and in, or run `launchctl kickstart -k gui/$(id -u)/com.wardyn.runnerd.managed` themselves.
 - **Without MDM** install the package, then run [`wardyn runner setup`](../runner-registration.md#wardyn-runner-setup), or `wardyn-runnerd setup --token-file <file>` (`--org <url>` without a profile).
   - `setup` stops the managed agent, writes the agent `com.wardyn.runnerd` in the person's own `~/Library/LaunchAgents`, and the managed agent stays idle. `serve` also takes a lock in the runner state directory, so a second `serve` for one identity exits with a message.
@@ -494,10 +495,12 @@ A workspace folder can live on your computer: the `local_dir` source names your 
 | Link drops mid-run | Nothing is torn down; the proxy enforces its cached policy and spools decisions. A full spool holds a request up to 5 s, then answers a retryable `503` naming the runner's link |
 | A Linux VM sandbox's audit spool fills | The runner ends the VM, powered down and kept. A container keeps the hold and `503` above |
 | Link down past the lapse (about 1h5m) | The runner stops the proxy itself and keeps the agent and files |
-| The runner process restarts | Each run keeps its network until the lapse time saved from its last lease, at most 65 minutes after the restart; a fresh lease continues it. A run past that time, or failed or half-created, is cut off until revived |
+| The runner process restarts | Each run keeps its network until the lapse time saved from its last lease, at most 65 minutes after the restart; a fresh lease continues it. A run past that time, or failed or half-created, is cut off until revived. |
 | The control plane restarts, or answers `503` while it starts | The runner reconnects once the organisation answers; live runs keep running. A teardown of a run it keeps only for containment is refused, so it cannot hold the connection; the next restart kills that agent instead. Nothing needs resetting |
 | The computer is registered again under a new identity | At first start `serve` stops the old registration's run proxies, then moves `offline/`, `spools/` and `output/` into `previous/` (Docker; spooled decisions are kept, not delivered). If one cannot be stopped, it exits naming the fix and retries next start |
 | Revoked by the owner or a security operator | The org ends that runner's unfinished runs `KILLED` and runs the kill cascade; the runner stops every governed proxy |
+
+A restarted runner may use another relay address. It then reports the relay unreachable and names the runs to revive.
 
 On a runner older than 0.9.3, a run kept only for containment could loop on refusals until the runner forgot it. Keeping `spools/` and `offline/` was not enough there: deleting the state was the only recovery, at the cost of undelivered audit records.
 
@@ -511,7 +514,7 @@ On a runner older than 0.9.3, a run kept only for containment could loop on refu
 
 Do this when a runner's runs keep failing after an upgrade or after its Docker engine was reset. It ends every run in progress on the runner and keeps its identity, so it needs no new registration or claim.
 
-1. Stop the service: `launchctl bootout gui/$(id -u)/com.wardyn.runnerd` on macOS, `systemctl --user stop wardyn-runnerd` on Linux.
+1. Stop the service: `launchctl bootout gui/$(id -u)/com.wardyn.runnerd` on macOS, `systemctl --user stop wardyn-runnerd` on Linux. For the macOS package's agent (no `setup`): `launchctl bootout gui/$(id -u)/com.wardyn.runnerd.managed`.
 2. List what this runner left on its engine. Every container and network a runner creates carries `wardyn.managed=true` and a `wardyn.runner-id` label holding its runner id. Set `RID` to the `runner_id` in this runner's `runner.json` first, so a second runner identity on the same engine is left alone:
 
    ```sh
@@ -529,7 +532,7 @@ Do this when a runner's runs keep failing after an upgrade or after its Docker e
 
    Leave volumes alone: a drive's volume holds its files. The shared `wardyn-internal` network carries no runner label and stays.
 4. Keep the state directory as it is (`~/Library/Application Support/wardyn/runner` on macOS, `~/.config/wardyn/runner` on Linux). `runner.json` is the runner's identity, and `spools/` and `offline/` hold audit records not yet delivered and what the runner still owes for its runs. Keep the CA file you gave setup: `serve` copies it into the state directory at every start.
-5. Start the service: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wardyn.runnerd.plist` on macOS, `systemctl --user start wardyn-runnerd` on Linux.
+5. Start the service: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wardyn.runnerd.plist` on macOS, `systemctl --user start wardyn-runnerd` on Linux. For the package's agent: `launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/com.wardyn.runnerd.managed.plist`.
 
 ## Behind a shared ingress
 

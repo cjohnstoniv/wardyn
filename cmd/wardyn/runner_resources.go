@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -62,12 +63,12 @@ func printOwnRunners(w io.Writer, own []sdk.RunnerView, remote []sdk.RemoteRunne
 }
 
 // remoteRunnersToAdd are the remote-hosted runners the caller may add to their pools. A server without
-// pools answers 4xx or 501: your own runners still list, so that is no error.
+// pools answers 403, 404 or 501: your own runners still list, so that is no error.
 func remoteRunnersToAdd(ctx context.Context, c *sdk.Client) ([]sdk.RemoteRunnerView, error) {
 	out, err := c.ListMyRemoteRunners(ctx)
 	var api *sdk.APIError
-	if errors.As(err, &api) && (api.Status >= 400 && api.Status < 500 || api.Status == 501) {
+	if errors.As(err, &api) && api.Status == http.StatusNotImplemented {
 		return nil, nil
 	}
-	return out, err
+	return out, unlessRefused(err)
 }

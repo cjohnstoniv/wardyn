@@ -33,7 +33,8 @@
 //     affecting edit on a drive with allocations meets driveRehomeGuard's
 //     confirm gate, not "this is written wrong" — the confirm dialog owns it,
 //     over the server's text verbatim, and retries the same save with
-//     `?confirm=rehome` (api/drives.ts's `confirmRehome`).
+//     `?confirm=rehome` (api/drives.ts's `confirmRehome`) and the version that
+//     warning was shown for, so a drive saved meanwhile is refused as stale.
 //
 // Every product string comes from user-drives-copy.ts. This file adds none.
 import * as React from "react";
@@ -186,7 +187,7 @@ export function DriveEditor({
   // (backend/host_root/storage_class/home_template) on a drive with
   // allocations. Its message is the confirm dialog's body verbatim — the
   // console contributes only the heading (REHOME_TITLE).
-  const [rehome, setRehome] = React.useState<string | null>(null);
+  const [rehome, setRehome] = React.useState<{ message: string; version?: string } | null>(null);
 
   // Leaving with edits that were not saved asks first; a save unmounts this editor (onSaved).
   const edited = JSON.stringify({ name, backend, hostRoot, storageClass, home, size, writable, reclaim }, null, 2);
@@ -216,7 +217,8 @@ export function DriveEditor({
     setWritable(on ? !!(writeUnknown && drive?.writable) : !!drive?.writable);
   };
 
-  const save = async (confirmRehome = false) => {
+  // `confirmed` is the warning the person confirmed; its version is the drive that warning was about.
+  const save = async (confirmed?: { version?: string }) => {
     // Read before the first request: every write of this save names this person, not whoever signs in meanwhile.
     const person = getExpectedPrincipal();
     setSaving(true);
@@ -245,7 +247,7 @@ export function DriveEditor({
         if (known.length !== drive.grant_count) throw new Error(DRIVES.SAVE_ERROR);
       }
       const saved = savedId.current
-        ? await api.updateDrive(savedId.current, input, confirmRehome, person)
+        ? await api.updateDrive(savedId.current, { ...input, expected_updated_at: confirmed?.version }, !!confirmed, person)
         : await api.createDrive(input, person);
       savedId.current = saved.id;
       if (teamUI) {
@@ -262,7 +264,7 @@ export function DriveEditor({
       // changed meanwhile) has nothing to confirm and renders as the refusal it is.
       // So does changing Team drive on an allocated drive, which shares the reason.
       if (drive && e instanceof HttpError && e.reason === "user_drive_rehome_invalid" && !!drive.team === team) {
-        setRehome(e.message);
+        setRehome({ message: e.message, version: e.driveUpdatedAt });
         return;
       }
       // The server names the path, the roots, the prefix, the backend and the
@@ -497,7 +499,7 @@ export function DriveEditor({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{DRIVES.REHOME_TITLE}</AlertDialogTitle>
-            <AlertDialogDescription>{rehome}</AlertDialogDescription>
+            <AlertDialogDescription>{rehome?.message}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{PEOPLE.CANCEL}</AlertDialogCancel>
@@ -505,7 +507,7 @@ export function DriveEditor({
               onClick={(e) => {
                 e.preventDefault();
                 setRehome(null);
-                void save(true);
+                void save(rehome ?? undefined);
               }}
               variant="destructive"
             >

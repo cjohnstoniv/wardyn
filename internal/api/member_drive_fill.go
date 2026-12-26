@@ -564,6 +564,9 @@ func driveFillScript(src, target, into, mounts string) string {
 		`found=$(held) || { echo "wardyn: could not read $dest again; nothing was copied" >&2; exit 6; }`,
 		`[ -z "$found" ] || { echo "wardyn: another run wrote to $dest while it was being filled; nothing was copied" >&2; exit 8; }`,
 		`find "$stage" -mindepth 1 -maxdepth 1 -exec mv -n -- {} "$dest/" \;`,
+		// find succeeds whatever mv does: a name still staged and absent from dest is a move that failed.
+		`failed=$(find "$stage" -mindepth 1 -maxdepth 1 -exec sh -c '[ -e "$0/${1##*/}" ] || [ -L "$0/${1##*/}" ] || printf "%s " "${1##*/}"' "$dest" {} \;)`,
+		`[ -z "$failed" ] || { echo "wardyn: copying into $dest failed, see the mv error above; these were not copied: $(ls -A -- "$stage")" >&2; exit 10; }`,
 		`left=$(find "$stage" -mindepth 1 -maxdepth 1 -print)`,
 		`[ -z "$left" ] || { echo "wardyn: another run wrote to $dest while it was being filled; its files were kept, and these were not copied: $(ls -A -- "$stage")" >&2; exit 8; }`,
 		`echo "wardyn: filled $dest at $(git -C "$dest" rev-parse HEAD)"`,

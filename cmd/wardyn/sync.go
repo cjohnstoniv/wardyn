@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -134,7 +135,7 @@ in this process. Plain sync's ticket opens only the sync; with --git or
 	cmd.Flags().IntVar(&f.maxPullDeletes, "max-pull-deletes", 20, "most files --pull-deletes may remove here in one pass; over it, none is removed")
 	cmd.Flags().BoolVar(&f.git, "git", false, "after the first pass, send this computer's current branch and its history to the sandbox as a git bundle")
 	cmd.Flags().BoolVar(&f.pullCommits, "pull-commits", false, "after the first pass, fetch the sandbox's new commits into the branch wardyn/sync-<run> here (never into your working tree)")
-	cmd.Flags().Int64Var(&f.maxPullBytes, "max-pull-bytes", foldersync.DefaultMaxPullBytes, "most bytes one pass may pull from the sandbox (a single file over 256 MiB is always refused)")
+	cmd.Flags().Int64Var(&f.maxPullBytes, "max-pull-bytes", foldersync.DefaultMaxPullBytes, "most bytes of files one pass may keep from the sandbox; reads dropped because a file changed get about as much again and count in the pulled bytes (a single file over 256 MiB is always refused)")
 	cmd.Flags().BoolVar(&f.advertisedProxy, "advertised-proxy", false, "connect through the ProxyCommand this deployment advertises (it runs on this computer)")
 	cmd.Flags().BoolVar(&f.key, "key", false, "connect with the SSH key even when the deployment offers SSH tickets")
 	return cmd
@@ -344,6 +345,11 @@ func keepWatchingAfterRefusal(w io.Writer, watch bool, err error) error {
 	return nil
 }
 
+// reportedSyncError is a failed pass the gateway took the account of: a run holding its agent for that pass fails.
+type reportedSyncError struct{ error }
+
+func (e reportedSyncError) Unwrap() error { return e.error }
+
 func runSyncLoop(ctx context.Context, cmd *cobra.Command, sy *foldersync.Syncer, sess *syncSession, f syncFlags, gitStep func() error) error {
 	warned := false // a durability warning is printed once, however many passes hit it
 	for first := true; ; first = false {
@@ -356,7 +362,9 @@ func runSyncLoop(ctx context.Context, cmd *cobra.Command, sy *foldersync.Syncer,
 			if ctx.Err() != nil {
 				return errors.New("sync: interrupted")
 			}
-			sess.report(syncPassReport{Error: foldersync.Shown(err.Error())})
+			if sess.report(syncPassReport{Error: foldersync.Shown(err.Error())}) {
+				return reportedSyncError{fmt.Errorf("sync: %w", err)}
+			}
 			return fmt.Errorf("sync: %w", err)
 		}
 		sess.report(syncPassReport{Complete: true, DeletedOnLaptop: len(rep.DeletedLocal)})
@@ -469,7 +477,7 @@ func dialSyncGateway(ctx context.Context, gw sshGateway, runID string, signer ss
 		HostKeyCallback: syncHostKeyCallback(gw),
 		Timeout:         syncDialTimeout,
 	}
-	return syncHandshake(conn, gw, cfg)
+	return syncHandshake(ctx, conn, gw, cfg)
 }
 
 // syncHostKeyCallback trusts only the host key whose fingerprint /healthz advertised.
@@ -482,9 +490,10 @@ func syncHostKeyCallback(gw sshGateway) ssh.HostKeyCallback {
 	}
 }
 
-// syncHandshake is the SSH handshake over conn, bounded by syncHandshakeTimeout.
-func syncHandshake(conn net.Conn, gw sshGateway, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+// syncHandshake is the SSH handshake over conn, bounded by syncHandshakeTimeout and by ctx.
+func syncHandshake(ctx context.Context, conn net.Conn, gw sshGateway, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	port := portOr22(gw.port)
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	// Closing the connection ends the handshake on either transport: a ProxyCommand's
 	// pipes take no deadline, so a socket deadline alone would not bound it.
 	timer := time.AfterFunc(syncHandshakeTimeout, func() { _ = conn.Close() })
@@ -534,22 +543,25 @@ func dialSyncTicket(ctx context.Context, c *sdk.Client, gw sshGateway, runID str
 		return nil, fmt.Errorf("sync: connect to the gateway: %w", err)
 	}
 	conn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
-	return syncHandshake(conn, gw, &ssh.ClientConfig{User: runID, HostKeyCallback: syncHostKeyCallback(gw), Timeout: syncDialTimeout})
+	return syncHandshake(ctx, conn, gw, &ssh.ClientConfig{User: runID, HostKeyCallback: syncHostKeyCallback(gw), Timeout: syncDialTimeout})
 }
 
 // procConn is the connection a ProxyCommand provides: its stdout and stdin.
 type procConn struct {
-	cmd *exec.Cmd
-	r   io.ReadCloser
-	w   io.WriteCloser
+	cmd    *exec.Cmd
+	r      io.ReadCloser
+	w      io.WriteCloser
+	closed sync.Once // the handshake's two bounds and its error path may close together
 }
 
 func (p *procConn) Read(b []byte) (int, error)  { return p.r.Read(b) }
 func (p *procConn) Write(b []byte) (int, error) { return p.w.Write(b) }
 func (p *procConn) Close() error {
-	_ = p.w.Close()
-	_ = p.cmd.Process.Kill()
-	_ = p.cmd.Wait()
+	p.closed.Do(func() {
+		_ = p.w.Close()
+		_ = p.cmd.Process.Kill()
+		_ = p.cmd.Wait()
+	})
 	return nil
 }
 func (p *procConn) LocalAddr() net.Addr              { return procAddr{} }
@@ -791,16 +803,29 @@ func setLocalFolder(body *sdk.CreateRunRequest, dir, remoteDir string, createJSO
 // never seeded (replayedFolder); one that has ended reports its own outcome
 // without --wait too, so a script does not take a failed run for a started one.
 func seedThenWait(cmd *cobra.Command, c *sdk.Client, run sdk.CreateRunResult, dir, remoteDir string, wait bool, timeout time.Duration) error {
+	if wait && dir != "" {
+		// --timeout is one deadline for the setup reads, the folder's first sync and the wait.
+		parent := cmd.Context()
+		ctx, cancel := context.WithDeadlineCause(parent, time.Now().Add(timeout), errWaitTimeout)
+		defer cancel()
+		cmd.SetContext(ctx)
+		defer cmd.SetContext(parent)
+	}
+	var ended bool
+	var err error
 	if run.Replayed && dir != "" {
-		ended, err := replayedFolder(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, dir, remoteDir)
-		if err != nil {
-			return err
+		ended, err = replayedFolder(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, dir, remoteDir)
+	} else {
+		err = seedLocalFolder(cmd, c, run.ID, dir, remoteDir, timeout)
+	}
+	if err != nil {
+		var coded *exitError
+		if context.Cause(cmd.Context()) == errWaitTimeout && !errors.As(err, &coded) {
+			return &exitError{code: 124, err: fmt.Errorf("timed out after %s before run %s's folder was seeded: %w", timeout, run.ID, err)}
 		}
-		wait = wait || ended
-	} else if err := seedLocalFolder(cmd, c, run.ID, dir, remoteDir, timeout); err != nil {
 		return err
 	}
-	if wait {
+	if wait || ended {
 		return waitForRun(cmd.Context(), cmd.ErrOrStderr(), c, run.ID, timeout)
 	}
 	return nil
@@ -816,27 +841,37 @@ func seedLocalFolder(cmd *cobra.Command, c *sdk.Client, id uuid.UUID, dir, remot
 	}
 	errW := cmd.ErrOrStderr()
 	fmt.Fprintf(errW, "waiting for run %s's sandbox to seed %s into it\n", id, dir)
-	deadline := time.Now().Add(timeout)
+	upCtx, cancel := context.WithDeadlineCause(cmd.Context(), time.Now().Add(timeout), errWaitTimeout)
+	defer cancel()
+	notUp := &exitError{code: 124, err: fmt.Errorf("run %s's sandbox was not up within --timeout %s, so %s was not seeded", id, timeout, dir)}
 	for {
-		run, err := c.GetRun(cmd.Context(), id)
+		run, err := c.GetRun(upCtx, id)
 		switch {
+		case context.Cause(upCtx) == errWaitTimeout:
+			return notUp
 		case err != nil:
 			return err
 		case run.State == types.RunRunning:
 			err := runSync(cmd, c, id.String(), dir, syncFlags{remoteDir: remoteDir, maxPullBytes: foldersync.DefaultMaxPullBytes, maxPullDeletes: 20})
-			if err != nil {
+			var reported reportedSyncError
+			switch {
+			case errors.As(err, &reported):
+				// The gateway's answer says it took the report, not that the run recorded it.
+				return fmt.Errorf("%w\nthe failure was reported for run %s. Check it with 'wardyn run get %s': if it still waits for this folder, seed it with: %s", err, id, id, syncCommand(id, dir, remoteDir))
+			case err != nil:
 				return fmt.Errorf("%w\nthe agent of run %s is held for this folder: before the run's seed wait ends, seed it with: %s", err, id, syncCommand(id, dir, remoteDir))
 			}
 			fmt.Fprintf(errW, "seeded %s; the agent of run %s starts now. Keep it in step with: %s --watch\n", dir, id, syncCommand(id, dir, remoteDir))
 			return nil
 		case run.State.IsTerminal():
 			return &exitError{code: 1, err: fmt.Errorf("run %s ended %s before its folder was seeded", id, run.State)}
-		case time.Now().After(deadline):
-			return &exitError{code: 124, err: fmt.Errorf("run %s's sandbox was not up within --timeout %s, so %s was not seeded", id, timeout, dir)}
 		}
 		select {
-		case <-cmd.Context().Done():
-			return cmd.Context().Err()
+		case <-upCtx.Done():
+			if context.Cause(upCtx) == errWaitTimeout {
+				return notUp
+			}
+			return upCtx.Err()
 		case <-time.After(waitPollInterval):
 		}
 	}

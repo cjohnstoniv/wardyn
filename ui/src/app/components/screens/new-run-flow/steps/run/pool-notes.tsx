@@ -9,6 +9,7 @@
 // from a fact the pool list carries; none is shown when the fact is absent.
 import { Link } from "react-router-dom";
 import type { RunnerPoolCatalogueEntry, RunnerPoolRunType } from "../../../../../lib/types/runner-pools";
+import { NR_RUN } from "../../../../wardyn/copy/new-run/run";
 import { NR_USER_POOLS, RES } from "../../../../wardyn/copy/runner-pools";
 import { limitsFor, poolHasNoRoom } from "./pool-model";
 
@@ -27,20 +28,20 @@ function Line({ text, to, link }: { text: string; to: string; link: string }) {
   );
 }
 
-/** The biggest run a pool's runners take, never past what this run type's own maximum allows. */
+/** The most a pool's runners take per run, never past what this run type's own maximum allows. */
 function biggestRun(pool: RunnerPoolCatalogueEntry, runType: RunnerPoolRunType | undefined): string | undefined {
   const c = pool.capacity;
   if (!c || c.runners === 0) return undefined;
   const eff = limitsFor(pool, runType);
   const within = (v: number, cap?: { value: number; unlimited?: boolean }) => (cap && !cap.unlimited ? Math.min(v, cap.value) : v);
   const big = c.largest_per_run;
-  return NR_USER_POOLS.BIGGEST_RUN(
-    RES.AMOUNTS(
-      round1(within(big.cpu_millis, eff?.cpu_millis.cap) / 1000),
-      round1(within(big.memory_mib, eff?.memory_mib.cap) / 1024),
-      round1(within(big.disk_mib, eff?.disk_mib.cap) / 1024),
-    ),
+  const amounts = RES.AMOUNTS(
+    round1(within(big.cpu_millis, eff?.cpu_millis.cap) / 1000),
+    round1(within(big.memory_mib, eff?.memory_mib.cap) / 1024),
+    round1(within(big.disk_mib, eff?.disk_mib.cap) / 1024),
   );
+  // largest_per_run takes each limit's maximum on its own, so with several runners it may describe none of them.
+  return c.runners === 1 ? NR_USER_POOLS.BIGGEST_RUN(amounts) : NR_RUN.POOL_HIGHEST_LIMITS(amounts);
 }
 
 export function PoolNotes({ pools, chosen, runType, otherUnit }: { pools: RunnerPoolCatalogueEntry[]; chosen: RunnerPoolCatalogueEntry | undefined; runType: RunnerPoolRunType | undefined; otherUnit?: boolean }) {
