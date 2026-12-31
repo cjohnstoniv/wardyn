@@ -2301,7 +2301,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Off by default. When off, New Run shows "Your computer" as blocked by your organisation, and `local_folder.runner_id` is refused with `computer_folders_off`.
 - When on, a person picks a folder through their own runner in folder-only mode (`wardyn-runnerd serve --substrate folders`). Wardyn copies it into the sandbox before the agent starts. See [hybrid-laptops.md](operations/hybrid-laptops.md#a-folder-on-your-computer-for-a-remote-sandbox).
-- It reaches no more than `wardyn sync` does today. The runner lists only folders under its roots, and never sends a root, a home folder or a hidden folder. It follows no symlink and refuses a credential folder. It leaves out every credential folder inside the chosen one, both ways ([the list](operations/hybrid-laptops.md#a-folder-on-your-computer-for-a-remote-sandbox)). `WARDYN_SYNC_DENY` applies to every pass.
+- It reaches no more than `wardyn sync` does today. The runner lists only folders under its roots, and never sends a root, home folder or hidden folder. It follows no symlink and refuses a credential folder. It leaves out every credential folder inside the chosen one, both ways ([the list](operations/hybrid-laptops.md#a-folder-on-your-computer-for-a-remote-sandbox)). `WARDYN_SYNC_DENY` applies to every pass.
 
 ### `WARDYN_SSH_ROLE_TTL`
 
