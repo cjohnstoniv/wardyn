@@ -26,7 +26,9 @@ test.describe.configure({ mode: "serial" });
 // folds PENDING into the Running section rather than a "Pending" badge).
 async function openRuns(page: Page): Promise<void> {
   await gotoConsole(page);
-  await navTo(page, "Runs");
+  // The console lands on Runs. Pressing its sidebar entry again reads the board anew and swaps the rows for a skeleton,
+  // which can happen between the press and the release of the next row click, so that click opens nothing.
+  if (new URL(page.url()).pathname !== "/runs") await navTo(page, "Runs");
   await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
   await expect(page.getByText("e2e fixture 0")).toBeVisible();
 }
