@@ -231,6 +231,9 @@ func (s *Server) runQueuedStart(st *queuedStart) *queueEnd {
 		return end
 	}
 	s.queueRaceAt(queueRaceStartAfterPrecheck)
+	if end := s.queuedRecordingUnreadEnd(st.ctx, st.run); end != nil {
+		return end
+	}
 	reqCC, refusal := runRequestEnums(req)
 	if refusal.write(s, st.cw, st.r) {
 		return st.refusalEnd()
@@ -324,6 +327,24 @@ func (s *Server) queuedLifetimeEnd(ctx context.Context, anchor types.AgentRun) *
 			extra: map[string]any{"reason": queueStartClockUnreadable}}
 	}
 	return lifetimePassedEnd(anchor, now)
+}
+
+// queuedRecordingUnreadEnd puts a promoted run back in its queue when recording is required and its runner's facts
+// cannot be read now, as while it reconnects: dispatch would fail the run (applyRunRecording). It goes back quietly, as
+// a failed clock read does, and the next pass finds a runner for it as it did for this one. nil when it may start, a run
+// bound to no runner included.
+func (s *Server) queuedRecordingUnreadEnd(ctx context.Context, run types.AgentRun) *queueEnd {
+	if s.cfg.RecordingStore == nil || (run.RunnerID == nil && run.RunnerPoolExecutor == "") {
+		return nil
+	}
+	if _, known := s.targetRecords(ctx, run); known {
+		return nil
+	}
+	if _, required, _ := s.recordingRequired(ctx, run); !runnerRecordingDemand(required, run.MachineKind) {
+		return nil
+	}
+	return &queueEnd{hint: recordingFactsUnreadMsg, wait: runnerpool.WaitNoRunnerFree, quiet: true,
+		extra: map[string]any{"reason": string(placement.ReasonRunnerRecordingOff)}}
 }
 
 // signInEnd is end, or for a scheduled run whose start found its owner's model sign-in refused (the
@@ -543,6 +564,12 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 	// A run whose cap passed while it waited (a cap set by an elevation that ended, say) ends here,
 	// before anything is minted, rather than starting for the seconds until the sweep kills it.
 	if end := s.queuedLifetimeEnd(st.ctx, anchor); end != nil {
+		return end
+	}
+
+	// Asked again on the runner the start chose, before anything is minted: from here on the run cannot go back.
+	placed.MachineKind = run.MachineKind
+	if end := s.queuedRecordingUnreadEnd(st.ctx, placed); end != nil {
 		return end
 	}
 

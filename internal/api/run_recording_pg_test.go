@@ -238,6 +238,33 @@ func TestPG_RecordingRequired_HoldsARunWithNoPool(t *testing.T) {
 		wantRefusal(t, "required, no store", resolve(local), placement.ReasonRecordingStoreOff, runnerpool.RecordingStoreOffMsg())
 	})
 
+	// A queued run whose runner is reconnecting as it is promoted goes back to its queue, only while recording is required.
+	t.Run("queue start", func(t *testing.T) {
+		e.srv.cfg.RecordingStore = fs
+		run := types.AgentRun{ID: uuid.New(), CreatedBy: e.personP, RunnerID: &id}
+		for _, tc := range []struct {
+			name     string
+			required types.RecordingRequirement
+			known    bool
+			requeued bool
+		}{
+			{"required, facts unknown", types.RecordingRequired, false, true},
+			{"required, facts known", types.RecordingRequired, true, false},
+			{"preferred, facts unknown", types.RecordingPreferred, false, false},
+		} {
+			e.requireRecording(tc.required)
+			e.setRecords(id, true)
+			if !tc.known {
+				delete(e.runner.runnerFacts, id.String())
+			}
+			end := e.srv.queuedRecordingUnreadEnd(context.Background(), run)
+			if (end != nil) != tc.requeued || (end != nil && (end.wait != runnerpool.WaitNoRunnerFree || !end.quiet)) {
+				t.Errorf("%s: end = %+v, want requeued %v", tc.name, end, tc.requeued)
+			}
+		}
+		e.setRecords(id, true)
+	})
+
 	t.Run("dispatch", func(t *testing.T) {
 		wait, limit := recordingFactsWait, recordingFactsLimit
 		recordingFactsWait, recordingFactsLimit = time.Millisecond, 50*time.Millisecond
