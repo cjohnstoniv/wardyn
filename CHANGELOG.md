@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- The console's development tools now use minimatch 11.0.25 (GHSA-p9q2-3w37-w9wr). Nothing shipped changes.
+
 ## [0.12.2] — 2026-12-26
 
 A patch release of the 0.12 line that corrects faults found in reviews of 0.12.0 and 0.12.1. It adds no database
