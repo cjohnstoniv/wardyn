@@ -221,6 +221,13 @@ LANE_UI_ADDR=("${WARDYN_E2E_UI_ADDR}")
 LANE_INTERNAL_ADDR=("${WARDYN_E2E_INTERNAL_ADDR}")
 LANE_PROXY_ADDR=("${WARDYN_E2E_PROXY_ADDR:-}")
 LANE_DB=("${DB}")
+# noon_zone <UTC hour>: the time zone where that hour is noon. The browser runs in it, so a run that crosses midnight
+# UTC does not move the seeded finished runs from "Ended today" to a closed section.
+noon_zone() {
+  local off=$((12 - 10#$1))
+  if [ "${off}" -ge 0 ]; then echo "Etc/GMT-${off}"; else echo "Etc/GMT+$((-off))"; fi # the sign is reversed in these names
+}
+
 # lane_ports: every port the lanes were given, for pick_free_port to skip. A
 # picked port stays free until its backend binds it, so the OS can hand it out
 # again, and two lanes on one port share e2e-backend.sh's per-port pid file: one
@@ -409,7 +416,7 @@ run_lane() {
     # so a shared dir would let one spec — or one concurrent lane — delete
     # another's failure evidence (screenshot, video, error-context) before
     # anything saw it.
-    ( cd ui && PLAYWRIGHT_JSON_OUTPUT_NAME="${results_json}" pnpm exec playwright test "${spec_rel}" --workers=1 --reporter=list,json --output="test-results/${spec_name}" ) && spec_ok=1
+    ( cd ui && TZ="$(noon_zone "$(date -u +%H)")" PLAYWRIGHT_JSON_OUTPUT_NAME="${results_json}" pnpm exec playwright test "${spec_rel}" --workers=1 --reporter=list,json --output="test-results/${spec_name}" ) && spec_ok=1
 
     # Read the stats Playwright's own run just wrote, defaulting every field to 0
     # (`// 0`) so a missing/corrupt results.json cannot throw arithmetic garbage
