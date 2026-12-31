@@ -15,7 +15,7 @@
 # edits, deletes or retags a release or image.
 # The image list is derived from .github/workflows/release.yml (every `- name: <image>` matrix entry); the
 # expected assets are one sbom-<image>.cdx.json per image, every name on the release-assets job's `for want in`
-# list (that list includes the macOS runner package, wardyn-runnerd.pkg, which exists from 0.9.3, the licence tarball, wardyn-licenses.tar.gz, which exists from 0.9.4, and the CLI installers, install-cli.sh and install-cli.ps1, and the Windows CLI binaries, wardyn-windows-amd64.exe and wardyn-windows-arm64.exe, which exist from 0.10.0; older versions are checked without them), wardyn-$V.tgz and, from 0.11.0-rc.8, wardyn-runnerd-$V.tgz. A missing name AND an extra name are each a failure.
+# list (that list includes the macOS runner package, wardyn-runnerd.pkg, which exists from 0.9.3, the licence tarball, wardyn-licenses.tar.gz, which exists from 0.9.4, and the CLI installers, install-cli.sh and install-cli.ps1, and the Windows CLI binaries, wardyn-windows-amd64.exe and wardyn-windows-arm64.exe, which exist from 0.10.0, and docker-compose.yaml, which exists from 0.12.3; older versions are checked without them), wardyn-$V.tgz and, from 0.11.0-rc.8, wardyn-runnerd-$V.tgz. A missing name AND an extra name are each a failure.
 # Every image index must also contain linux/amd64 and linux/arm64; a missing platform fails with the image name.
 # WSL law: an empty DOCKER_CONFIG so the desktop credential helper cannot break anonymous pulls of public packages.
 # For every tag, the GitHub Latest label and :latest on every image release.yml floats must both name the highest published final release.
@@ -73,6 +73,8 @@ case "$V" in 0.9.3-rc.1|0.9.3-rc.2) WANT=$(grep -vx 'wardyn-runnerd.pkg' <<<"$WA
 [ "$(printf '%s\n' "${V%%-*}" 0.9.4 | sort -V | head -1)" = 0.9.4 ] || WANT=$(grep -vx 'wardyn-licenses.tar.gz' <<<"$WANT")
 # The two CLI installers (install-cli.sh, install-cli.ps1), the Sigstore bundle SHA256SUMS.sigstore.json and the Windows CLI binaries (wardyn-windows-*.exe) first shipped in 0.10.0.
 [ "$(printf '%s\n' "${V%%-*}" 0.10.0 | sort -V | head -1)" = 0.10.0 ] || WANT=$(grep -vE '^(install-cli\.|SHA256SUMS\.sigstore\.json$|wardyn-windows-)' <<<"$WANT")
+# The compose file install.sh checks first shipped as an asset in 0.12.3.
+[ "$(printf '%s\n' "${V%%-*}" 0.12.3 | sort -V | head -1)" = 0.12.3 ] || WANT=$(grep -vx 'docker-compose.yaml' <<<"$WANT")
 # The chart refs are the ones release.yml's chart job signs, `cosign sign --yes "<ref>@<digest>"`: wardyn, and from 0.11.0-rc.8 on also wardyn-runnerd.
 CHART_REFS=$(sed -n 's/.*cosign sign --yes "\(ghcr\.io\/[^@"]*charts[^@"]*\)@.*/\1/p' "$RELEASE_YML" | sort -u)
 RUNNERD_CHART=

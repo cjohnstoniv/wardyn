@@ -135,7 +135,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "${WARDYN_
 ## 5. Verify the release assets
 
 - Each release carries the per-image SBOMs, `THIRD-PARTY-NOTICES.md`, `LICENSE`, `NOTICE`, `install.sh`, the six `wardyn-<os>-<arch>` CLI binaries, the four `wardyn-runnerd-<os>-<arch>` runner binaries, `wardyn-runner-units.tar.gz`, and a signed `SHA256SUMS` — `release.yml`'s `release-assets` job fails the release unless every one of them landed.
-- `install-cli.sh`, `install-cli.ps1`, the macOS runner package `wardyn-runnerd.pkg` (from 0.10.0 with the `wardyn` CLI) and `wardyn-licenses.tar.gz` (the licence texts for the binaries) are release assets too, all under the same `SHA256SUMS`.
+- `install-cli.sh`, `install-cli.ps1`, the macOS runner package `wardyn-runnerd.pkg` (from 0.10.0 with the `wardyn` CLI) and `wardyn-licenses.tar.gz` (the licence texts for the binaries) and, from 0.12.3, `docker-compose.yaml` (the file `install.sh` runs) are release assets too, all under the same `SHA256SUMS`.
 - `gh release download` is a GitHub CLI command too, so it needs the same sign-in; the assets are also plain downloads at `https://github.com/cjohnstoniv/wardyn/releases/download/v${WARDYN_VERSION}/<asset>`.
 
 ```sh
@@ -164,7 +164,7 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 
 > [!IMPORTANT]
 > `install.sh` is not a shorter way to run the steps above.
-> It makes exactly one integrity check — the first bullet — and even that one is **same-origin**:
+> It checks two files, the CLI and the compose file, and both checks are **same-origin**:
 
 - **The CLI binary** it puts on your PATH is hashed (`sha256_hex`) against a `SHA256SUMS` fetched from the *same* `releases/download/<tag>/` base as the binary itself, and `install_cli` dies on a mismatch rather than installing it unverified.
   - That catches a truncated download or the wrong asset.
@@ -185,10 +185,12 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   - Since 0.7 that path runs `cosign verify` + `cosign verify-attestation` itself when `cosign` is on your PATH, refuses an image that fails, and says plainly that nothing was checked when it is not.
   - `WARDYN_BUILD_LOCAL=1` skips the pull entirely and builds from your own tree.
 - **The compose file** — [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml), which decides which images run, which ports publish on which interface, whether `WARDYN_LOCAL_MODE` is on, and what is bind-mounted.
-  - It is fetched from the release tag over TLS with **no digest check at all**, because it is not among the signed release assets.
-  - It is short by design and stays at `~/.wardyn/docker-compose.yaml` for you to read.
+  - From 0.12.3 it is a release asset. The installer hashes it against the release's `SHA256SUMS`, and stops with nothing replaced when they differ or the list does not name it.
+  - So a moved release tag cannot change it. A tampered release still can, as for the CLI.
+  - It stays at `~/.wardyn/docker-compose.yaml`, unchanged, for you to read and to compare with a `SHA256SUMS` you verified in step 5.
+  - A release before 0.12.3 has no such asset. The installer then takes the file from the release tag over TLS, with no check, and says so.
 - **The Claude Code image, only if you say yes to the installer's offer to build it.**
-  - The installer fetches the release tag's source archive from `github.com/<repo>/archive/refs/tags/<tag>.tar.gz` over TLS with **no digest check**, like the compose file, because that archive is not among the signed release assets.
+  - The installer fetches the release tag's source archive from `github.com/<repo>/archive/refs/tags/<tag>.tar.gz` over TLS with **no digest check**, because that archive is not among the signed release assets.
   - `docker build` then runs that archive's Dockerfile on your machine.
   - The resulting `wardyn/agent-claude-code:local` is built locally, so it is unsigned and has no SBOM for steps 1-5 to check.
   - The installer deletes the archive once the build ends.

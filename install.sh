@@ -111,6 +111,10 @@ sha256_hex() {
   fi | awk '{print $1}'
 }
 
+# listed_hash NAME — the hash that the SHA256SUMS text on stdin gives for exactly NAME
+# (`<hash>  ./<name>`), or nothing.
+listed_hash() { awk -v a="$1" '{n=$2; sub(/^\.\//,"",n); if (n==a) print $1}' | head -1; }
+
 # mint_age_key — the secret-store key, one `AGE-SECRET-KEY-…` line minted by the
 # wardynd image, or die. POSIX sh has no pipefail, so the result is checked here.
 mint_age_key() {
@@ -236,9 +240,8 @@ if [ -z "$VERSION" ]; then
 fi
 case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
 # A release TAG — never anything that can act as a URL path. VERSION is
-# interpolated into its fetch URLs (the compose file on raw.githubusercontent,
-# the CLI asset and the SHA256SUMS it is checked against, and the optional image
-# build's source archive, all on github.com) and into
+# interpolated into its fetch URLs (the compose file, the CLI, the SHA256SUMS both
+# are checked against, and the optional image build's source archive) and into
 # every image ref below. curl resolves `..` segments BEFORE it dials (RFC 3986
 # s5.2.4), so `WARDYN_VERSION=v/../../../attacker/evil/main` walks out of
 # ${REPO} and re-points those downloads at an arbitrary owner — SHA256SUMS
@@ -250,6 +253,7 @@ case "$VERSION" in
     die "WARDYN_VERSION must be a release tag (letters, digits and . _ + -), not '${VERSION}' — it is used as a URL path segment and a container image tag." ;;
 esac
 SEMVER="${VERSION#v}"
+RELEASE_BASE="https://github.com/${REPO}/releases/download/${VERSION}"
 # The wardynd image is named three times — the key mint, the fresh .env, the upgrade
 # rewrite — and a version-pin that disagreed with itself across them is exactly
 # the class of bug the upgrade path already shipped once. Name it once.
@@ -417,13 +421,24 @@ if [ -f .env ]; then
   fi
 fi
 
-# The compose file comes from the tag itself, so this works the moment a release
-# exists — no dependency on a release asset having been uploaded. It is fetched beside the live one and
-# renamed over it only when complete.
+# The compose file is a release asset, checked against the release's SHA256SUMS before it replaces the live one. A
+# moved tag therefore cannot change it. It is fetched beside the live one and renamed over it only when complete.
 say "Fetching the compose definition"
 NEW_DIR=$(mktemp -d .new.XXXXXX) || die "could not create a temporary directory in ${HOME_DIR}"
-fetch "https://raw.githubusercontent.com/${REPO}/${VERSION}/deploy/compose/docker-compose.yaml" \
-  -o "${NEW_DIR}/docker-compose.yaml" || die "could not fetch the compose file for ${VERSION}"
+if older_than "${SEMVER}" 0.12.3-rc.1; then
+  # No release before 0.12.3 has the asset, so a person who pins one still gets that tag's file, unchecked and told so.
+  say "Releases before 0.12.3 list no checksum for this file: taking it from the ${VERSION} tag, unchecked"
+  fetch "https://raw.githubusercontent.com/${REPO}/${VERSION}/deploy/compose/docker-compose.yaml" \
+    -o "${NEW_DIR}/docker-compose.yaml" || die "could not fetch the compose file for ${VERSION}"
+else
+  fetch "${RELEASE_BASE}/docker-compose.yaml" -o "${NEW_DIR}/docker-compose.yaml" \
+    || die "could not fetch the compose file for ${VERSION}"
+  want=$(fetch "${RELEASE_BASE}/SHA256SUMS" | listed_hash docker-compose.yaml)
+  [ -n "${want}" ] || die "could not check the compose file for ${VERSION}: its SHA256SUMS could not be read, or does not list docker-compose.yaml. Nothing was installed"
+  got=$(sha256_hex "${NEW_DIR}/docker-compose.yaml")
+  [ -n "${got}" ] || die "could not check the compose file: this needs sha256sum or shasum"
+  [ "${want}" = "${got}" ] || die "checksum mismatch for docker-compose.yaml (want ${want}, got ${got}) — refusing to install it"
+fi
 REPLACING=1
 mv -f "${NEW_DIR}/docker-compose.yaml" docker-compose.yaml || die "could not replace ${HOME_DIR}/docker-compose.yaml"
 
@@ -731,9 +746,8 @@ install_cli() {
   case "$os" in linux|darwin) ;; *) say "No published wardyn CLI for ${os}; skipping"; return 0 ;; esac
 
   asset="wardyn-${os}-${arch}"
-  base="https://github.com/${REPO}/releases/download/${VERSION}"
   tmp="${HOME_DIR}/.wardyn-cli.$$"
-  fetch "${base}/${asset}" -o "${tmp}" 2>/dev/null || {
+  fetch "${RELEASE_BASE}/${asset}" -o "${tmp}" 2>/dev/null || {
     say "Could not download the ${asset} CLI; skipping (the console still works)"
     rm -f "${tmp}"; return 0
   }
@@ -741,11 +755,8 @@ install_cli() {
   # Verify against the release's SHA256SUMS. A failure here is FATAL, not a
   # skip: silently installing an unverified binary onto PATH is worse than
   # having no CLI at all.
-  if sums=$(fetch "${base}/SHA256SUMS" 2>/dev/null) && [ -n "${sums}" ]; then
-    # SHA256SUMS lists names as `<hash>  ./<name>`, so strip the leading ./ and
-    # match the basename EXACTLY — a substring match would let
-    # wardyn-linux-amd64 be satisfied by a line for some other asset.
-    want=$(printf '%s\n' "${sums}" | awk -v a="${asset}" '{n=$2; sub(/^\.\//,"",n); if (n==a) print $1}' | head -1)
+  if sums=$(fetch "${RELEASE_BASE}/SHA256SUMS" 2>/dev/null) && [ -n "${sums}" ]; then
+    want=$(printf '%s\n' "${sums}" | listed_hash "${asset}")
     if [ -n "${want}" ]; then
       got=$(sha256_hex "${tmp}")
       [ "${want}" = "${got}" ] || { rm -f "${tmp}"; die "checksum mismatch for ${asset} (want ${want}, got ${got}) — refusing to install it"; }

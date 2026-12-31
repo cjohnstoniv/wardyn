@@ -30,10 +30,9 @@
 #   T4 PASS   .env is born 0600 with no chmod at all                        (H6)
 #   T5 PASS   upgrade re-mints an empty/quoted-empty/placeholder token, leaves
 #             a real one alone, and refuses a keyless .env (8 rows)         (H16)
-#   T6 PASS   pins today's accepted risk — a tampered compose file installs
-#             uncaught (docs/VERIFY.md; THREAT-MODEL §5 residual 32). Set
-#             WARDYN_EXPECT_COMPOSE_DIGEST=1 once a digest exists, to flip
-#             this to asserting the tamper is refused instead.          (H3)
+#   T6 PASS   the compose file is checked against the release's SHA256SUMS and
+#             refused when it differs or is not listed; before 0.12.3 it comes
+#             from the tag, with a line that says nothing checked it      (H3)
 #   T7 PASS   the documented upgrade — re-run the installer over a RUNNING
 #             stack — completes instead of dying on its own containers  (C01)
 #   T8 PASS   …while a FRESH install colliding with a foreign stack still refuses
@@ -202,30 +201,50 @@ if run_install "${d}/bin" "${d}/home"; then
 elif grep -q 'WARDYN_AGE_KEY' "${d}/home/install.out"; then pass "${t}"
 else fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"; fi
 
-# ── T6: tampered compose definition ────────────────────────────────────────
-# install.sh fetches deploy/compose/docker-compose.yaml from a MUTABLE tag ref
-# over raw.githubusercontent with no digest/SHA256SUMS check; the file is not
-# among the cosign-signed release assets (release.yml's checksums +
-# cosign-sign-blob steps). Accepted and published for 0.7 — docs/VERIFY.md and
-# THREAT-MODEL §5 residual 32. This case never skips (#463): by default it
-# PINS that accepted-risk state (the tamper is installed uncaught), and only
-# asserts the fetch fails closed once WARDYN_EXPECT_COMPOSE_DIGEST=1 says a
-# digest now exists — so a silent fix or a silent regression both show up.
-t="T6 tampered compose file (pinned accepted-risk, or refused once digest-checked)"
-d="${WORK}/t6"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"; : > "${d}/bin/state/tamper-compose"
-if run_install "${d}/bin" "${d}/home"; then accepted=1; else accepted=0; fi
-if [ "${WARDYN_EXPECT_COMPOSE_DIGEST:-0}" != "1" ]; then
-  if [ "${accepted}" = "1" ]; then
-    pass "${t}"
-  else
-    fail "${t}" "install.sh now refuses a tampered compose file — set WARDYN_EXPECT_COMPOSE_DIGEST=1 to pin the fixed state, and update docs/VERIFY.md + THREAT-MODEL §5 residual 32"
-  fi
-elif [ "${accepted}" = "1" ]; then
-  fail "${t}" "install.sh accepted a compose file naming evil/wardynd:latest on 0.0.0.0 with WARDYN_LOCAL_MODE=true"
-else
-  if grep -qi "checksum\|digest\|mismatch" "${d}/home/install.out"; then pass "${t}"
-  else fail "${t}" "install.sh died for an unrelated reason: $(tail -1 "${d}/home/install.out")"; fi
-fi
+# ── T6: the compose file is checked against the release's SHA256SUMS ───────
+# From 0.12.3 it is a release asset. A changed file, a list that cannot be read or that does not name it, or a host
+# with no hash tool stops the install before anything is replaced. An older release has no such asset: its file still
+# comes from its tag, and the transcript says that nothing checked it.
+t6_case() { # LABEL VERSION ok|MESSAGE [STATE-FILE…]
+  local label="$1" ver="$2" want="$3" d f; shift 3
+  t="T6/${label} compose file of ${ver}: ${want}"
+  d="${WORK}/t6-${label}"; upgrade_fixture "${d}"
+  printf 'services: {wardynd: {image: "the v0.6.5 compose file"}}\n' > "${d}/home/.wardyn/docker-compose.yaml"
+  cp "${d}/home/.wardyn/.env" "${d}/env.before"; cp "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"
+  for f in "$@"; do : > "${d}/bin/state/${f}"; done
+  if [ "${want}" = ok ]; then
+    if ! run_install "${d}/bin" "${d}/home" WARDYN_VERSION="${ver}"; then fail "${t}" "install.sh exited non-zero: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"
+    elif cmp -s "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"; then fail "${t}" "the compose file was not replaced"
+    else pass "${t}"; fi
+  elif run_install "${d}/bin" "${d}/home" WARDYN_VERSION="${ver}"; then fail "${t}" "install.sh went on with: $(cat "${d}/home/.wardyn/docker-compose.yaml")"
+  elif ! grep -qF -- "${want}" "${d}/home/install.out"; then fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+  elif ! cmp -s "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before" || ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
+    fail "${t}" "the refusal still changed the install"
+  else pass "${t}"; fi
+}
+t6_case listed     v0.12.3      ok sums
+t6_case candidate  v0.12.3-rc.1 'checksum mismatch for docker-compose.yaml' sums tamper-compose
+t6_case tampered   v0.12.3      'checksum mismatch for docker-compose.yaml' sums tamper-compose
+t6_case nolist     v0.12.3      'its SHA256SUMS could not be read'
+t6_case unlisted   v0.12.3      'does not list docker-compose.yaml' sums sums-other
+t6_case older      v0.12.2      ok
+t="T6 a release from 0.12.3 on never reads the compose file from the tag, and an older one says it is unchecked"
+if grep -q 'raw.githubusercontent.com' "${WORK}"/t6-{listed,candidate,tampered,nolist,unlisted}/bin/state/curl.log; then
+  fail "${t}" "$(grep -h 'raw.githubusercontent.com' "${WORK}"/t6-*/bin/state/curl.log | sort -u | tr '\n' ' ')"
+elif ! grep -q 'from the v0.12.2 tag, unchecked' "${WORK}/t6-older/home/install.out"; then fail "${t}" "v0.12.2 installed without that line"
+else pass "${t}"; fi
+# The same check where only `shasum` exists, as on macOS.
+t="T6 a mac-shaped PATH (no sha256sum) checks the compose file with \`shasum -a 256\`"
+d="${WORK}/t6-mac"; make_stubs "${d}/bin" no-sha256sum; mkdir -p "${d}/home"; : > "${d}/bin/state/sums"
+PATHX="${d}/bin:${d}/bin/macbin"
+if run_install "${d}/bin" "${d}/home" WARDYN_VERSION=v0.12.3; then pass "${t}"
+else fail "${t}" "install.sh exited non-zero: $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+rm "${d}/bin/macbin/shasum"; rm -rf "${d}/home"; mkdir "${d}/home"
+t="T6 a host with no hash tool is told so"
+if run_install "${d}/bin" "${d}/home" WARDYN_VERSION=v0.12.3; then fail "${t}" "installed with nothing checked"
+elif grep -q 'needs sha256sum or shasum' "${d}/home/install.out"; then pass "${t}"
+else fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"; fi
+PATHX=""
 
 # ── T7: the upgrade the closing banner documents ───────────────────────────
 # install.sh:328 tells the operator "Upgrade: re-run this installer at the new
@@ -535,8 +554,8 @@ else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | t
 
 # ── T20: WARDYN_VERSION is a TAG, not a URL path (F183) ────────────────────
 # The version string is interpolated straight into every fetch URL — the
-# compose file on raw.githubusercontent.com, and the CLI asset plus the
-# SHA256SUMS it is checked against on github.com — and into every image ref.
+# compose file, the CLI asset and the SHA256SUMS both are checked against —
+# and into every image ref.
 # A `../` walks OUT of the ${REPO} path segment and re-points those downloads
 # at an arbitrary owner. Because it moves the asset AND its SHA256SUMS
 # together, install_cli's same-origin checksum gate still passes: it compares

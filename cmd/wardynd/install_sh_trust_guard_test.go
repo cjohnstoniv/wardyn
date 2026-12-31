@@ -11,15 +11,8 @@
 //
 //	nice -n 10 GOMAXPROCS=8 go test -p 4 ./cmd/wardynd -run 'TestInstallSh|TestComposeDefault' -count=1
 //
-// H1/H2 (the admin token) and H6 (the .env mode) are FIXED — these now pin the
-// fix. H3 (the compose fetch has no digest) is an accepted risk for 0.7,
-// published in docs/VERIFY.md and threatmodel/THREAT-MODEL.md §5.
-// TestInstallSh_ComposeFetchIsVerified never skips (#463: a permanently-skipped
-// test proves nothing, forever): by default it PINS today's accepted-risk
-// state — no digest check — and fails the moment install.sh starts verifying
-// the fetch without WARDYN_EXPECT_COMPOSE_DIGEST=1 also being set to
-// acknowledge the change. Set WARDYN_EXPECT_COMPOSE_DIGEST=1 once a digest
-// exists to flip the assertion and pin the fixed state instead.
+// H1/H2 (the admin token), H3 (the compose fetch) and H6 (the .env mode) are
+// FIXED — these pin the fixes.
 
 package main
 
@@ -191,39 +184,26 @@ func TestInstallShGuards_AreNotSatisfiedByComments(t *testing.T) {
 	}
 }
 
-// The compose definition — the file that decides which image runs, which
-// ports publish on which interface, whether WARDYN_LOCAL_MODE is on, and what
-// gets bind-mounted (the docker socket) — is fetched from a MUTABLE tag ref
-// over raw.githubusercontent and is not among the cosign-signed release assets
-// (release.yml's checksums + cosign-sign-blob steps). For 0.7 that is a
-// PUBLISHED accepted risk — docs/VERIFY.md "6. What the one-line installer
-// checks — and what it leaves to you" and threatmodel/THREAT-MODEL.md §5
-// residual 32. This test never skips (#463): by default it PINS that
-// unverified state, and fails if install.sh starts verifying the fetch
-// without WARDYN_EXPECT_COMPOSE_DIGEST=1 also flipping the assertion — so a
-// silent fix here can't go unnoticed, and a silent regression can't either.
+// The compose definition decides which image runs, which ports publish on
+// which interface, whether WARDYN_LOCAL_MODE is on, and what gets bind-mounted
+// (the docker socket). It is a release asset, and install.sh must refuse it on
+// a hash that differs from SHA256SUMS before it replaces the live file. T6 of
+// scripts/test-install-sh-trust.sh runs the refusals.
 func TestInstallSh_ComposeFetchIsVerified(t *testing.T) {
 	src := readInstallSh(t)
-	fetch := strings.Index(src, "deploy/compose/docker-compose.yaml")
-	if fetch < 0 {
-		t.Fatal("install.sh no longer fetches deploy/compose/docker-compose.yaml — update this guard")
-	}
-	after := src[fetch:]
-	// Go's regexp caps a repeat count at 1000, so the window is cut in code:
-	// the checksum must sit within 1200 bytes of the compose fetch, and its
-	// fail-closed die within 400 bytes of the checksum.
-	if len(after) > 1600 {
-		after = after[:1600]
-	}
-	verified := regexp.MustCompile(`docker-compose\.yaml[\s\S]*?(SHA256SUMS|sha256sum|shasum)[\s\S]{0,400}die "`).MatchString(after)
-	if os.Getenv("WARDYN_EXPECT_COMPOSE_DIGEST") == "1" {
-		if !verified {
-			t.Errorf("install.sh fetches the compose file and never checks it against SHA256SUMS/a digest with a fail-closed die")
+	last := -1
+	for _, step := range []string{
+		`fetch "${RELEASE_BASE}/docker-compose.yaml"`,
+		`listed_hash docker-compose.yaml`,
+		`[ -n "${want}" ] || die "`,
+		`[ "${want}" = "${got}" ] || die "checksum mismatch for docker-compose.yaml`,
+		`mv -f "${NEW_DIR}/docker-compose.yaml" docker-compose.yaml`,
+	} {
+		i := strings.Index(src, step)
+		if i <= last {
+			t.Fatalf("install.sh must fetch the compose asset, look up its hash, refuse a missing or different one, then replace the live file, in that order: %q is at %d, the step before it at %d", step, i, last)
 		}
-		return
-	}
-	if verified {
-		t.Errorf("install.sh now verifies the compose fetch against a digest — set WARDYN_EXPECT_COMPOSE_DIGEST=1 to pin the fixed state, and update docs/VERIFY.md + THREAT-MODEL §5 residual 32")
+		last = i
 	}
 }
 
