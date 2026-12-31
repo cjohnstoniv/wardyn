@@ -308,15 +308,17 @@ func TestLogsCmd_NonFollowPrintsOldestFirstFromAnOldServer(t *testing.T) {
 }
 
 // The server writes a failed run's state before the run.complete row that says its agent never started: a follow
-// reads on for that row. A run that left a queue gets none, so its follow stops after two reads.
+// reads on for that row. A run that ended in a queue gets none, so its follow stops after two reads.
 func TestLogsCmd_FollowOfARunThatNeverStarted(t *testing.T) {
+	admitted := time.Now()
 	for _, tc := range []struct {
 		name      string
 		run       types.AgentRun
 		at, reads int // the read that finds run.complete (0 never), and how many are made
 	}{
 		{"row after the state", types.AgentRun{State: types.RunFailed}, 5, 5},
-		{"left the queue", types.AgentRun{State: types.RunFailed, StatusDetail: "queue: expired"}, 0, 2},
+		{"ended in the queue", types.AgentRun{State: types.RunFailed, StatusDetail: "queue: expired"}, 0, 2},
+		{"left the queue, then failed", types.AgentRun{State: types.RunFailed, StatusDetail: "queue: expired", AdmittedAt: &admitted}, 5, 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := completionWait
