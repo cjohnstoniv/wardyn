@@ -71,7 +71,7 @@ func readInstallSh(t *testing.T) string {
 func adminTokenComplaints(code string) []string {
 	var out []string
 	if !regexp.MustCompile(`(?m)^\s*TOKEN=\$\(rand_hex\)$`).MatchString(code) ||
-		!regexp.MustCompile(`(?m)^rand_hex\(\) \{ od [^|]*-N24 [^|]*/dev/urandom \|`).MatchString(code) {
+		!regexp.MustCompile(`(?m)^rand_hex\(\) \{ od [^|]*-N 24 [^|]*/dev/urandom \|`).MatchString(code) {
 		out = append(out, "install.sh no longer reads the admin token's 24 bytes from /dev/urandom (TOKEN=$(rand_hex)) — update this guard to the new derivation")
 	}
 	// POSIX sh has no pipefail, so a failed read is a short TOKEN, not an error.

@@ -12,7 +12,7 @@ import (
 )
 
 // rehearseDSNEnv names the scratch database. It is an environment variable and not a flag so a
-// password in it never shows in the process list (recovery-set.md §1.2). rehearseDSNFileEnv is its
+// password in it never shows in the process list (recovery-set.md). rehearseDSNFileEnv is its
 // _FILE twin, read here and not with secretFileSettings: no boot reads it.
 const (
 	rehearseDSNEnv     = "WARDYN_REHEARSE_PG_DSN"

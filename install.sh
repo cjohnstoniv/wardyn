@@ -126,7 +126,7 @@ mint_age_key() {
 
 # rand_hex — 24 bytes from the OS random device as 48 hex characters. A failed read
 # prints fewer, so every caller checks the length.
-rand_hex() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+rand_hex() { od -An -N 24 -tx1 /dev/urandom | tr -d ' \n'; }
 
 # mint_admin_token — a 48-hex admin token, or die: compose substitutes its published
 # demo token for an empty one.
