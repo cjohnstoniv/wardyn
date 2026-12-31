@@ -759,6 +759,25 @@ func TestRedact_ProducerBackedActions(t *testing.T) {
 	}
 }
 
+// TestRedact_AuditExportFilter: an audit.export row keeps the filter the export was asked for, whose actor and target
+// may name a person and whose target may be a host.
+func TestRedact_AuditExportFilter(t *testing.T) {
+	ev := testEvent("audit.export", `{"count":3,"filter":{"action":"ssh_key.delete","actor":"alice","target":"alice@corp.example"}}`)
+	ev.ActorType, ev.Actor, ev.Target = types.ActorHuman, "bob", "events"
+	for _, rules := range []string{`{"drop":["requester"]}`, `{"hash":["requester"]}`} {
+		for name, b := range export(t, rules, ev).all() {
+			if bytes.Contains(b, []byte("alice")) {
+				t.Errorf("%s with %s still names the person: %s", name, rules, b)
+			}
+		}
+	}
+	got, _ := mustRedactor(t, nil, []string{"hostname"}).apply(ev)
+	filter, _ := dataMap(t, got)["filter"].(map[string]any)
+	if got.Target != "events" || filter["target"] != hmacHex("alice@corp.example") || filter["actor"] != "alice" {
+		t.Errorf("hostname class: target %q data %s", got.Target, got.Data)
+	}
+}
+
 // TestRedact_DeprovisionAlsoNamed: a suspension's person.deprovision row lists the other principals its form
 // named (internal/api/scim_suspend.go auditSuspension). The row is built the way the producer builds it, with the
 // Entra form of scim_pg_test.go, and every export drops the list or hashes each element.
