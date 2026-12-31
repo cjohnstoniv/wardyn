@@ -672,3 +672,31 @@ func TestFetch_ACancelDuringTheCopysCheckIsNotAChange(t *testing.T) {
 		t.Errorf("tmp %v, err %v, refused %+v: want the cancel and nothing listed", tmp, err, rep.Refused)
 	}
 }
+
+// A local save that stops the write of a growing file leaves it a conflict: no part of it was brought back.
+func TestSync_ALocalSaveOfAGrowingFileIsOnlyAConflict(t *testing.T) {
+	sy, box, root := pipeSyncer(t, true)
+	a := filepath.Join(root, "a.txt")
+	putSyncFile(t, a, "first", 0o644)
+	pass(t, sy)
+	near, far := net.Pipe()
+	srv, err := sftp.NewServer(far)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	b := filepath.Join(box, "a.txt")
+	putSyncFile(t, b, "a log line\n", 0o644)
+	c := &editOnStat{Conn: near, edit: func() {
+		putSyncFile(t, b, "a log line\nthe result\n", 0o644)
+		putSyncFile(t, a, "a save made here", 0o644)
+	}}
+	if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sy.Client.Close() })
+	rep := pass(t, sy)
+	if got := getSyncFile(t, a); got != "a save made here" || len(rep.Refused) != 0 || len(rep.Conflicts) != 1 {
+		t.Errorf("laptop = %q, report %+v: want the save kept, one conflict and nothing listed as brought back", got, rep)
+	}
+}
