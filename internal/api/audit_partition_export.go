@@ -124,14 +124,14 @@ func (s *Server) exportAuditPartition(w http.ResponseWriter, r *http.Request) {
 	wrote := false // a byte has reached the response: the 200 is committed
 	var rowsSent, redacted int64
 	sent, complete := 0, false // row lines written, and whether the footer was
+	project := partitionProjector(superAdmin, &redacted)
+	var digest *store.PartitionDigest
+	var manifest store.PartitionManifest
 	defer func() {
 		if wrote {
 			s.recordAuditExport(r, manifest.Partition, map[string]string{"partition": manifest.Partition, "form": form}, sent, complete)
 		}
 	}()
-	project := partitionProjector(superAdmin, &redacted)
-	var digest *store.PartitionDigest
-	var manifest store.PartitionManifest
 	send := func(v any) error {
 		line, err := json.Marshal(v)
 		if err != nil {
