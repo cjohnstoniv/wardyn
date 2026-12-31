@@ -44,7 +44,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Console: a finished run's recording shows once it is stored, the note about hidden runs shows only where its counts match the list, and a demo's Start waits until its stored run is read.
 - The restore rehearsal can read its database address from a file, `WARDYN_REHEARSE_PG_DSN_FILE`.
 - `AUTHORS` lists the maintainers. Contributors keep the copyright in their contributions (#4844).
-- The console's development tools now use minimatch 11.0.25 (GHSA-p9q2-3w37-w9wr). Nothing shipped changes.
+- The console's development tools now use minimatch 11.0.25 (GHSA-p9q2-3w37-w9wr) and ws 8.23.4 (GHSA-25qv-j4h4-x525, GHSA-w7p6-25gg-jppr). Nothing shipped changes.
 
 ## [0.12.2] — 2026-12-26
 
