@@ -51,7 +51,7 @@ func (s PG) ListGovernanceRequests(ctx context.Context, kinds []string, decidedS
 				AND ((state NOT IN ('pending', 'expired') AND decided_at >= $2)
 					OR (state IN ('pending', 'expired') AND expires_at <= now() AND expires_at >= $2))
 			ORDER BY (proposed_by = $4 OR ($5 <> '' AND lower(proposed_by_email) = lower($5))) DESC,
-				COALESCE(decided_at, expires_at) DESC LIMIT $3)
+				COALESCE(decided_at, expires_at) DESC, id DESC LIMIT $3)
 		ORDER BY proposed_at DESC, id DESC`
 	stmt, args := page.appendTo(q, []any{kinds, decidedSince, GovernanceRecentRequestsMax, caller.Principal, caller.Email})
 	return collect(ctx, s.Pool, "list", "governance requests", stmt, args, scanGovernanceChange)

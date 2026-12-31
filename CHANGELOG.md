@@ -24,7 +24,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `install.sh` checks the compose file against the release's checksums before it installs it. A release before 0.12.3 lists no checksum for that file, and the installer says so.
 - A new install's admin token comes from the operating system's random source.
 - Wardyn's image builds check npm packages by sha256 and run no install scripts of dependencies.
-- Each audit export writes an `audit.export` row: who asked, with which filter, and how many rows were sent.
+- Each audit export that reads the trail writes an `audit.export` row: who asked, with which filter, and how many rows were sent.
 - A runner on native Linux warns once at start when `WARDYN_RELAY_ALLOWED_SOURCES` is not set, because its run relay then accepts any container on that computer.
 - A folder-only runner refuses to send or bring back a hidden folder or a Mac home's `Library` below a shared folder, a home folder, and a folder above one. A run could change files there that start programs at the next sign-in.
 
