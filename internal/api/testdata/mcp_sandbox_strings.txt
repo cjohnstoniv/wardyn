@@ -1,0 +1,24 @@
+# The approved MCP sandbox sentences, read by TestMCPSandboxSentencesMatchCanon. A changed sentence is changed
+# here too, after it is approved. <server> and <runner> are filled in at run time.
+
+## D sentences
+
+| Id | Constant | Sentence |
+|---|---|---|
+| D1 | mcpOwnSandboxOffSentence | `MCP servers that start from a command are turned off here. Remove <server>, or ask an administrator.` |
+| D2 | mcpOwnSandboxUnsupportedSentence | `<runner> can't start an MCP server in its own sandbox. Choose a runner that can, or remove <server>.` |
+| D3 | mcpOwnSandboxMacSentence | `A macOS VM run can't start an MCP server in its own sandbox. Choose another machine, or remove <server>.` |
+| D4 | mcpOwnSandboxLinuxVMSentence | `Local MCP servers can't run beside a Linux VM yet. Choose a container machine, use a remote (HTTPS) MCP server, or remove <server>.` |
+| D5 | mcpSandboxLimitSentence | `A run can have at most 4 MCP servers in their own sandboxes. Remove one, then launch again.` |
+| D6 | mcpReviveOffSentence | `<server> was not restarted: MCP servers that start from a command are turned off here. End the run, or ask an administrator.` |
+| D7 | mcpReviveLegacySentence | `<server> was not restarted: it ran inside the agent's sandbox, which this version no longer allows. End the run, then start a new one.` |
+| D8 | mcpSaveOffSentence | `mcp.transport: MCP servers that start from a command are turned off here.` |
+| D9 | mcpNarrowerWidensSentence | `mcp.sandbox.policy.overlay.allowed_domains: Narrower than the run can only remove access. Edit <server> to remove the extra hosts.` |
+
+## Strings with no frame
+
+| Id | Constant | String |
+|---|---|---|
+| S1 | mcpRunnerUnnamed | `This runner` |
+| S2 | mcpSandboxRunEndedSentence | `This server stopped because the run's sandbox stopped.` |
+| S3 | mcpSandboxUnknownSentence | `This run has no MCP server called <server>.` |

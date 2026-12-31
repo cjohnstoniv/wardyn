@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -521,13 +522,9 @@ func TestEnvTogglesMCPOwnSandbox(t *testing.T) {
 
 // TestMCPSandboxSentencesMatchCanon finds each sentence const, byte for byte, among the approved strings: the
 // templates of the refusal sentence table (the narrower overlay's with its drawn field path) and the table of
-// strings with no frame. It reads the approved strings file named by MCP_SANDBOX_STRINGS and is skipped where
-// it is not set.
+// strings with no frame. MCP_SANDBOX_STRINGS names another strings file to check against.
 func TestMCPSandboxSentencesMatchCanon(t *testing.T) {
-	path := os.Getenv("MCP_SANDBOX_STRINGS")
-	if path == "" {
-		t.Skip("MCP_SANDBOX_STRINGS names no approved strings file")
-	}
+	path := cmp.Or(os.Getenv("MCP_SANDBOX_STRINGS"), "testdata/mcp_sandbox_strings.txt")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
