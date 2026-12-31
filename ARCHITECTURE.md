@@ -13,7 +13,6 @@
 | Binary | Role |
 |---|---|
 | `wardynd` | Control plane: REST API, embedded web UI (served by the same process from a built `ui/dist` — `WARDYN_UI_DIR` — not compiled in via `go:embed`), policy engine, approval FSM, token broker, audit ingest. Postgres is the ONLY required dependency. |
-| `wardyn-runner` *(dev-only)* | Standalone data-plane harness for manual and conformance testing. No Dockerfile, Makefile target, script or CI job builds it; the shipped drivers are libraries, see [below](#wardyn-runner-role). |
 | `wardyn-runnerd` | A registered runner (0.9): dials out to the organisation and runs the runs it places, in containers on a laptop's Docker or in a Kubernetes cluster, or in a Linux or macOS VM; see [below](#wardyn-runnerd-runner-substrates). |
 | `wardyn-proxy` | Per-workspace L2 egress sidecar: default-deny domain allowlist, method rules, first-use approval, decision logs, proxy-side credential injection; see [below](#wardyn-proxy-role). |
 | `wardyn-rec` | Per-workspace PTY session recorder (execs `asciinema`; GPL subprocess, never linked). |
@@ -45,7 +44,7 @@ The layers of the code, and the interface each extension implements, are mapped 
   - and `font-src 'self' data:`.
 - The threat model prices all of them against the admin token's at-rest posture; [Console auth token storage](threatmodel/THREAT-MODEL.md#console-auth-token-storage) quotes the served header in full.
 
-### `wardyn-runner`: role
+### Sandbox drivers
 
 - The driver that ships is the **library** `internal/runner/docker`, compiled into `wardynd` (blank import, `-tags docker`) **[shipped]**;
   - the `k8s/` driver (`internal/runner/k8s`, `-tags k8s`) is **[shipped — alpha/experimental]**, conformance-gated on **both** the Docker and Kubernetes targets (see the "Parity rule" below),

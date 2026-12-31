@@ -763,11 +763,9 @@ func TestCreateSandbox_ReservedSpecMountIsRefusedBeforeTheDriveIsAllocated(t *te
 //
 // Nothing in the control plane produces any of them (driveMountFor copies the
 // constant); what CAN is a control-plane bug or an in-process caller building a
-// runner.SandboxSpec itself, which is exactly what a driver-side check is for —
-// NOT the standalone runner's -spec JSON, whose decoder has no drive field at
-// all (cmd/wardyn-runner's TestSpecJSON_CannotCarryADrive). The
-// OTHER half of the split — that the drive's own target passes ValidateTarget
-// and is refused to AUTHORS — is walked by
+// runner.SandboxSpec itself, which is exactly what a driver-side check is
+// for. The OTHER half of the split — that the drive's own target passes
+// ValidateTarget and is refused to AUTHORS — is walked by
 // TestValidateAuthoredTargetReservesTheDriveTarget, in the package that owns
 // both functions; restating it here would be a second, weaker copy.
 func TestCreateSandbox_DriveTargetIsPinnedToTheReservedPath(t *testing.T) {
