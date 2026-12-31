@@ -63,6 +63,8 @@ type DetailRead = {
   // Whether the last recording reads were all whole: then only a new recording row on the trail makes them due.
   recordingWhole: boolean;
   recordingDue: boolean;
+  // When the last read that left the recording index as current as the trail started (0: none has).
+  indexedAt: number;
 };
 
 // A run answer for a different id than this page shows is dropped: the page never renders, or acts on, a run it was
@@ -78,6 +80,7 @@ const OTHER_RUN = new Error("the answer is for another run");
 // last-good value and the page stays operable. Egress is derived from the same
 // audit events (egressFromAudit), never re-fetched.
 async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: () => void): Promise<DetailRead> {
+  const startedAt = Date.now();
   const held = prev?.trail ?? null;
   const due = prev === undefined || prev.recordingDue || held === null;
   const readRecordings = () => Promise.allSettled([
@@ -125,6 +128,9 @@ async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: 
           : "complete";
     recordingWhole = recordingIndex === "complete" && rows.gaps !== undefined;
   }
+  // A failed trail read cannot tell of a new recording, and a failed list may lack it.
+  const indexed =
+    read !== null && !read.failed && (answers ? answers[0].status === "fulfilled" && answers[1].status === "fulfilled" : !newRecording);
   // R-5: run.complete/run.kill/run.autostop cannot exist for a run that
   // ISN'T terminal — fetching them every DETAIL_POLL_MS tick on a live
   // run would be wasted round-trips, forever. Gated on THIS read's own
@@ -144,6 +150,7 @@ async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: 
     // The next read re-reads the recording index unless these reads were all whole and this read's new trail rows
     // hold no recording row: the trail is append-only, so the reads would answer as before.
     recordingDue: !recordingWhole || newRecording,
+    indexedAt: indexed ? startedAt : (prev?.indexedAt ?? 0),
   };
 }
 
@@ -515,12 +522,13 @@ export function useRunDetail(id: string) {
   // A session recording row can be written after the run's last read, so a run that just ended is read a while longer.
   // One interval past the settle period, so a row written late in it is still picked up.
   const endedLately = () => Math.abs(Date.now() - Date.parse(run?.ended_at ?? "")) < RECORDING_SETTLE_MS + RECORDING_REREAD_MS;
-  // A tab hidden through the rest of that time still owes one read, when none has landed since the upload's time ran
-  // out: the recording may have landed unseen.
+  // A tab hidden through the rest of that time still owes a read, until one that started after the upload's time ran
+  // out has read the recording index: the recording may have landed unseen. Another read of the page does not count.
   const sawRecent = React.useRef(false);
   if (endedLately()) sawRecent.current = true;
   const readOwed = () =>
-    sawRecent.current && (queryClient.getQueryState(detailKey)?.dataUpdatedAt ?? 0) < Date.parse(run?.ended_at ?? "") + RECORDING_SETTLE_MS;
+    sawRecent.current &&
+    (queryClient.getQueryData<DetailRead>(detailKey)?.indexedAt ?? 0) < Date.parse(run?.ended_at ?? "") + RECORDING_SETTLE_MS;
   // Paused while the faster poll above runs, so one refocus never starts two reads of the page.
   usePoll(() => (endedLately() || readOwed() ? load(false) : undefined), RECORDING_REREAD_MS, !settledDown);
 

@@ -245,6 +245,34 @@ describe("RecordingTab incomplete index note", () => {
     }
   });
 
+  it("asks again when the read on return could not read the recording index", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+      ended.at = new Date().toISOString();
+      const { result } = hook();
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      hidden.mockReturnValue(true);
+      await act(() => vi.advanceTimersByTimeAsync(170_000));
+      // The run read answers on return and every audit read fails.
+      answer.fn = () => Promise.reject(new Error("audit store down"));
+      hidden.mockReturnValue(false);
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      answer.fn = (f) => Promise.resolve(isSessions(f) ? [] : [DESKTOP]);
+      await act(() => vi.advanceTimersByTimeAsync(31_000));
+      expect(desktopKeys(result.current.recordingAudit)).toEqual(["run-1~desktop-a"]);
+      const settled = ended.reads;
+      await act(() => vi.advanceTimersByTimeAsync(65_000));
+      expect(ended.reads).toBe(settled);
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("reads the page once on return while the faster poll is still running", async () => {
     vi.useFakeTimers();
     try {
