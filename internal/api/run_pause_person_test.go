@@ -103,6 +103,8 @@ func TestPausePerson_RefusesBeforeAnyRunnerCall(t *testing.T) {
 		reason string
 	}{
 		{"macos vm", false, func(_ *stopFixture, r *types.AgentRun) { r.MachineKind = types.MachineMacOSVM }, reasonRunPauseUnsupported},
+		{"windows vm", false, func(_ *stopFixture, r *types.AgentRun) { r.MachineKind = types.MachineWindowsVM }, reasonRunPauseUnsupported},
+		{"windows vm stop", true, func(_ *stopFixture, r *types.AgentRun) { r.MachineKind = types.MachineWindowsVM }, reasonRunPauseUnsupported},
 		{"linux vm not freezable", false, func(f *stopFixture, r *types.AgentRun) {
 			r.MachineKind = types.MachineLinuxVM
 			f.sr.freeze = nil

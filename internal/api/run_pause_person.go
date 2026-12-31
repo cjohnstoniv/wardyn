@@ -111,6 +111,9 @@ func (s *Server) pausePerson(ctx context.Context, run types.AgentRun, actorType 
 	case run.MachineKind.IsMacOSVM():
 		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseUnsupported,
 			"A macOS VM run cannot be paused; keep its machine when it ends instead.")
+	case run.MachineKind == types.MachineWindowsVM:
+		// A freeze stops the QEMU container under a person who may be at its desktop; the idle sweep skips it too.
+		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseUnsupported, "A Windows VM run cannot be paused.")
 	case s.inDesktopSignin(ctx, &signins, run.ID):
 		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseInSignin,
 			"A desktop sign-in is in progress in this run; finish or end it, then pause the run.")
