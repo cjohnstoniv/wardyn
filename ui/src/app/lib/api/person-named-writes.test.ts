@@ -9,7 +9,8 @@
 // refuses the save instead of landing it on the wrong account. wfetch strips the option before sending,
 // so the call sites are the only place to pin it: a new write without the flag fails here unless it is
 // on the list below with its reason. That is every module of lib/api, and every other module of the
-// app that calls wfetch itself (a screen's own api file). DELETE composes nothing and is not checked.
+// app that calls wfetch itself (a screen's own api file). A DELETE composes nothing, but one keyed on the caller
+// (a /me/ path, or a module in CALLER_DELETES) would act for whoever the cookie now names, so those are checked too.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { expect, it } from "vitest";
@@ -45,7 +46,10 @@ const NOT_A_DRAFT: Record<string, string> = {
   "/scan`": "action on a workspace, no composed body",
 };
 
-const WRITE = /method:\s*"(POST|PUT|PATCH)"/g;
+// Modules whose deletes remove the caller's own credential, or revoke and erase other people's as the caller.
+const CALLER_DELETES = ["lib/api/ado-pat.ts", "lib/api/credentials.ts", "lib/api/model-provider-credentials.ts"];
+
+const WRITE = /method:\s*"(POST|PUT|PATCH|DELETE)"/g;
 
 // The object literal that holds `method`, from its opening brace to its closing one.
 function literalAround(src: string, at: number): string {
@@ -87,6 +91,7 @@ it.each(files)("%s names the person on every composed write", (file) => {
   for (const m of src.matchAll(WRITE)) {
     if (/asPerson: (person \?\? )?true\b/.test(literalAround(src, m.index!))) continue;
     const call = src.slice(Math.max(0, src.lastIndexOf("wfetch(", m.index!)), m.index! + 20);
+    if (m[1] === "DELETE" && !CALLER_DELETES.includes(file) && !call.includes("/me/")) continue;
     const reason = Object.keys(NOT_A_DRAFT).find((k) => call.includes(k));
     if (reason) used.add(reason);
     else bare.push(src.slice(src.lastIndexOf("\n", m.index!) + 1, src.indexOf("\n", m.index!)).trim());

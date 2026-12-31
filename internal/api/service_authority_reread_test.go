@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
@@ -42,6 +44,13 @@ func newRereadRig(t *testing.T) (*standingRig, *rereadStore) {
 	rs := &rereadStore{standingStore: r.st, first: stale}
 	r.srv.cfg.Store = rs
 	return r, rs
+}
+
+// refusingWorkloads records the refusal of a restart that may not launch.
+type refusingWorkloads struct{ store.WorkloadStore }
+
+func (refusingWorkloads) RefuseUnclaimedLaunch(context.Context, uuid.UUID, store.WorkloadRefusal) (bool, error) {
+	return true, nil
 }
 
 // A liveness check that reads the identity once and judges the sponsor that read names asks again on a "no", so a
@@ -78,7 +87,7 @@ func TestServiceLivenessRereadsTheIdentityOnANo(t *testing.T) {
 		{"restartLaunch", 2, func(t *testing.T, r *standingRig) bool {
 			t.Helper()
 			wl := store.Workload{Owner: types.ServicePrincipalPrefix + "bot", Generation: 1, CurrentGeneration: 1, UpdatedAt: r.run}
-			launch, err := r.srv.restartLaunch(httptest.NewRequest(http.MethodPost, "/", nil), nil, wl, store.ServiceRequester{})
+			launch, err := r.srv.restartLaunch(httptest.NewRequest(http.MethodPost, "/", nil), refusingWorkloads{}, wl, store.ServiceRequester{})
 			if err != nil {
 				t.Fatalf("restartLaunch: %v", err)
 			}

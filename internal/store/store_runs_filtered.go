@@ -181,8 +181,10 @@ func baseWhere(f RunFilter, nonTerminal string, args *[]any) string {
 	if f.ServiceOnly {
 		clauses = append(clauses, "service IS NOT NULL")
 	}
+	// A run's workspace: its repository, else its folder path.
+	const workspaceSQL = "COALESCE(NULLIF(repo,''), workspace_path)"
 	if f.Workspace != "" {
-		clauses = append(clauses, "COALESCE(NULLIF(repo,''), workspace_path) = "+bindArg(args, f.Workspace))
+		clauses = append(clauses, workspaceSQL+" = "+bindArg(args, f.Workspace))
 	}
 	if f.Client != "" {
 		clauses = append(clauses, "client = "+bindArg(args, f.Client))
@@ -193,8 +195,8 @@ func baseWhere(f RunFilter, nonTerminal string, args *[]any) string {
 	if f.Query != "" {
 		p := bindArg(args, escapeLikePattern(f.Query))
 		clauses = append(clauses, fmt.Sprintf(
-			"(title ILIKE %[1]s ESCAPE '\\' OR task ILIKE %[1]s ESCAPE '\\' OR repo ILIKE %[1]s ESCAPE '\\' OR created_by ILIKE %[1]s ESCAPE '\\')",
-			p))
+			"(title ILIKE %[1]s ESCAPE '\\' OR task ILIKE %[1]s ESCAPE '\\' OR %[2]s ILIKE %[1]s ESCAPE '\\' OR created_by ILIKE %[1]s ESCAPE '\\')",
+			p, workspaceSQL))
 	}
 	if f.AttentionCandidates {
 		clauses = append(clauses, "(lost_at IS NOT NULL OR state = '"+string(types.RunWaiting)+

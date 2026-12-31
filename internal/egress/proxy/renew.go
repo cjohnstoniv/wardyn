@@ -39,6 +39,9 @@ type tokenSource struct {
 	// recoveryKey is this proxy's recovery key (identity.RecoveryKeyHeader), drawn once and kept in memory only: a
 	// recovery whose answer is lost is taken back by asking again with it. Fixed for the source's life.
 	recoveryKey string
+	// budget is the run's model budget, which a renewal's spent count raises; nil when the run has none. Set once,
+	// before the renew loop starts.
+	budget *modelBudget
 }
 
 func newTokenSource(tok string) *tokenSource {
@@ -115,6 +118,13 @@ func (t *tokenSource) Set(tok string) {
 	t.mu.Lock()
 	t.tok, t.atMs, t.atBoot = tok, time.Now().UnixMilli(), t.bootNow()
 	t.mu.Unlock()
+}
+
+// renewed installs a renewal's token. The spent count goes first, so a gate this renewal opens admits no model call
+// on an older count.
+func (t *tokenSource) renewed(tok string, spent int64) {
+	t.budget.raiseSpent(spent)
+	t.Set(tok)
 }
 
 // FirstRenewGateEnv, set to "1" in a proxy's environment by the runner that replaces it, makes the proxy
@@ -311,7 +321,7 @@ func runTokenRenewerGated(ctx context.Context, ts *tokenSource, base string, cli
 				next = renewSuccessGap(exp, tune)
 				opened = true
 			}
-		} else if tok, exp, err := renewToken(rctx, base, ts.Get(), client); err != nil {
+		} else if tok, exp, spent, err := renewToken(rctx, base, ts.Get(), client); err != nil {
 			cancel()
 			var stop bool
 			if next, recovering, stop = renewFailed(ctx, ts, g, tune, err, lastGood, heldExp, &backoff); stop {
@@ -321,8 +331,8 @@ func runTokenRenewerGated(ctx context.Context, ts *tokenSource, base string, cli
 			cancel()
 			// A gate takes the token in its own critical section, so a result it refuses installs nothing.
 			if g == nil {
-				ts.Set(tok)
-			} else if !g.renewed(sent, func() { ts.Set(tok) }) {
+				ts.renewed(tok, spent)
+			} else if !g.renewed(sent, func() { ts.renewed(tok, spent) }) {
 				return
 			}
 			opened = true
@@ -447,9 +457,9 @@ func (g *lapseGate) refuseIfClosed(cause string) {
 }
 
 // renewToken POSTs /api/v1/internal/token/renew with the CURRENT run token and returns the fresh token
-// plus its expiry. Any non-200 becomes a *renewStatusError carrying status, so the caller can tell a
-// permanent refusal from a blip.
-func renewToken(ctx context.Context, base, token string, client *http.Client) (string, time.Time, error) {
+// plus its expiry, and the model tokens the control plane has recorded for the run (0 from one that sends none).
+// Any non-200 becomes a *renewStatusError carrying status, so the caller can tell a permanent refusal from a blip.
+func renewToken(ctx context.Context, base, token string, client *http.Client) (tok string, exp time.Time, spent int64, err error) {
 	return tokenDoor(ctx, base, "/api/v1/internal/token/renew", token, "", client)
 }
 
@@ -461,13 +471,13 @@ const (
 )
 
 // tokenDoor POSTs path (the renew or the recover door) with token, and recoveryKey in identity.RecoveryKeyHeader
-// when it is set, and returns the fresh token plus its expiry; any non-200 is a *renewStatusError. It never follows a
+// when it is set, and returns the fresh token, its expiry and any spent count; any non-200 is a *renewStatusError. It never follows a
 // redirect: net/http copies custom headers to the redirect's target, so the recovery key could reach another origin,
 // and a 3xx is answered as any other non-200. client's transport and timeout are kept.
-func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, client *http.Client) (string, time.Time, error) {
+func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, client *http.Client) (string, time.Time, int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, controlPlaneEndpoint(base, path), nil)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", time.Time{}, 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	if recoveryKey != "" {
@@ -477,36 +487,37 @@ func tokenDoor(ctx context.Context, base, path, token, recoveryKey string, clien
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := noRedirect.Do(req)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("renew request: %w", err)
+		return "", time.Time{}, 0, fmt.Errorf("renew request: %w", err)
 	}
 	defer func() { _, _ = io.CopyN(io.Discard, resp.Body, tokenDrainLimit); _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
-		return "", time.Time{}, &renewStatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
+		return "", time.Time{}, 0, &renewStatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
 	}
 	var out struct {
-		Token     string `json:"token"`
-		ExpiresAt string `json:"expires_at"`
+		Token       string `json:"token"`
+		ExpiresAt   string `json:"expires_at"`
+		SpentTokens int64  `json:"spent_tokens"`
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenReply+1))
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("read renew: %w", err)
+		return "", time.Time{}, 0, fmt.Errorf("read renew: %w", err)
 	}
 	if len(b) > maxTokenReply {
-		return "", time.Time{}, fmt.Errorf("renew reply is longer than %d bytes", maxTokenReply)
+		return "", time.Time{}, 0, fmt.Errorf("renew reply is longer than %d bytes", maxTokenReply)
 	}
 	if err := json.Unmarshal(b, &out); err != nil {
-		return "", time.Time{}, fmt.Errorf("decode renew: %w", err)
+		return "", time.Time{}, 0, fmt.Errorf("decode renew: %w", err)
 	}
 	if out.Token == "" {
-		return "", time.Time{}, errors.New("renew returned an empty token")
+		return "", time.Time{}, 0, errors.New("renew returned an empty token")
 	}
 	exp, err := time.Parse(time.RFC3339, out.ExpiresAt)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("parse renew expires_at: %w", err)
+		return "", time.Time{}, 0, fmt.Errorf("parse renew expires_at: %w", err)
 	}
 	if !exp.After(time.Now()) {
-		return "", time.Time{}, errors.New("renew returned a token that has already expired")
+		return "", time.Time{}, 0, errors.New("renew returned a token that has already expired")
 	}
-	return out.Token, exp, nil
+	return out.Token, exp, out.SpentTokens, nil
 }

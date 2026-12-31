@@ -89,6 +89,14 @@ for row in 'existing key|{\"codex-cli\":\"ghcr.io/cjohnstoniv/agent-codex-cli:0.
   else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
 done
 
+t="T10e2 upgrade appends beside a last line that has no newline, not onto it"
+d="${WORK}/t10e2"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_NS=wardyn'
+printf '%s' "$(cat "${d}/home/.wardyn/.env")" > "${d}/home/.wardyn/.env"
+if run_install "${d}/bin" "${d}/home"; then
+  if grep -qx 'WARDYN_NS=wardyn' "${d}/home/.wardyn/.env" && grep -qx 'WARDYN_SSH_LISTEN=:2222' "${d}/home/.wardyn/.env"; then pass "${t}"
+  else fail "${t}" "a setting was glued onto the last line: $(grep -c . "${d}/home/.wardyn/.env") lines"; fi
+else fail "${t}" "install.sh exited $? — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"; fi
+
 # compose reads `export KEY=value`, `KEY = value` and `KEY: value` too. Such a line must be the one read and
 # replaced: a second line appended after it would win, dropping the operator's rows.
 t="T10f upgrade reads and replaces keys written after export, with spaces or with a colon"

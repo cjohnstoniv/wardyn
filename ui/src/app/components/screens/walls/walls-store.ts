@@ -199,6 +199,19 @@ function useStop(): [stop: { notFound: boolean; reason: string } | null, stopped
   return [stop, stoppedRef, setStop];
 }
 
+// A snapshot is held by the replica that served page 1, so a page another replica refused is asked again.
+const PAGE_ASKS = 6;
+
+async function readPage(from: string, edges: "summary" | "full", stopped: () => boolean): Promise<WallsTopologyPage> {
+  for (let ask = 1; ; ask++) {
+    try {
+      return await call("page", stopped, () => wallsView.topologyPage(from, edges));
+    } catch (e) {
+      if (ask >= PAGE_ASKS || reasonOf(e) !== SNAPSHOT_GONE) throw e;
+    }
+  }
+}
+
 // The first page and every page after it, as one result: the runs of all pages, and with edges=full their run_host
 // edges. It has no next_cursor, and is partial when any page was or when a cursor was left after the last page
 // read. A page that fails throws, so the query keeps its last whole result and no half of this one is ever shown.
@@ -210,8 +223,7 @@ async function readAllPages(edges: "summary" | "full", stopped: () => boolean): 
   const runHost = [...(first.edges.run_host ?? [])];
   let partial = !!first.partial;
   for (let page = 2; cursor && page <= WALLS_MAX_PAGES; page++) {
-    const from: string = cursor;
-    const p: WallsTopologyPage = await call("page", stopped, () => wallsView.topologyPage(from, edges));
+    const p: WallsTopologyPage = await readPage(cursor, edges, stopped);
     partial ||= !!p.partial;
     items.push(...p.runs.items);
     if (edges === "full") runHost.push(...(p.edges.run_host ?? []));

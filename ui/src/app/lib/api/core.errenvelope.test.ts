@@ -187,3 +187,12 @@ describe("errEnvelope — the host-capacity 503", () => {
     expect(env.reason).toBe("host_capacity_refused");
   });
 });
+
+describe("asJson — a re-home 409's drive version", () => {
+  it("keeps drive_updated_at as the server's own string", async () => {
+    const version = "2026-01-02T03:04:05.123456Z";
+    const res = new Response(JSON.stringify({ error: "x", reason: "user_drive_rehome_invalid", drive_updated_at: version }), { status: 409 });
+    const err = (await asJson(res).catch((e: unknown) => e)) as HttpError;
+    expect(err.driveUpdatedAt).toBe(version);
+  });
+});

@@ -46,3 +46,28 @@ describe("ServiceSection: Wardyn's check", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/^service\.health\.probe: invalid "tcp"$/);
   });
 });
+
+describe("ServiceSection: numbers as typed", () => {
+  it.each([
+    ["123456", 123456],
+    ["1.5", 1.5],
+    ["80a", -1],
+  ])("hands on %s as typed, never a shortened number, and keeps the text", (text, value) => {
+    const onPort = vi.fn();
+    const at = (port: number | undefined) => (
+      <ServiceSection service={{ restart: "on_failure", port }} onKeepRunning={vi.fn()} onRestart={vi.fn()} onPort={onPort} onHealth={vi.fn()} onProbe={vi.fn()} />
+    );
+    const { rerender } = render(at(undefined));
+    const port = screen.getByRole("textbox", { name: T.PORT_LABEL });
+    fireEvent.change(port, { target: { value: text } });
+    expect(onPort).toHaveBeenCalledWith(value);
+    rerender(at(value));
+    expect(port).toHaveValue(text);
+    expect(port).toHaveAttribute("aria-invalid", "true");
+  });
+});
+
+it("shows the draft's typed text when the field mounts again, not the number that stands for it", () => {
+  render(<ServiceSection service={{ restart: "on_failure", port: -1 }} typed={{ port: "80a" }} onKeepRunning={vi.fn()} onRestart={vi.fn()} onPort={vi.fn()} onHealth={vi.fn()} onProbe={vi.fn()} />);
+  expect(screen.getByRole("textbox", { name: T.PORT_LABEL })).toHaveValue("80a");
+});

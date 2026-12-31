@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -138,25 +139,29 @@ func (g guestMapper) MapLine(line []byte) (types.AuditEvent, bool) {
 type guestReady struct {
 	path, probe string
 	mu          sync.Mutex
-	done        bool
+	seen        bool
 }
+
+// guestReadyRetry is the wait before a failed ready-file write is tried again.
+const guestReadyRetry = time.Second
 
 func (r *guestReady) accepted(batch []types.AuditEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.done {
+	if r.seen || !slices.ContainsFunc(batch, func(ev types.AuditEvent) bool {
+		return groundtruth.IsGuestProbe(ev.Action, ev.Data, r.probe)
+	}) {
 		return
 	}
-	for _, ev := range batch {
-		if !groundtruth.IsGuestProbe(ev.Action, ev.Data, r.probe) {
-			continue
-		}
-		if err := atomicfile.Write(r.path, nil, 0o600); err != nil {
-			slog.Error("wardyn-tetragon-ingest: cannot write the ready file", slog.Any("err", err))
-			return
-		}
-		r.done = true
-		return
+	r.seen = true
+	r.write()
+}
+
+// write retries by itself: the probe is not run again once the export holds it, so no later batch would.
+func (r *guestReady) write() {
+	if err := atomicfile.Write(r.path, nil, 0o600); err != nil {
+		slog.Error("wardyn-tetragon-ingest: cannot write the ready file", slog.Any("err", err))
+		time.AfterFunc(guestReadyRetry, r.write)
 	}
 }
 

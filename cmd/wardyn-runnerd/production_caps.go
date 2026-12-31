@@ -26,17 +26,17 @@ import (
 // does not answer).
 var errHostCaps = errors.New("the host's caps could not be built")
 
-// resendMacOSCaps sends the caps again after a macOS VM change. The change is marked unsent first (a send
-// takes the mark; with no session the next one sends). While Docker is down the send fails before it
-// builds the host's caps, and the caps the org last acked go again with only macos_vm replaced, so the
-// drawer keeps showing a Mac's macOS VM state (preparing, waiting for Docker) whatever Docker does. Every
-// other field is what the org already holds. The mark stays set after such a send, because its host part
-// is stale. The fallback reads the last caps and the macOS VM state and acks them under sendMu, the lock
+// resendCaps sends the caps again after a change to a macOS VM or the relay. The change is marked unsent first (a
+// send takes the mark; with no session the next one sends). While Docker is down the send fails before it
+// builds the host's caps, and the caps the org last acked go again with only what change sets replaced, so the
+// organisation still hears of a macOS VM's state (preparing, waiting for Docker) and that the relay does not
+// answer. Every other field is what the org already holds. The mark stays set after such a send, because its host
+// part is stale. The fallback reads the last caps, applies change and acks them under sendMu, the lock
 // send holds from capture through ack, so a send that lands meanwhile is never overwritten by the older
 // caps; send has returned by then, so the lock is never taken twice.
-func resendMacOSCaps(ctx context.Context, peer *runnerwire.Peer, dirty *atomic.Bool, last *atomic.Pointer[runnerwire.Caps],
+func resendCaps(ctx context.Context, peer *runnerwire.Peer, dirty *atomic.Bool, last *atomic.Pointer[runnerwire.Caps],
 	sendMu *sync.Mutex, send func(context.Context, *runnerwire.Peer, bool, bool) error,
-	ack func(context.Context, *runnerwire.Peer, runnerwire.Caps) error, current func() *runnerwire.MacVMCaps) {
+	ack func(context.Context, *runnerwire.Peer, runnerwire.Caps) error, change func(*runnerwire.Caps)) {
 	dirty.Store(true)
 	if peer == nil {
 		return
@@ -46,13 +46,13 @@ func resendMacOSCaps(ctx context.Context, peer *runnerwire.Peer, dirty *atomic.B
 		sendMu.Lock()
 		if prev := last.Load(); prev != nil {
 			c := *prev
-			c.MacOSVM = current()
+			change(&c)
 			err = ack(ctx, peer, c)
 		}
 		sendMu.Unlock()
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "runner caps after a macOS VM change failed", "error", err)
+		slog.WarnContext(ctx, "runner caps after a macOS VM or relay change failed", "error", err)
 	}
 }
 
@@ -69,7 +69,7 @@ type capsReporter struct {
 	online atomic.Pointer[runnerwire.Peer]
 	// dirty: the caps changed while offline, or a send failed, since the org last took them.
 	dirty atomic.Bool
-	// last is the last caps the org acked: the base of a macOS VM resend while Docker is down, when the
+	// last is the last caps the org acked: the base of a macOS VM or relay resend while Docker is down, when the
 	// host's part of the caps cannot be built.
 	last atomic.Pointer[runnerwire.Caps]
 	// netPol holds one mark from netPolChanged until resendNetPol takes it.
@@ -154,16 +154,18 @@ func (c *capsReporter) afterOnline(ctx context.Context, peer *runnerwire.Peer, r
 
 // resendMacOS is the macOS VM handle's callback after its state changed.
 func (c *capsReporter) resendMacOS(ctx context.Context) {
-	resendMacOSCaps(ctx, c.online.Load(), &c.dirty, &c.last, &c.sendMu, c.send, c.ack, c.extra.macOSVM.current)
+	resendCaps(ctx, c.online.Load(), &c.dirty, &c.last, &c.sendMu, c.send, c.ack, func(caps *runnerwire.Caps) {
+		caps.MacOSVM = c.extra.macOSVM.current()
+	})
 }
 
-// resendRelay sends the caps again after the relay's status changed.
+// resendRelay sends the caps again after the relay's status changed. They are marked unsent before the
+// session is read: with none online yet, afterOnline sends on the mark.
 func (c *capsReporter) resendRelay(ctx context.Context) {
-	if peer := c.online.Load(); peer != nil {
-		if err := c.send(ctx, peer, false, true); err != nil {
-			slog.WarnContext(ctx, "runner caps after a relay change failed", "error", err)
-		}
-	}
+	c.dirty.Store(true)
+	resendCaps(ctx, c.online.Load(), &c.dirty, &c.last, &c.sendMu, c.send, c.ack, func(caps *runnerwire.Caps) {
+		caps.Relay, _ = c.extra.report.relay.pending()
+	})
 }
 
 // netPolChanged is the Kubernetes driver's hook after a canary re-check changed its verdict, or the time

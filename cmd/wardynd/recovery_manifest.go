@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/fips140"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -361,6 +362,10 @@ func recoveryKeysOf(ctx context.Context, conn *pgxpool.Conn, in manifestSources)
 // recoveryKeyFingerprints is recoveryKeysOf's configuration half: the recipients and the key names.
 func recoveryKeyFingerprints(in manifestSources) (recoveryKeys, error) {
 	k := recoveryKeys{KEKMode: in.KEKMode, KEKKeys: in.KEKKeys, Classes: map[string]int{}}
+	// Neither kind of age key runs under fips140=only, and age leaves an X25519 key's recipient empty there.
+	if fips140.Enforced() && (strings.TrimSpace(in.AgeKey) != "" || strings.TrimSpace(in.PlatformKeyFile) != "") {
+		return k, kek.ErrAgeKeyFIPSOnly
+	}
 	if key := strings.TrimSpace(in.AgeKey); key != "" {
 		id, err := kek.ParseAgeKey(key)
 		if err != nil {

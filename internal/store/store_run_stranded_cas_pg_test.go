@@ -118,4 +118,17 @@ func TestPG_UpdateRunStateIfStranded(t *testing.T) {
 	if ok, err := endClaimed(kept, stamp); err != nil || ok {
 		t.Fatalf("end of a claimed run kept since = %v, %v; want it refused", ok, err)
 	}
+
+	// (f) an end with no snapshot is held off a kept run too, and lands with the agent's exit on any other.
+	exit := 3
+	if ok, err := pg.UpdateRunStateIfNotKept(ctx, kept.ID, types.RunRunning, types.RunFailed, &exit); err != nil || ok {
+		t.Fatalf("end with no snapshot of a kept run = %v, %v; want it refused", ok, err)
+	}
+	e := seed()
+	if ok, err := pg.UpdateRunStateIfNotKept(ctx, e.ID, types.RunRunning, types.RunFailed, &exit); err != nil || !ok {
+		t.Fatalf("end with no snapshot = %v, %v; want it to land", ok, err)
+	}
+	if got, err := pg.GetRun(ctx, e.ID); err != nil || got.State != types.RunFailed || got.ExitCode == nil || *got.ExitCode != exit {
+		t.Fatalf("run after it = %v exit %v, %v; want FAILED with exit %d", got.State, got.ExitCode, err, exit)
+	}
 }

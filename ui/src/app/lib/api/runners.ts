@@ -82,7 +82,7 @@ export const runners = {
   revoke: (id: string) => wfetch(`/runners/${seg(id)}`, { method: "DELETE" }).then((r) => asJson<RunnerRevokeAnswer>(r)),
   /** DELETE /me/runners/{id}; `notMine` marks a runner the person did not register, so security tooling can tell it apart. */
   revokeMine: (id: string, notMine = false) =>
-    wfetch(`/me/runners/${seg(id)}${notMine ? "?reason=not_mine" : ""}`, { method: "DELETE" }).then((r) => asJson<RunnerRevokeAnswer>(r)),
+    wfetch(`/me/runners/${seg(id)}${notMine ? "?reason=not_mine" : ""}`, { method: "DELETE", asPerson: true }).then((r) => asJson<RunnerRevokeAnswer>(r)),
   /** GET /runners/tokens (security tier): unused, unexpired tokens. A value is never listed. */
   tokens: () => readAll<RunnerRegistrationToken>("/runners/tokens"),
   revokeToken: (id: string) => wfetch(`/runners/tokens/${seg(id)}`, { method: "DELETE" }).then(asNoContent),

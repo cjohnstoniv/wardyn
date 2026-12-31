@@ -873,16 +873,16 @@ func uploadLog(srcPath, uploadURL string) error {
 	}
 	size := info.Size()
 	if size <= maxLogUploadBytes {
-		return putBody(io.NewSectionReader(f, 0, size), size, uploadURL, true, 1)
+		return putBody(context.Background(), io.NewSectionReader(f, 0, size), size, uploadURL, true, 1)
 	}
-	return putLogPrefix(f, cutAtLine(f, int64(maxLogUploadBytes-logMarkerReserve)), size, uploadURL, 1)
+	return putLogPrefix(context.Background(), f, cutAtLine(f, int64(maxLogUploadBytes-logMarkerReserve)), size, uploadURL, 1)
 }
 
 // putLogPrefix PUTs the first keep of f's size bytes and the marker that says the log is cut there, by which the
 // control plane also masks a secret the cut split. finalPart is putBody's.
-func putLogPrefix(f *os.File, keep, size int64, uploadURL string, finalPart int) error {
+func putLogPrefix(ctx context.Context, f *os.File, keep, size int64, uploadURL string, finalPart int) error {
 	marker := recording.LogCutMarker(keep, size)
-	return putBody(io.MultiReader(io.NewSectionReader(f, 0, keep), strings.NewReader(marker)),
+	return putBody(ctx, io.MultiReader(io.NewSectionReader(f, 0, keep), strings.NewReader(marker)),
 		keep+int64(len(marker)), uploadURL, true, finalPart)
 }
 
@@ -908,16 +908,16 @@ func cutAtLine(f *os.File, keep int64) int64 {
 // putCast is uploadCast's request, shared with the tail uploader's parts. finalPart, when above 0, marks
 // this upload as the cast's last and names its part number (recording.FinalHeader).
 func putCast(data []byte, uploadURL string, finalPart int) error {
-	return putBody(bytes.NewReader(data), int64(len(data)), uploadURL, false, finalPart)
+	return putBody(context.Background(), bytes.NewReader(data), int64(len(data)), uploadURL, false, finalPart)
 }
 
 // putBody PUTs n bytes from body. The length is declared, so the request is
 // never chunked, and the client deadline scales with it (uploadTimeout). plainLog says the body is
 // a plain log rather than a cast, so the server does not have to guess from its first bytes. finalPart,
 // when above 0, is this upload's part number and marks it as the last (recording.FinalHeader).
-func putBody(body io.Reader, n int64, uploadURL string, plainLog bool, finalPart int) error {
+func putBody(ctx context.Context, body io.Reader, n int64, uploadURL string, plainLog bool, finalPart int) error {
 	client := &http.Client{Timeout: uploadTimeout(int(n)), Transport: uploadTransport()}
-	req, err := http.NewRequest(http.MethodPut, uploadURL, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, body)
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}

@@ -31,6 +31,9 @@ import type { RunIntent } from "../draft/run-intent";
 import { NEW_RUN_SCREENS, NewRunRoute, useNewRunDraft, type Seed, type SeedLoaders } from "../new-run-route";
 import { runDocumentText } from "../document/run-document";
 import { ReviewScreen } from "./review-screen";
+import { NR_LAUNCH_STALE } from "../../../wardyn/copy/new-run/launch";
+import { NR_RUN_IN } from "../../../wardyn/copy/new-run/run-in";
+import { weekdayClock } from "../../run-detail/run-ends-row";
 
 const setSecretMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../../lib/api/secrets", () => ({ secrets: { setSecret: (...a: unknown[]) => setSecretMock(...a) } }));
@@ -98,6 +101,8 @@ interface Open {
   drives?: unknown;
   /** GET /me/drives, one answer per read; wins over `drives`. */
   drivesFn?: () => unknown;
+  /** GET /policies/default's units, one answer per read, and GET /governance/requests beside it. */
+  units?: () => { contexts: unknown[]; list: unknown };
   /** GET /me/walls: the spec the person saved, or "fail" for a read that fails. */
   walls?: Record<string, unknown> | "fail";
 }
@@ -109,6 +114,8 @@ function open(intent: RunIntent, o: Open = {}) {
   wfetchMock.mockImplementation(async (path: string, init?: { method?: string }) => {
     if (path === "/setup/status" && o.status) return json(o.status);
     if (path.startsWith("/me/drives")) return json(o.drivesFn ? o.drivesFn() : o.drives ?? { drives: [], pool_checked: true });
+    if (o.units && path.startsWith("/policies/default")) return json({ contexts: o.units().contexts });
+    if (o.units && path.startsWith("/governance/requests")) return json(o.units().list);
     if (path === "/me/walls" && o.walls === "fail") throw new Error("walls unavailable");
     if (path === "/me/walls") return json({ spec: o.walls ?? {} });
     if (path === "/templates" && init?.method === "POST") return json({ id: "t9", kind: "template" });
@@ -235,7 +242,7 @@ describe("Review groups", () => {
     expect(path()).toContain("step=files");
   });
 
-  it("edits the CPU and memory in place and the draft follows", async () => {
+  it("edits the CPU and memory in place and the draft follows; text it cannot read holds Launch and Done", async () => {
     const user = userEvent.setup();
     open(AGENT);
     await ready();
@@ -245,7 +252,72 @@ describe("Review groups", () => {
     expect(intentNow().resources).toEqual({ cpu_millis: 500, memory_mib: 1536 });
     setField(screen.getByLabelText(NR_REVIEW.CPU_LABEL), "abc");
     expect(screen.getByLabelText(NR_REVIEW.CPU_LABEL)).toHaveAttribute("aria-invalid", "true");
+    // The draft keeps the last valid CPU, so neither Launch nor Done goes on over the field that shows something else.
     expect(intentNow().resources?.cpu_millis).toBe(500);
+    expect(within(blockerList()).getByText(NR_REVIEW.BLOCKER_LIMITS)).toBeInTheDocument();
+    expect(launch()).toBeDisabled();
+    expect(screen.getByRole("button", { name: NR_REVIEW.DONE })).toBeDisabled();
+    // An emptied field holds too; closing the editor drops the text and the hold.
+    setField(screen.getByLabelText(NR_REVIEW.CPU_LABEL), "");
+    expect(launch()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: `${NR_REVIEW.CLOSE} ${NR_REVIEW.GROUP_LIMITS}` }));
+    expect(within(blockerList()).queryByText(NR_REVIEW.BLOCKER_LIMITS)).toBeNull();
+  });
+
+  it("takes memory as Review prints it, and holds Launch over a fraction", async () => {
+    const user = userEvent.setup();
+    open({ ...AGENT, resources: { cpu_millis: 2000, memory_mib: 4096 } });
+    await ready();
+    await user.click(screen.getByRole("button", { name: `${NR_REVIEW.CHANGE} ${NR_REVIEW.GROUP_LIMITS}` }));
+    setField(screen.getByLabelText(NR_REVIEW.MEMORY_LABEL), "8192.5");
+    expect(launch()).toBeDisabled();
+    expect(intentNow().resources?.memory_mib).toBe(4096);
+    setField(screen.getByLabelText(NR_REVIEW.MEMORY_LABEL), "8,192");
+    expect(intentNow().resources?.memory_mib).toBe(8192);
+    expect(within(blockerList()).queryByText(NR_REVIEW.BLOCKER_LIMITS)).toBeNull();
+  });
+
+  it("reads the units to run in once, so Check again refreshes the Where row with the blockers", async () => {
+    open(AGENT);
+    await ready();
+    expect(wfetchMock.mock.calls.filter(([p]) => String(p).startsWith("/policies/default"))).toHaveLength(1);
+  });
+
+  it("Check again reloads the unit: the Where row's end time and the blockers follow, and a failed reload says so", async () => {
+    const user = userEvent.setup();
+    const home = { unit_id: "u-plat", unit_name: "Platform", home: true };
+    const pay = { unit_id: "u-pay", unit_name: "Payments", home: false };
+    const elevation = (ends: string) => ({ id: "c1", state: "applied", kind: "elevation", unit_id: "u-pay", unit_name: "Payments", ends_at: ends, mine: true, decidable: false, deciders: [] });
+    const first = new Date(Date.now() + 3 * 3_600_000).toISOString();
+    const later = new Date(Date.now() + 30 * 3_600_000).toISOString();
+    let answer: { contexts: unknown[]; list: unknown } | null = { contexts: [home, pay], list: { requests: [elevation(first)], offered: [], image_offered: false } };
+    checks.current = answered(SCENARIO_PREFLIGHT.member, 61_000);
+    open({ ...AGENT, run_in: "u-pay" }, { units: () => { if (!answer) throw new Error("down"); return answer; } });
+    expect(await screen.findByText(NR_RUN_IN.REVIEW_ENDS(weekdayClock(first)))).toBeInTheDocument();
+    const again = () => user.click(screen.getAllByRole("button", { name: NR_REVIEW.CHECK_AGAIN })[0]);
+
+    answer = null;
+    await again();
+    expect(await screen.findByText(NR_LAUNCH_STALE)).toBeInTheDocument();
+
+    answer = { contexts: [home, pay], list: { requests: [elevation(later)], offered: [], image_offered: false } };
+    await again();
+    expect(await screen.findByText(NR_RUN_IN.REVIEW_ENDS(weekdayClock(later)))).toBeInTheDocument();
+    expect(screen.queryByText(NR_LAUNCH_STALE)).toBeNull();
+
+    answer = { contexts: [home], list: { requests: [], offered: [{ unit_id: "u-pay", unit_name: "Payments", max_elevation: "8h" }], image_offered: false } };
+    await again();
+    await waitFor(() => expect(screen.queryByText(NR_RUN_IN.REVIEW_ENDS(weekdayClock(later)))).toBeNull());
+    expect(within(blockerList()).getByText(/Payments/)).toBeInTheDocument();
+  });
+
+  it("reopens Limits with the CPU the draft holds, not the row's rounded figure", async () => {
+    const user = userEvent.setup();
+    open({ ...AGENT, resources: { cpu_millis: 4, memory_mib: 4096 } });
+    await ready();
+    await user.click(screen.getByRole("button", { name: `${NR_REVIEW.CHANGE} ${NR_REVIEW.GROUP_LIMITS}` }));
+    expect(screen.getByLabelText(NR_REVIEW.CPU_LABEL)).toHaveValue("0.004");
+    expect(within(blockerList()).queryByText(NR_REVIEW.BLOCKER_LIMITS)).toBeNull();
   });
 
   it("edits an application's command in place", async () => {

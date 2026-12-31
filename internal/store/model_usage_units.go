@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // UnitModelUsageReader sums the usage of the runs frozen to units and created in [since, until). Optional
@@ -24,9 +25,16 @@ type UnitModelUsageReader interface {
 
 var _ UnitModelUsageReader = PG{}
 
+// UnitModelUsage reads the groups and their uncounted reasons in one read-only repeatable-read snapshot, as
+// RunModelUsage does, so the two never disagree.
 func (s PG) UnitModelUsage(ctx context.Context, units []uuid.UUID, since, until time.Time) (map[uuid.UUID]ModelUsageSummary, error) {
 	out := map[uuid.UUID]ModelUsageSummary{}
-	rows, err := s.Pool.Query(ctx, `SELECT r.unit_id, u.vendor, u.host, u.model, `+usageSumsSQL+`,
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("store: begin unit model usage read: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // read-only: nothing to undo
+	rows, err := tx.Query(ctx, `SELECT r.unit_id, u.vendor, u.host, u.model, `+usageSumsSQL+`,
 			count(*), count(*) FILTER (WHERE u.state='uncounted'), count(*) FILTER (WHERE u.state='partial'), max(u.at)
 		FROM run_model_usage u JOIN agent_runs r ON r.id = u.run_id
 		WHERE r.unit_id = ANY($1) AND r.created_at >= $2 AND r.created_at < $3
@@ -58,12 +66,13 @@ func (s PG) UnitModelUsage(ctx context.Context, units []uuid.UUID, since, until 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: read unit model usage: %w", err)
 	}
-	return out, s.unitUncountedReasons(ctx, out, units, since, until)
+	modelUsageBetweenReads()
+	return out, unitUncountedReasons(ctx, tx, out, units, since, until)
 }
 
 // unitUncountedReasons adds to each group of sums why its uncounted calls were not counted.
-func (s PG) unitUncountedReasons(ctx context.Context, sums map[uuid.UUID]ModelUsageSummary, units []uuid.UUID, since, until time.Time) error {
-	reasons, err := s.Pool.Query(ctx, `SELECT r.unit_id, u.vendor, u.host, u.model, u.reason, count(*)
+func unitUncountedReasons(ctx context.Context, q Querier, sums map[uuid.UUID]ModelUsageSummary, units []uuid.UUID, since, until time.Time) error {
+	reasons, err := q.Query(ctx, `SELECT r.unit_id, u.vendor, u.host, u.model, u.reason, count(*)
 		FROM run_model_usage u JOIN agent_runs r ON r.id = u.run_id
 		WHERE r.unit_id = ANY($1) AND r.created_at >= $2 AND r.created_at < $3 AND u.state='uncounted'
 		GROUP BY r.unit_id, u.vendor, u.host, u.model, u.reason`, units, since, until)

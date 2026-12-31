@@ -664,6 +664,9 @@ func TestResumeStopped_SettlesOwedRecordFirst(t *testing.T) {
 	if strings.Count(strings.Join(calls, ","), "end") != 1 {
 		t.Fatalf("calls %v: want one end", calls)
 	}
+	if !f.ss.owing() {
+		t.Fatalf("calls %v: want the record kept for the sweep's late look", calls)
+	}
 }
 
 // TestResumeStopped_CrashAfterStartOnlyClears: a resuming row whose start landed is only cleared: no revive.
@@ -883,16 +886,20 @@ func TestResumeStopped_RefusesLocallyContained(t *testing.T) {
 }
 
 // TestResumeStopped_RefusedReviveReleasesClaim: a revive refused before its claim (429 revive_live_too_soon) gives the
-// claim back, so an immediate retry revives with no run_resume_in_progress.
+// claim back, so an immediate retry revives with no run_resume_in_progress, and leaves no settle record owed.
 func TestResumeStopped_RefusedReviveReleasesClaim(t *testing.T) {
 	f := newStopFixture(t)
 	f.stop(t)
+	f.ss.settles[f.run.ID] = time.Now().Add(time.Hour)
 	f.srv.liveRevived.Store(f.run.ID, f.srv.cfg.Now())
 	if w := f.post(t, "resume", ""); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("resume = %d %s, want 429", w.Code, w.Body.String())
 	}
 	if _, reason, owed := f.ss.row(); reason != types.PauseStopped || !owed {
 		t.Fatalf("after the refusal: %q owed %v, want stopped again", reason, owed)
+	}
+	if run, _ := f.ss.GetRun(context.Background(), f.run.ID); f.ss.owing() || !f.srv.keptWithoutProxy(context.Background(), run) {
+		t.Fatal("the run stopped again still owes the settle its Resume made: a tree's token hold would end it")
 	}
 	f.srv.liveRevived.Delete(f.run.ID)
 	if w := f.post(t, "resume", ""); w.Code != http.StatusOK {
@@ -1110,8 +1117,8 @@ func TestPauseStop_EndUnsupportedUnconfirmedKeepsIntent(t *testing.T) {
 			t.Fatalf("%s: calls %v starts %v: Resume started an agent whose exit is unconfirmed", tc.want, f.log.snapshot(), f.sr.starts())
 		}
 		f.sr.flushOut, f.sr.pid1, f.sr.execHang = "", "", false // the agent exits
-		if w := f.post(t, "resume", ""); w.Code != http.StatusOK || len(f.sr.starts()) != 1 || f.ss.owing() {
-			t.Fatalf("%s: resume after the exit = %d %s starts %v owing %v, want 200, one start, no record",
+		if w := f.post(t, "resume", ""); w.Code != http.StatusOK || len(f.sr.starts()) != 1 || !f.ss.owing() {
+			t.Fatalf("%s: resume after the exit = %d %s starts %v owing %v, want 200, one start, the record kept for the sweep",
 				tc.want, w.Code, w.Body.String(), f.sr.starts(), f.ss.owing())
 		}
 	}

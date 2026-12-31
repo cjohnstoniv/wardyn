@@ -298,7 +298,7 @@ func (s PG) ListApprovalsPageByRunCreator(ctx context.Context, createdBy string,
 		q += ` AND state = $2`
 		args = append(args, string(stateFilter))
 	}
-	q += ` ORDER BY requested_at DESC`
+	q += ` ORDER BY requested_at DESC, id DESC`
 	q, args = p.appendTo(q, args)
 	return collect(ctx, s.Pool, "list", "approvals by run creator", q, args, scanApproval)
 }
@@ -333,7 +333,7 @@ func (s PG) ListApprovalsPageByRun(ctx context.Context, runID uuid.UUID, stateFi
 		q += ` AND state = $2`
 		args = append(args, string(stateFilter))
 	}
-	q += ` ORDER BY requested_at DESC`
+	q += ` ORDER BY requested_at DESC, id DESC`
 	q, args = p.appendTo(q, args)
 	return collect(ctx, s.Pool, "list", "approvals by run", q, args, scanApproval)
 }
@@ -385,7 +385,7 @@ func (s PG) ListApprovalsKeysetByRun(ctx context.Context, runID uuid.UUID, state
 func (s PG) ListRunsPage(ctx context.Context, p Page) ([]types.AgentRun, error) {
 	q, args := p.appendTo(`
 		SELECT `+runCols+`
-		FROM agent_runs ORDER BY created_at DESC`, nil)
+		FROM agent_runs ORDER BY created_at DESC, id DESC`, nil)
 	return collect(ctx, s.Pool, "list", "runs", q, args, scanRun)
 }
 
@@ -561,7 +561,7 @@ func (s PG) ListApprovalsPage(ctx context.Context, stateFilter types.ApprovalSta
 			where += fmt.Sprintf(` AND requested_at >= $%d`, len(args))
 		}
 	}
-	q += where + ` ORDER BY requested_at DESC`
+	q += where + ` ORDER BY requested_at DESC, id DESC`
 	q, args = p.appendTo(q, args)
 	return collect(ctx, s.Pool, "list", "approvals", q, args, scanApproval)
 }

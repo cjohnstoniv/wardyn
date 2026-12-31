@@ -194,15 +194,21 @@ func TestRelayedURLsReadsTheRunningProxies(t *testing.T) {
 		{"an agent", []container.Summary{{ID: agent, Labels: d.labels(spec.RunID, componentAgent, nil)}}, 0},
 	} {
 		f.listItems = tc.items
-		urls, err := d.RelayedURLs(context.Background())
+		urls, err := d.RelayedURLs(context.Background(), "host-gateway")
 		if err != nil || len(urls) != tc.want || (tc.want == 1 && urls[0].Host != "wardynd.internal:8443") {
 			t.Errorf("%s: RelayedURLs = %v, %v; want %d", tc.name, urls, err, tc.want)
 		}
 	}
+	// The runner now reaches the relay at another address than the one the proxy was started with.
+	f.listItems = []container.Summary{{ID: proxy, Labels: mine}}
+	urls, err := d.RelayedURLs(context.Background(), "192.168.5.2")
+	if len(urls) != 1 || err == nil || !strings.Contains(err.Error(), spec.RunID.String()[:8]) {
+		t.Errorf("a proxy started with another relay address: RelayedURLs = %v, %v; want its run named", urls, err)
+	}
 	// Docker fails to answer for the first of two: the other one still comes back, beside the error.
 	f.listItems = []container.Summary{{ID: "busy", Labels: mine}, {ID: proxy, Labels: mine}}
 	f.inspectFailures = 1
-	if urls, err := d.RelayedURLs(context.Background()); err == nil || len(urls) != 1 {
+	if urls, err := d.RelayedURLs(context.Background(), "host-gateway"); err == nil || len(urls) != 1 {
 		t.Errorf("one unanswered inspect: RelayedURLs = %v, %v; want the other proxy's URL and an error", urls, err)
 	}
 	if f.lastListAll {

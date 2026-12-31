@@ -77,14 +77,25 @@ launch || fail "the launcher failed when registered"
 # ---- pre/postinstall -------------------------------------------------------------------------------
 TB="${WORK}/tbin"; mkdir -p "$TB"
 printf '#!/bin/sh\necho 501\n' >"$TB/stat"; printf '#!/bin/sh\necho "launchctl $*" >>"$STUB_LOG"; exit 1\n' >"$TB/launchctl"
-printf '#!/bin/sh\necho "$0 $*" >>"$STUB_LOG"\n' >"$TB/ln"; cp "$TB/ln" "$TB/mkdir"; chmod +x "$TB"/*
+printf '#!/bin/sh\necho "$0 $*" >>"$STUB_LOG"\n' >"$TB/ln"; cp "$TB/ln" "$TB/mkdir"
+printf '#!/bin/sh\necho "sleep $*" >>"$STUB_LOG"\n' >"$TB/sleep"; chmod +x "$TB"/*
 : >"$STUB_LOG"
 WARDYN_PKG_PATH="$TB" sh "${SRC}/pkg-scripts/preinstall" || fail "preinstall failed (a failing preinstall aborts the install)"
-WARDYN_PKG_PATH="$TB" sh "${SRC}/pkg-scripts/postinstall" || fail "postinstall failed when launchctl refused"
+WARDYN_PKG_PATH="$TB" sh "${SRC}/pkg-scripts/postinstall" 2>"${WORK}/post.err" || fail "postinstall failed when launchctl refused"
+[ "$(grep -c 'launchctl bootstrap' "$STUB_LOG")" = 30 ] || fail "postinstall did not retry a refused load 30 times"
+[ "$(grep -c '^sleep 1$' "$STUB_LOG")" = 29 ] || fail "postinstall did not wait one second between its tries"
+grep -q 'the managed agent did not load' "${WORK}/post.err" || fail "postinstall said nothing about an agent that did not load"
 grep -q 'launchctl bootout gui/501/com.wardyn.runnerd.managed' "$STUB_LOG" || fail "preinstall did not stop the agent"
 grep -q 'launchctl bootstrap gui/501 /Library/LaunchAgents/com.wardyn.runnerd.managed.plist' "$STUB_LOG" || fail "postinstall did not load the agent"
 grep -q 'ln -sfn /usr/local/wardyn/bin/wardyn-runnerd /usr/local/bin/wardyn-runnerd' "$STUB_LOG" || fail "postinstall did not link the runner"
 grep -q 'ln -sfn /usr/local/wardyn/bin/wardyn /usr/local/bin/wardyn$' "$STUB_LOG" || fail "postinstall did not link the wardyn CLI onto PATH"
+# A load launchd refuses while the old job is still unloading succeeds on a later try, and says nothing.
+printf '#!/bin/sh\necho "launchctl $*" >>"$STUB_LOG"; [ "$(grep -c bootstrap "$STUB_LOG")" -ge 3 ]\n' >"$TB/launchctl"
+: >"$STUB_LOG"
+WARDYN_PKG_PATH="$TB" sh "${SRC}/pkg-scripts/postinstall" 2>"${WORK}/post.err" || fail "postinstall failed on a load that succeeded late"
+[ "$(grep -c 'launchctl bootstrap' "$STUB_LOG")" = 3 ] || fail "postinstall did not stop at the first successful load"
+[ "$(grep -c '^sleep 1$' "$STUB_LOG")" = 2 ] || fail "postinstall did not wait twice before its third try"
+! grep -q 'did not load' "${WORK}/post.err" || fail "postinstall reported a load that succeeded"
 
 # ---- the build script, against stub macOS tools ----------------------------------------------------
 T="${WORK}/tools"; mkdir -p "$T"

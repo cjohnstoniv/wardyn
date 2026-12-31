@@ -287,6 +287,15 @@ func TestNetPolChangeWithNoSessionMarksCapsUnsent(t *testing.T) {
 	<-done
 }
 
+// A relay change with no session online marks the caps unsent, so afterOnline sends them.
+func TestRelayChangeWithNoSessionMarksCapsUnsent(t *testing.T) {
+	c := &capsReporter{}
+	c.resendRelay(t.Context())
+	if !c.dirty.Load() {
+		t.Fatal("a relay change with no session did not mark the caps unsent")
+	}
+}
+
 // A send holds every other send from its capture until its ack, so its older capture never lands after a
 // newer one: here a relay change's send captures "enforced" and the organisation holds its caps event
 // before the ack; a re-check changes the verdict to "refused" meanwhile, no other send may capture until
@@ -382,7 +391,7 @@ func TestMacOSCapsFallbackCapturesUnderTheSendLock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		resendMacOSCaps(t.Context(), new(runnerwire.Peer), &dirty, &last, &mu, send, ack, cur)
+		resendCaps(t.Context(), new(runnerwire.Peer), &dirty, &last, &mu, send, ack, func(c *runnerwire.Caps) { c.MacOSVM = cur() })
 	}()
 	<-paused
 	// A send as capsReporter.send makes one: capture and ack under the lock.
@@ -427,7 +436,7 @@ func TestMacOSCapsFallbackReadsLastCapsInsideTheLock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		resendMacOSCaps(t.Context(), new(runnerwire.Peer), &dirty, &last, &mu, send, ack, cur)
+		resendCaps(t.Context(), new(runnerwire.Peer), &dirty, &last, &mu, send, ack, func(c *runnerwire.Caps) { c.MacOSVM = cur() })
 	}()
 	time.Sleep(200 * time.Millisecond) // the fallback is at the lock
 	last.Store(&runnerwire.Caps{Arch: "new"})

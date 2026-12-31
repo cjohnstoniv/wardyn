@@ -33,7 +33,7 @@ export const modelProviderCredentials = {
   // removing a credential never stored answers 204 too, matching
   // secrets.ts's deleteSecret / ssh-keys.ts's deleteKey.
   async deleteCredential(id: string): Promise<void> {
-    const res = await wfetch(`/model-providers/${encodeURIComponent(id)}/credential`, { method: "DELETE" });
+    const res = await wfetch(`/model-providers/${encodeURIComponent(id)}/credential`, { method: "DELETE", asPerson: true });
     if (!res.ok) {
       throw new HttpError(res.status, await errText(res));
     }

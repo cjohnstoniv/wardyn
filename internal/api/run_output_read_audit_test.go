@@ -4,10 +4,13 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -62,4 +65,32 @@ func TestRunOutput_OperatorReadOfAnotherPersonsTerminalTextIsAudited(t *testing.
 			t.Fatalf("a command-output read wrote %+v", rows)
 		}
 	})
+}
+
+// When neither the audit store nor the spool takes the receipt, the admin's read is answered 503 with none of the text.
+func TestRunOutput_ReadWithNoReceiptSendsNoText(t *testing.T) {
+	const person = "sub-person"
+	admin := ssoSession(t, "sub-admin", "admin@corp.example", oidc.RoleAdmin)
+	for _, source := range []string{paneSnapshotSource, recordingOutputSource} {
+		t.Run(source, func(t *testing.T) {
+			srv, ast, mem, _, _ := newDelegatedOutputServer(t, person)
+			id := seedOutputRun(ast, mem, person, source, "terminal text\n")
+			srv.cfg.Audit = outputReceiptLost{srv.cfg.Audit}
+			w := doSSO(t, srv, http.MethodGet, "/api/v1/runs/"+id.String()+"/output", admin, "")
+			if w.Code != http.StatusServiceUnavailable || wireReason(t, w) != reasonAuditUnavailable ||
+				w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "terminal text") {
+				t.Fatalf("read with no receipt = %d %s, want a 503 audit_unavailable without the text", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+// outputReceiptLost fails the run.output.read row, as a store and spool that both lost it do.
+type outputReceiptLost struct{ audit.Recorder }
+
+func (o outputReceiptLost) Record(ctx context.Context, ev types.AuditEvent) error {
+	if ev.Action == auditRunOutputRead {
+		return errors.New("audit store unavailable")
+	}
+	return o.Recorder.Record(ctx, ev)
 }

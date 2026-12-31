@@ -91,17 +91,16 @@ export function useMainDriveSize(view: MainDriveView) {
   const typed = draft.guided.mainDriveText;
   // The field is GiB with one decimal from 0.1 GiB up and whole MiB under it; the unit follows the text it labels.
   const unit: SizeUnit = typed !== "" ? (draft.guided.mainDriveUnit ?? "GiB") : committed !== undefined ? sizeField(committed).unit : "GiB";
+  // A prefill is shown, never sent: only a size the person typed becomes the request. The draft holds that fact, so
+  // leaving the step with text not yet stored keeps it: true from a keystroke until the next commit stores it.
+  const dirty = draft.guided.mainDriveEdit === true;
   // The field's text. An emptied field stays empty while it is being edited (until blur restores the stored size).
-  const [dirty, setDirty] = React.useState(false);
   const text = typed !== "" ? typed : dirty ? "" : committed !== undefined ? sizeField(committed).text : "";
 
   // A pool's default (else its cap) fills the empty field once; clearing it afterwards is the person's.
   const filled = React.useRef(false);
-  // A prefill is shown, never sent: only a size the person typed becomes the request.
-  const edited = React.useRef(false);
   // The text and clamp note the field had before it was edited: an emptied field gets them back on blur.
   const before = React.useRef<{ text: string; note?: string }>({ text: "" });
-  // `dirty` is the same fact as `edited`, for rendering: true from a keystroke until the next commit stores it.
   // A fill the person never changed follows the pool: another pool's default replaces it.
   const fill = draft.guided.mainDriveFill;
   // A pool with no size to offer clears it, and the next pool that has one fills it again.
@@ -109,41 +108,38 @@ export function useMainDriveSize(view: MainDriveView) {
     if (committed !== undefined) return;
     const next = view.defaultMib === undefined ? undefined : sizeField(view.defaultMib, "floor");
     const nextText = next?.text ?? "";
-    if (!filled.current && typed === "" && nextText !== "") {
+    if (!filled.current && !dirty && typed === "" && nextText !== "") {
       filled.current = true;
       dispatch({ type: "guided", patch: { mainDriveText: nextText, mainDriveFill: nextText, mainDriveUnit: next?.unit } });
     } else if (typed !== "" && typed === fill && (nextText !== typed || (next !== undefined && next.unit !== unit))) {
       if (nextText === "") filled.current = false;
       dispatch({ type: "guided", patch: { mainDriveText: nextText, mainDriveFill: nextText === "" ? undefined : nextText, mainDriveUnit: next?.unit } });
     }
-  }, [typed, fill, unit, committed, view.defaultMib, dispatch]);
+  }, [typed, dirty, fill, unit, committed, view.defaultMib, dispatch]);
 
   const commit = React.useCallback(() => {
-    if (!edited.current) return;
+    if (!dirty) return;
     // An emptied field is no new size: the stored one comes back, with its note, as if it had not been touched.
     if (text === "" && committed !== undefined) {
-      edited.current = false;
-      setDirty(false);
-      dispatch({ type: "guided", patch: { mainDriveText: before.current.text, mainDriveClampNote: before.current.note } });
+      dispatch({ type: "guided", patch: { mainDriveText: before.current.text, mainDriveClampNote: before.current.note, mainDriveEdit: undefined } });
       return;
     }
     const { mib, clamped } = commitSize(text, view.capMib, unit);
     if (mib === undefined) return;
     // The stored size is final: the field now shows it (rounded), and re-reading that text would change it.
-    edited.current = false;
-    setDirty(false);
     const shown = sizeField(mib, clamped ? "floor" : "round");
     dispatch({ type: "edit", apply: (i) => setMainDrive(i, mib) });
     dispatch({
       type: "guided",
       patch: {
         mainDriveText: shown.text,
+        mainDriveEdit: undefined,
         mainDriveUnit: shown.unit,
         mainDriveFill: undefined,
         mainDriveClampNote: clamped ? clampText(sizeWords(mib), view.capSource, view.poolName) : undefined,
       },
     });
-  }, [text, unit, committed, view.capMib, view.capSource, view.poolName, dispatch]);
+  }, [dirty, text, unit, committed, view.capMib, view.capSource, view.poolName, dispatch]);
 
   // What the field means: the stored size once committed, else what its text reads as.
   const mib = !dirty && committed !== undefined ? committed : parseSize(text, unit);
@@ -168,12 +164,10 @@ export function useMainDriveSize(view: MainDriveView) {
     exact: !dirty && committed !== undefined && parseSize(text, unit) !== committed ? committed : undefined,
     setText: (next: string) => {
       filled.current = true;
-      if (!edited.current) before.current = { text: typed, note: draft.guided.mainDriveClampNote };
-      edited.current = true;
-      setDirty(true);
+      if (!dirty) before.current = { text: typed, note: draft.guided.mainDriveClampNote };
       // Emptying a stored size keeps its clamp note: blur restores the size, and the note describes it.
       const keepNote = next === "" && committed !== undefined;
-      dispatch({ type: "guided", patch: { mainDriveText: next, mainDriveFill: undefined, ...(keepNote ? {} : { mainDriveClampNote: undefined }) } });
+      dispatch({ type: "guided", patch: { mainDriveText: next, mainDriveEdit: true, mainDriveFill: undefined, ...(keepNote ? {} : { mainDriveClampNote: undefined }) } });
     },
     commit,
   };

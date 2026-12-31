@@ -16,6 +16,8 @@ import type { MeDrive, MeDriveCatalogue } from "../../../../../lib/api/me-drives
 import type { Workspace } from "../../../../../lib/types/workspaces";
 import type { NewRunDraft, RunIntent } from "../../draft/run-intent";
 import { NewRunDraftProvider, useNewRunDispatch, useNewRunDraft } from "../../new-run-route";
+import { isDirty } from "../../draft/draft-reducer";
+import { unchangedSince } from "../../launch/use-launch-run";
 import { FilesStep } from "./files-step";
 
 const wfetchMock = vi.fn();
@@ -597,5 +599,44 @@ describe("a stored size over the pool's cap", () => {
     await waitFor(() => expect(summary()).toHaveAttribute("data-tone", "prompt"), { timeout: 3000 });
     await userEvent.tab();
     await waitFor(() => expect(summary()).toHaveAttribute("data-tone", "done"), { timeout: 3000 });
+  });
+});
+
+describe("a size typed and not yet committed", () => {
+  function Leave() {
+    const [here, setHere] = React.useState(true);
+    const draft = useNewRunDraft();
+    return (
+      <>
+        <button type="button" onClick={() => setHere((v) => !v)}>leave or return</button>
+        <p data-testid="pending">{String(isDirty(draft))}:{String(unchangedSince(draft, draft))}</p>
+        {here && <FilesStep location={{ screen: "step", step: "files" }} go={go} startFromScratch={() => {}} />}
+      </>
+    );
+  }
+
+  it("is a change a late create answer keeps, and leaving the step does not lose it", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <NewRunDraftProvider owner="alice">
+          <Seed intent={BACKGROUND} />
+          <Leave />
+          <Drawn />
+        </NewRunDraftProvider>
+      </MemoryRouter>,
+    );
+    const size = await screen.findByLabelText(NR_FILES.SIZE_LABEL);
+    expect(screen.getByTestId("pending")).toHaveTextContent("false:true");
+    // A change event alone: no blur, as browser Back leaves the field.
+    fireEvent.change(size, { target: { value: "7" } });
+    expect(screen.getByTestId("pending")).toHaveTextContent("true:false");
+    await user.click(screen.getByRole("button", { name: "leave or return" }));
+    await user.click(screen.getByRole("button", { name: "leave or return" }));
+    const back = await screen.findByLabelText(NR_FILES.SIZE_LABEL);
+    expect(back).toHaveValue(7);
+    fireEvent.blur(back);
+    expect(drawn().resources).toMatchObject({ disk_mib: 7 * 1024 });
+    expect(screen.getByTestId("pending")).toHaveTextContent("true:true");
   });
 });

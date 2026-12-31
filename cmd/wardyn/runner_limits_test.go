@@ -314,6 +314,12 @@ func TestRunnerListResourceColumns(t *testing.T) {
 	if _, err := execCmdCapture(t, "runner", "list", "--url", failing, "--token", "t"); err == nil {
 		t.Error("a 500 on the remote-hosted read was hidden")
 	}
+	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
+		url, _ := listRunnersServer(t, own, remote, status)
+		if _, err := execCmdCapture(t, "runner", "list", "--url", url, "--token", "t"); err == nil {
+			t.Errorf("a %d on the remote-hosted read was hidden", status)
+		}
+	}
 
 	// --json prints your own runners as the server sent them and asks for nothing else.
 	*paths = nil

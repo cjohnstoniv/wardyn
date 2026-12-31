@@ -146,6 +146,31 @@ describe("run document editor", () => {
     expect(screen.getByTestId("validation-panel")).toHaveTextContent(C.TOO_LARGE);
   });
 
+  it("holds Validate and Continue while a picked file is read, and a check in flight commits nothing", async () => {
+    let answer!: (r: TemplateImportResult) => void;
+    open({ importDocument: () => new Promise<TemplateImportResult>((yes) => { answer = yes; }) });
+    await screen.findByRole("textbox");
+    type("api_version: wardyn/v1\nkind: Run\nintent: {}\n");
+    press(C.CONTINUE_REVIEW);
+    const real = globalThis.FileReader;
+    class Slow {
+      readAsText() {}
+      abort() {}
+    }
+    vi.stubGlobal("FileReader", Slow);
+    try {
+      upload(file("run.yaml", "a: 1"));
+      for (const name of [C.VALIDATE, C.CONTINUE_REVIEW, C.OPEN_IN_GUIDED]) expect(screen.getByRole("button", { name })).toBeDisabled();
+      await act(async () => answer(answers([])));
+      expect(text("path")).toContain("step=document");
+      // Typing drops the read, and the buttons come back.
+      type("a: 2");
+      expect(screen.getByRole("button", { name: C.VALIDATE })).toBeEnabled();
+    } finally {
+      vi.stubGlobal("FileReader", real);
+    }
+  });
+
   it("Import file says so when the browser cannot read the file (FR-0098)", async () => {
     open();
     await screen.findByRole("textbox");

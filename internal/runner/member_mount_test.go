@@ -205,6 +205,7 @@ func TestMemberMount_RefusesAFolderThatHoldsCredentials(t *testing.T) {
 		{"a home with ssh keys", "home", "home/.ssh/id_ed25519", true},
 		{"a home with AWS keys", "home", "home/.aws/credentials", true},
 		{"a home with a gh login", "home", "home/.config/gh/hosts.yml", true},
+		{"a home with only gcloud default credentials", "home", "home/.config/gcloud/application_default_credentials.json", true},
 		{"the .config of that home", "home/.config", "home/.config/gh/hosts.yml", true},
 		{"the Library of a Mac home", "home/Library", "home/Library/Keychains/login.keychain-db", true},
 		{"a project inside that home", "home/app", "home/.ssh/id_ed25519", false},

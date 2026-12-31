@@ -7,6 +7,8 @@ package k8s
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -20,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runusage"
 )
 
 var _ runner.UsageSampler = (*Driver)(nil)
@@ -126,6 +129,18 @@ func runUsage(members []podKey, fresh map[podKey][]runner.UsagePart, running map
 	return u
 }
 
+// usageInstance is a container's usage instance key: its namespace, pod and name, and where those pass
+// runusage.MaxInstanceKey, as much of them as fits and a hash of the whole.
+func usageInstance(ns, pod, container string) string {
+	key := ns + "/" + pod + "/" + container
+	if len(key) <= runusage.MaxInstanceKey {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	tail := ":" + hex.EncodeToString(sum[:8])
+	return key[:runusage.MaxInstanceKey-len(tail)] + tail
+}
+
 // runningInstances is the usage instance key of each container the pod's status shows running: its containers, the
 // init containers that keep running as sidecars, and ephemeral containers.
 func runningInstances(ns string, p corev1.Pod) []string {
@@ -133,7 +148,7 @@ func runningInstances(ns string, p corev1.Pod) []string {
 	for _, group := range [][]corev1.ContainerStatus{p.Status.ContainerStatuses, p.Status.InitContainerStatuses, p.Status.EphemeralContainerStatuses} {
 		for _, cs := range group {
 			if cs.State.Running != nil {
-				out = append(out, ns+"/"+p.Name+"/"+cs.Name)
+				out = append(out, usageInstance(ns, p.Name, cs.Name))
 			}
 		}
 	}
@@ -157,7 +172,7 @@ func metricParts(ns, pod, window string, at time.Time, containers []struct {
 			return nil, false
 		}
 		cores := cpu.AsApproximateFloat64()
-		parts = append(parts, runner.UsagePart{Instance: ns + "/" + pod + "/" + c.Name, CPUCores: &cores, Window: w, At: at, WorkingSetBytes: mem.Value()})
+		parts = append(parts, runner.UsagePart{Instance: usageInstance(ns, pod, c.Name), CPUCores: &cores, Window: w, At: at, WorkingSetBytes: mem.Value()})
 	}
 	return parts, len(parts) > 0
 }

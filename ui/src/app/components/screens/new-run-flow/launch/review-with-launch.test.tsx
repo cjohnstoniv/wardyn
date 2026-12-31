@@ -3,15 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { runs } from "../../../../lib/api/runs";
+import { UnsavedGuardProvider } from "../../../../lib/use-unsaved-guard";
+import { UNSAVED } from "../../../../lib/unsaved-copy";
+import { unsavedStaysAt } from "../../../../lib/unsaved-registry";
 import { SCENARIO_PREFLIGHT } from "../../../../lib/new-run-fixtures/scenarios/preflight";
 import type { PreflightResult } from "../../../../lib/types/preflight";
 import { NR_LAUNCH } from "../../../wardyn/copy/new-run/launch";
 import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
+import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { OperatorProvider } from "../../../wardyn/operator-context";
 import type { RunIntent } from "../draft/run-intent";
 import { NEW_RUN_SCREENS, NewRunRoute, type Seed, type SeedLoaders } from "../new-run-route";
@@ -19,6 +24,7 @@ import { LaunchedScreen } from "./launched-screen";
 import { ReviewWithLaunch } from "./review-with-launch";
 
 const RUN_ID = "b2222222-2222-4222-8222-222222222222";
+const OTHER_ID = "c3333333-3333-4333-8333-333333333333";
 const INTENT: RunIntent = { shape: "environment", experience: "interactive", no_repositories_or_drives: true, ends_after_sec: 3600 };
 const loaders: SeedLoaders = {
   template: async (): Promise<Seed> => ({ origin: { kind: "scratch" }, intent: INTENT }),
@@ -33,6 +39,7 @@ function Where() {
       <p data-testid="where">{l.pathname + l.search}</p>
       <button onClick={() => void navigate(`/runs/new?again=${RUN_ID}&step=run`)}>to run step</button>
       <button onClick={() => void navigate(`/runs/new?again=${RUN_ID}&step=review`)}>to review</button>
+      <button onClick={() => void navigate(`/runs/new?template=${OTHER_ID}`)}>to template</button>
     </>
   );
 }
@@ -75,17 +82,17 @@ describe("Review launches through the Name dialog to Launched", { timeout: 20_00
   });
 
   describe("Cancel while the create is out (DR-0269)", () => {
-    function mount() {
+    function mount(Guard: React.ComponentType<{ children: React.ReactNode }> = React.Fragment) {
       render(
         <MemoryRouter initialEntries={[`/runs/new?again=${RUN_ID}`]}>
-          <OperatorProvider operator={false} principal="alice">
+          <Guard><OperatorProvider operator={false} principal="alice">
             <Routes>
               <Route
                 path="/runs/new"
                 element={<><NewRunRoute loaders={loaders} screens={{ ...NEW_RUN_SCREENS, review: ReviewWithLaunch, launched: LaunchedScreen, run: RunStepStub }} /><Where /></>}
               />
             </Routes>
-          </OperatorProvider>
+          </OperatorProvider></Guard>
         </MemoryRouter>,
       );
     }
@@ -143,6 +150,72 @@ describe("Review launches through the Name dialog to Launched", { timeout: 20_00
       finish({ id: RUN_ID, state: "PENDING", title: "once" });
       expect(await screen.findByText(NR_LAUNCH.BADGE_STARTING)).toBeInTheDocument();
       expect(runs.createRunWire).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["keeps", true],
+      ["clears", false],
+    ])("an answer that comes after the dialog closed %s the draft (edited: %s)", async (_verb, edit) => {
+      let finish!: (r: unknown) => void;
+      vi.mocked(runs.createRunWire).mockImplementation(() => new Promise((resolve) => { finish = resolve; }) as never);
+      mount();
+      let box = await openDialog();
+      await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "once");
+      await press(box);
+      await userEvent.click(within(box).getByRole("button", { name: NR_LAUNCH.CANCEL }));
+      if (edit) {
+        box = await openDialog();
+        await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), " more");
+        await userEvent.click(within(box).getByRole("button", { name: NR_LAUNCH.CANCEL }));
+      }
+      finish({ id: RUN_ID, state: "PENDING", title: "once" });
+      expect(await screen.findByText(NR_LAUNCH.BADGE_STARTING)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "to review" }));
+      if (edit) {
+        box = await openDialog();
+        expect(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL)).toHaveValue("once more");
+      } else {
+        // A cleared draft has no shape, so Review says so.
+        expect(await screen.findByRole("button", { name: "Choose a shape for this run." })).toBeInTheDocument();
+      }
+    });
+
+    it("a kept draft is asked about before View run, and the screen leads back to it", async () => {
+      let finish!: (r: unknown) => void;
+      vi.mocked(runs.createRunWire).mockImplementation(() => new Promise((resolve) => { finish = resolve; }) as never);
+      mount(UnsavedGuardProvider);
+      let box = await openDialog();
+      await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "once");
+      await press(box);
+      await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), " more");
+      finish({ id: RUN_ID, state: "PENDING", title: "once" });
+      await screen.findByText(NR_LAUNCH.BADGE_STARTING);
+      // Browser Back into the draft's own seed is a move within it.
+      expect(unsavedStaysAt(`/runs/new?again=${RUN_ID}&step=review`)).toBe(true);
+      await userEvent.click(screen.getByRole("link", { name: NR_LAUNCH.VIEW_RUN }));
+      const ask = await screen.findByRole("alertdialog", { name: UNSAVED.TITLE });
+      await userEvent.click(within(ask).getByRole("button", { name: UNSAVED.STAY }));
+      expect(screen.getByTestId("where")).toHaveTextContent(`/runs/new?launched=${RUN_ID}`);
+      await userEvent.click(screen.getByRole("link", { name: NR_SHARED.REVIEW_RUN }));
+      box = await openDialog();
+      expect(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL)).toHaveValue("once more");
+    });
+
+    it("Review run opens the seed the kept draft has now, not the one the create left from", async () => {
+      let finish!: (r: unknown) => void;
+      vi.mocked(runs.createRunWire).mockImplementation(() => new Promise((resolve) => { finish = resolve; }) as never);
+      mount();
+      let box = await openDialog();
+      await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "once");
+      await press(box);
+      await userEvent.click(within(box).getByRole("button", { name: NR_LAUNCH.CANCEL }));
+      await userEvent.click(screen.getByRole("button", { name: "to template" }));
+      await screen.findByRole("button", { name: NR_REVIEW.LAUNCH_RUN });
+      finish({ id: RUN_ID, state: "PENDING", title: "once" });
+      await userEvent.click(await screen.findByRole("link", { name: NR_SHARED.REVIEW_RUN }));
+      expect(screen.getByTestId("where")).toHaveTextContent(`/runs/new?template=${OTHER_ID}&step=review`);
+      box = await openDialog();
+      expect(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL)).toHaveValue("once");
     });
 
     it("a later deliberate launch works once the first create has answered", async () => {

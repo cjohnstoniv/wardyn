@@ -274,13 +274,16 @@ func holdScheduleBooking(ctx context.Context, tx pgx.Tx, b ScheduleBooking, runI
 }
 
 // checkOwnerQueueRoom is ErrRunQueueFull when owner already has maxPerOwner runs waiting for poolID; maxPerOwner <= 0 is unlimited.
+// A promoted run keeps its place while RequeuePromotedRun could still put it back (that statement's guard).
 func checkOwnerQueueRoom(ctx context.Context, tx pgx.Tx, poolID uuid.UUID, owner string, maxPerOwner int) error {
 	if maxPerOwner <= 0 {
 		return nil
 	}
 	var waiting int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM run_queue WHERE pool_id = $1 AND owner = $2`,
-		poolID, owner).Scan(&waiting); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM run_queue WHERE pool_id = $1 AND owner = $2)
+		+ (SELECT count(*) FROM agent_runs WHERE runner_pool_id = $1 AND created_by = $2 AND state = $3
+			AND admitted_at IS NOT NULL AND sandbox_ref = '' AND tasks_erased_at IS NULL)`,
+		poolID, owner, string(types.RunPending)).Scan(&waiting); err != nil {
 		return fmt.Errorf("store: count waiting runs: %w", err)
 	}
 	if waiting >= maxPerOwner {

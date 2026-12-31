@@ -991,7 +991,7 @@ commands are the ones in "Back them up" and "Restore them", and in
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
     - A maintenance command run beside `wardynd` appends to the same file under a file lock, so the drain keeps its rows. A filesystem with no file locks does not give that.
-    - If someone deletes the spool file while `wardynd` runs, `wardynd` makes it again at the next append or drain pass, with the events that still waited in it, and logs `the audit spool file was deleted` at ERROR. A restart before that, or another file already at that path, loses them.
+    - If someone deletes the spool file while `wardynd` runs, `wardynd` makes it again at the next append or drain pass, with the events that still waited in it, and logs `the audit spool file was deleted` at ERROR. A restart before that, or another file already at that path, loses them; the second logs their `waiting_bytes` at ERROR.
     - A process that stops while it holds that lock makes each append beside it try the lock for 5 seconds. The append then fails, and its caller logs `AUDIT FALLBACK SPOOL FAILED (EVENT LOST)`. Before that, an append waits for a drain pass of its own process, up to 15 seconds. Disk reads and writes add to both. A drain pass drops nothing and tries again at the next tick.
   - A spooled decision the egress proxy posted is answered 202, and the clocks move then: its activity moves the
     run's idle and agent-activity clocks to the row's time, never back. Its counts (denial, re-auth timeout), the
@@ -2808,9 +2808,9 @@ A workspace is not one unit of configuration. Wardyn splits it into three:
    - Attachment order is load-bearing: `attachments[0]` is the primary, the same rule a single `sources[0]` carried before the split.
    - The floor is one attachment — an ephemeral scratch dir, seeded structurally so the invalid empty state cannot be built.
 
-- `wardyn source list|create|scan|rm` manages tier 1 from the CLI; `wardyn workspace create --attach SOURCE-ID[@target][:ro|:rw]` composes a workspace from already-configured sources.
+- `wardyn source list|create|scan|rm` manages tier 1 from the CLI; `wardyn workspace create --attach SOURCE-ID[@target][:ro|:rw]` composes a workspace from already-configured sources. `--add` and `--attach` keep the order given; the first source is the primary one.
 - Deleting a source or image that workspaces still use answers `409` naming every workspace attaching it (`handleDeleteSource` / `handleDeleteBaseImage`).
-- `?force=1` detaches them instead — for an image that means "fall back to the derived recommended build", for a source it un-mounts code, which is why the refusal is the default.
+- `?force=1` detaches them instead — for an image that means "fall back to the derived recommended build", for a source it un-mounts code, which is why the refusal is the default. A forced source delete is refused when a workspace would be left with no source; give it another first.
 
 ### The effective contract is one pure fold
 
@@ -3121,7 +3121,7 @@ grep 'daemon egress proxy configured' <logs>
 
 - A malformed `WARDYN_DAEMON_PROXY_URL` (not `http://`/`https://`, no host, or an embedded credential) refuses boot rather than silently falling back to direct — same posture as `WARDYN_TRUSTED_CA_FILE`.
 
-A server-run egress proxy that cannot reach the control plane keeps up to 50,000 decisions (28 MiB) in its temporary directory and sends them later, with their own times. Where it cannot write there, or `wardyn-decision-spool` there is a link or another account's, it keeps nothing and reports what it dropped. Decisions kept when the container is removed are lost.
+A server-run egress proxy that cannot reach the control plane keeps up to 50,000 decisions (28 MiB) in its temporary directory and sends them later, with their own times. A batch refused `401` while its run token is lapsed is retried and then kept the same way. Where it cannot write there, or `wardyn-decision-spool` there is a link or another account's, it keeps nothing and reports what it dropped. Decisions kept when the container is removed are lost.
 
 ### Control-plane to proxy TLS
 
@@ -5364,8 +5364,10 @@ helm -n wardyn upgrade wardyn ./deploy/helm/wardyn -f your-values.yaml --set ima
   - any other client is connected to the database, whether or not a lock is held. The lock is not enough on its
     own, because a replica started with `WARDYN_HA` never takes it. A migrator role sees other
     roles' sessions by user and application name, so the check holds under a split `WARDYN_PG_MIGRATE_DSN`.
-- A wardynd that boots while `-migrate-only` runs fails its own single-instance claim and exits, so a Job cannot be
-  raced by a pod the scheduler restarts.
+- A wardynd that boots while `-migrate-only` runs does not run a second migration beside it. One that connects
+  before the job has checked for other clients makes the job refuse. One that finds the migration lock held waits
+  for it, then, unless started with `WARDYN_HA`, claims the single-instance lock: it serves if the job has released
+  that lock by then, and exits if not. A pod that must not serve yet has to stay scaled to zero.
 - The migration's time bound is `WARDYN_MIGRATE_TIMEOUT` (default 5 minutes),
   and the chart's startup probe window follows it: 90 seconds to connect, the timeout, and 120 seconds of slack.
 - Raise it in `env` or `extraEnv` as `h`, `m` and `s` units only.
@@ -6037,6 +6039,7 @@ kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
   - A change that moves none is written without confirmation, and its audit row has `rehomed` false.
 - Changing `team` is refused 409 while any allocation (group, person or portal) holds the drive, whatever else the request carries. Remove the allocations first.
 - An edit is refused 409 `user_drive_stale`, confirmed or not, when another edit of the drive was written after this one was checked. Read the drive again before you send the change again.
+- To tie a confirmation to its warning, send the `409`'s `drive_updated_at` as `expected_updated_at` in the body, as the console does. A drive saved or deleted since is refused `user_drive_stale`.
 - An allocation written while the drive's `team` or write setting changes and the changed rule invalidates that allocation answers 409 `user_drive_grant_conflict`. Read the drive and send the allocation again.
 
 Plan the data move first (the `kubectl cp` / snapshot restore above), then confirm:

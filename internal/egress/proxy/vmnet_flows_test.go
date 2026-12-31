@@ -257,7 +257,7 @@ func TestVMFlowContainerRunUnchanged(t *testing.T) {
 	srv := httptest.NewServer(p)
 	defer srv.Close()
 	st, _, _ := stagedConnect(t, strings.TrimPrefix(srv.URL, "http://"), "origin.test:443", flowA, vmnetStageAsk)
-	if st != http.StatusOK || dials.Load() != 1 {
+	if st != http.StatusOK || !dialsReach(dials, 1) {
 		t.Fatalf("container CONNECT with relay headers = %d after %d dials, want an ordinary 200 tunnel", st, dials.Load())
 	}
 	if rs := waitRows(t, buf, 1); len(rs) != 1 || rs[0].Flow != "" {

@@ -198,6 +198,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `COMMAND_REQUIRED` | deviation (lead wording 2026-10-17, FR-0099) | A command run needs a command to run. |
 | `WHERE_LABEL` | mock | Where should it run? |
 | `POOL_LABEL` | mock | Pool |
+| `POOL_HIGHEST_LIMITS(amounts)` | deviation (0.12.2, awaiting owner approval) | Highest per-run limits, each counted separately across its runners: {amounts} |
 | `POOL_HELP` | deviation (DS-5 §8) | A pool is required. Pools you can use stay visible, with the reason when one can't take this run. |
 | `POOLS_ORG` | deviation (pool words) | Organization pools |
 | `POOLS_USER` | deviation (pool words) | User pools |
@@ -782,6 +783,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `NOT_WRITTEN(names)` | deviation (0.12.0 final, launch choices a document cannot hold) | Not written in this document: {names}. A run document can't hold them; the draft keeps them. |
 | `FILE_UNREADABLE` | deviation (owner approved 2026-10-17, FR-0098) | The browser could not read this file. |
 | `DOC_INVALID` | deviation (lead wording 2026-10-17, FR-0099) | Fix the errors in the document. |
+| `DOC_UNAPPLIED` | deviation (0.12.2, #4901, awaiting owner approval) | The run document has changes that are not applied. |
 | `NO_HARNESS` | deviation (lead wording 2026-10-17, FR-0098) | Choose a harness to load its example. |
 | `ERR_TITLE_EXCLUDED` | server | reason template_field_excluded, mapped by run-document-canon (it owns the sentence) |
 | `ERR_END_CONFLICT` | server | reason run_end_conflicting_fields, mapped by run-document-canon (it owns the sentence) |
@@ -813,6 +815,7 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `BLOCKERS_MANY(n)` | mock | {n} blockers before launch |
 | `BLOCKER_STALE` | mock | The setup changed. Check the server's current result again. |
 | `BLOCKER_EXPIRED` | deviation (lead wording 2026-11-03) | The server's check is more than a minute old. Check again before you launch. |
+| `BLOCKER_LIMITS` | deviation (0.12.2, awaiting owner approval) | Fix the highlighted limit. |
 | `CHECKING` | deviation (lead wording 2026-11-03) | Checking with the server… |
 | `BLOCKER_UNSUPPORTED(path)` | pending (W-29) | This document field isn't supported here: {path}. |
 | `CHECK_AGAIN` | mock | Check again |

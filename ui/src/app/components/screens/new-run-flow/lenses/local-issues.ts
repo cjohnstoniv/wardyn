@@ -22,10 +22,11 @@ export const STEP_VALIDATORS: Record<NewRunStep, StepValidator> = {
 export const stepIssues = (step: NewRunStep, intent: RunIntent, ctx: IssueContext = {}): StepIssue[] =>
   STEP_VALIDATORS[step](intent, ctx);
 
-/** Every local issue in step order, then an editor buffer the server has not accepted. */
+/** Every local issue in step order, then an editor buffer not applied to the draft: accepted by the server or not. */
 export function localIssues(intent: RunIntent, ctx: IssueContext = {}, doc?: DocBuffer): StepIssue[] {
   const out = NEW_RUN_STEPS.flatMap((step) => stepIssues(step, intent, ctx));
-  if (doc && !doc.validated) out.push(issue("document", "doc_invalid"));
+  // Launch sends the draft, not the buffer, so a buffer holds it until it is applied.
+  if (doc) out.push(issue("document", doc.validated ? "doc_unapplied" : "doc_invalid"));
   return out;
 }
 

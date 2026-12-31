@@ -300,7 +300,7 @@ test("a run drill-in over the page cap shows the newest events and says the earl
     if (url.searchParams.get("run_id") !== "run_e2elong") return route.fallback();
     asked.push(url.searchParams.get("order") ?? "");
     // The server's newest window, newest first.
-    return route.fulfill({ json: Array.from({ length: 1000 }, (_, i) => row(1999 - i)) });
+    return route.fulfill({ headers: { "X-Wardyn-Truncated": "true" }, json: Array.from({ length: 1000 }, (_, i) => row(1999 - i)) });
   });
   await navToRoute(page, "/admin/audit?run_id=run_e2elong");
   await expect(page.getByText(/Showing the newest 1000 events for this run/)).toBeVisible();

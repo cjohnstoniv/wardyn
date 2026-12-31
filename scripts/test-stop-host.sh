@@ -26,20 +26,17 @@ chmod +x "$WORK/repo/scripts/run-host.sh"
 export HOME="$WORK/home"; mkdir -p "$HOME/.wardyn"
 PIDFILE="$HOME/.wardyn/host-wardynd.pid"
 
-# run [exit]: the exit stop-host.sh must have, 0 by default.
-run() { local rc=0; "$SRC/scripts/stop-host.sh" "$WORK/repo" >"$WORK/out" 2>&1 || rc=$?; [ "$rc" = "${1:-0}" ] || fail "stop-host.sh exited $rc, want ${1:-0}: $(cat "$WORK/out")"; }
+# run [exit [shown-pid]]: the exit stop-host.sh must have, 0 by default.
+run() { local rc=0; "$SRC/scripts/stop-host.sh" "$WORK/repo" ${2:+"$2"} >"$WORK/out" 2>&1 || rc=$?; [ "$rc" = "${1:-0}" ] || fail "stop-host.sh exited $rc, want ${1:-0}: $(cat "$WORK/out")"; }
 start() { "$@" & PIDS+=("$!"); LAST="$!"; sleep 0.3; alive "$LAST" || fail "the test process $* did not start"; }
 alive() { kill -0 "$1" 2>/dev/null; }
-# stop-host.sh sends TERM and returns without waiting, and the launcher's trap stops its child first.
-gone() { local i; for i in $(seq 1 50); do alive "$1" || return 0; sleep 0.1; done; return 1; }
-
 # name -> pidfile content (the pid), the command, expected: left | stopped
 check() {
   local name="$1" want="$2" content="$3"; shift 3
   printf '%s\n' "$content" > "$PIDFILE"
   run
   if [ "$want" = left ]; then alive "$LAST" || fail "$name: the process was signalled"
-  else gone "$LAST" || fail "$name: the process was not stopped within 5 s"; fi
+  else ! alive "$LAST" || fail "$name: stop-host.sh returned before the process exited"; fi
   [ "$want" = stopped ] && [ -e "$PIDFILE" ] && fail "$name: the pidfile is still there"
   echo "ok   $name"
 }
@@ -63,6 +60,26 @@ cd "$WORK/repo"; start ./bin/wardynd -e 'sleep 300'; cd "$SRC"
 check "this checkout's binary, spelled relative, is stopped" stopped "$LAST"
 cd "$WORK/repo"; start ./scripts/run-host.sh; cd "$SRC"
 check "this checkout's launcher is stopped" stopped "$LAST"
+# A reset passes the PID it showed. Another daemon of this checkout in the pidfile is not that one.
+start "$WORK/repo/bin/wardynd" -e 'sleep 300'
+echo "$LAST" > "$PIDFILE"; run 1 1234567
+alive "$LAST" || fail "a daemon other than the one shown was signalled"
+[ "$(cat "$PIDFILE")" = "$LAST" ] || fail "the other daemon lost its pidfile"
+run 0 "$LAST"
+! alive "$LAST" || fail "the daemon that was shown was not stopped"
+echo "ok   only the shown PID is stopped"
+# A daemon that takes a while to shut down is waited for; the fake sleep makes the 90 s limit pass at once.
+start "$WORK/repo/bin/wardynd" -e '$SIG{TERM}=sub{select(undef,undef,undef,1); exit 0}; sleep 300'
+check "a slow shutdown is waited for" stopped "$LAST"
+start "$WORK/repo/bin/wardynd" -e '$SIG{TERM}="IGNORE"; sleep 300'
+echo "$LAST" > "$PIDFILE"
+mkdir -p "$WORK/fast"; printf '#!/bin/sh\nexit 0\n' > "$WORK/fast/sleep"; chmod +x "$WORK/fast/sleep"
+PATH="$WORK/fast:$PATH" run 1
+alive "$LAST" || fail "a daemon that ignores TERM is gone"
+[ "$(cat "$PIDFILE")" = "$LAST" ] || fail "a daemon that is still running lost its pidfile"
+grep -q 'still shutting down' "$WORK/out" || fail "a daemon that did not exit: $(cat "$WORK/out")"
+kill -9 "$LAST"
+echo "ok   a daemon that does not exit fails the stop and keeps its pidfile"
 rm -f "$PIDFILE"; run
 grep -q "No running host-mode wardynd found" "$WORK/out" || fail "no pidfile: wrong message"
 echo "ok   no pidfile"

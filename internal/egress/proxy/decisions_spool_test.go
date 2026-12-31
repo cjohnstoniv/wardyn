@@ -96,6 +96,36 @@ func TestDecisionSpool_FinalAttemptSpoolsNotDrops(t *testing.T) {
 	}
 }
 
+// A batch the token check refused (401, no batch header: it answers before the door) is spooled, not dropped,
+// and lands once a token is accepted.
+func TestDecisionSpool_RefusedTokenKeepsBatch(t *testing.T) {
+	fastBackoff(t)
+	var lapsed atomic.Bool
+	lapsed.Store(true)
+	c := newStubCP(t, func(_ int, p cpPost) (int, bool) {
+		if p.batch && lapsed.Load() {
+			return http.StatusUnauthorized, false
+		}
+		return http.StatusAccepted, true
+	})
+	s, start := spooledSink(t, c, 16)
+	for i := range 3 {
+		s.emit(hostLog(i))
+	}
+	start()
+	closeSinkKeepingSpool(t, s)
+	if res := s.drainSpool(func() bool { return false }); res != drainFailed {
+		t.Fatalf("drain while the token is refused = %v, want it to wait", res)
+	}
+	if d, n := s.droppedCount(), s.spool.pending(); d != 0 || n != 2 {
+		t.Fatalf("dropped %d, spooled %d; want 0 and 2", d, n)
+	}
+	lapsed.Store(false)
+	if res := s.drainSpool(func() bool { return false }); res != drainDone || s.spool.pending() != 0 || s.droppedCount() != 0 {
+		t.Fatalf("drain after the token is accepted: %v, %d held, %d dropped", res, s.spool.pending(), s.droppedCount())
+	}
+}
+
 // closeSinkKeepingSpool closes the sink's worker the way closeSink does, but without stopSpool's clearing:
 // the tests below read what the spool holds after the last attempt.
 func closeSinkKeepingSpool(t *testing.T, s *decisionSink) {

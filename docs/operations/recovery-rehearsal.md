@@ -119,7 +119,7 @@ spec:
       persistentVolumeClaim: {claimName: restored-recovery-set, readOnly: true}
 ```
 
-- `<version>` is the release that took the backup: the restored database, the manifest and the binary must agree on the newest migration, so another release's binary refuses the set.
+- `<version>` is the release that took the backup; use exactly that one. The restored database, the manifest and the binary must agree on the migrations. The check compares migrations only, so it does not refuse another release that ships the same ones.
 - `WARDYN_PG_DSN` is the live database: the target checks probe it, and the two audit rows are written to it. Both `secretKeyRef` entries name the DSN Secret, under `postgres.dsn.key` and `age-key`; an external DSN Secret holds `age-key` only with `secrets.ageKeyFromSecret`, so use the `secrets.ageKeySecretRef` Secret for `WARDYN_AGE_KEY` if you set one.
 - `envFrom` takes the keys of the Secret `wardyn-keys` as they are named, so that Secret must use `WARDYN_*` key names. The chart does not create it, and it sets the key settings as `env` on the live `wardynd` container instead.
 - Copy from that container's `env` into the pod's `env:` block each key setting the deployment uses:

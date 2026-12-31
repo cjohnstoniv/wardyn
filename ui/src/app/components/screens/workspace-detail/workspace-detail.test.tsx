@@ -41,6 +41,7 @@ vi.mock("../../../lib/api/setup", () => ({
 }));
 const killRunMock = vi.fn();
 vi.mock("../../../lib/api/runs", () => ({ runs: { killRun: (...a: unknown[]) => killRunMock(...a) } }));
+vi.mock("../../attach-terminal", () => ({ AttachTerminal: () => null }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
 const getAvailabilityMock = vi.fn();
 const getMyCapabilitiesMock = vi.fn();
@@ -57,6 +58,8 @@ vi.mock("../../../lib/api/permissions", async () => {
 });
 
 import { toast } from "sonner";
+import { TIMEOUT_STATUS } from "../../../lib/api/core";
+import { END_RESULT_UNKNOWN } from "../../wardyn/copy/run-lifetime";
 import { WorkspaceDetailScreen } from "./workspace-detail";
 import { STATES } from "../../wardyn/states";
 import { HttpError } from "../../../lib/api/core";
@@ -476,5 +479,21 @@ describe("WorkspaceDetailScreen — three cards only", () => {
     await screen.findByText("Recorded sessions");
     expect(screen.getByRole("button", { name: "Copy source path" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^copy$/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("WorkspaceDetailScreen — Done recording with no answer", () => {
+  it("says the result is unknown, not that the stop failed, and reads the workspace again", async () => {
+    const rr = { run_id: "run-1", status: "recording" } as unknown as NonNullable<Workspace["record_results"]>[string];
+    getWorkspaceMock.mockResolvedValue(ws({ record_results: { "build-test": rr } }));
+    killRunMock.mockRejectedValueOnce(new HttpError(TIMEOUT_STATUS, "no answer"));
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderDetail();
+    const done = await screen.findByRole("button", { name: /done recording/i });
+    const reads = getWorkspaceMock.mock.calls.length;
+    await user.click(done);
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(END_RESULT_UNKNOWN));
+    expect(toast.error).not.toHaveBeenCalled();
+    await waitFor(() => expect(getWorkspaceMock.mock.calls.length).toBeGreaterThan(reads));
   });
 });

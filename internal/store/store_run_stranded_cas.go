@@ -41,3 +41,20 @@ func (s PG) UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, fromStat
 	}
 	return tag.RowsAffected() > 0, nil
 }
+
+// UpdateRunStateIfNotKept is UpdateRunStateIfExit for a sweep's end that holds no snapshot: it never lands on a
+// run that is kept (lost_at), however late that mark was written. Never from QUEUED.
+func (s PG) UpdateRunStateIfNotKept(ctx context.Context, id uuid.UUID, fromState, toState types.RunState, exit *int) (bool, error) {
+	if fromState == types.RunQueued {
+		return false, errQueuedLeave
+	}
+	tag, err := s.execRunWrite(ctx,
+		`UPDATE agent_runs SET state=$1, updated_at=now(), ended_at=CASE WHEN $4 THEN COALESCE(ended_at, now()) ELSE ended_at END,
+		 exit_code=CASE WHEN $4 THEN COALESCE(exit_code, $5::int) ELSE exit_code END
+		 WHERE id=$2 AND state=$3 AND lost_at IS NULL`,
+		string(toState), id, string(fromState), toState.IsTerminal(), exit)
+	if err != nil {
+		return false, fmt.Errorf("store: conditional update run state of a run not kept: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}

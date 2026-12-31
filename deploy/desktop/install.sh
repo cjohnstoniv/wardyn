@@ -284,6 +284,11 @@ if ! bundle_is_roots "${REPO_ROOT}"; then
   WARDYN_DESKTOP_SH="${BUNDLE_COPY}/deploy/desktop/wardyn-desktop.sh"
 fi
 
+# The copy the job was registered with until now. A converge started from it may still be running, so it is kept until
+# the next install. Read before the unit or plist is replaced.
+if [ "${OS}" = "Darwin" ]; then registration="${PLIST_DEST}"; else registration="${UNIT_DEST}"; fi
+PREVIOUS_SH="$(sed -n -e 's#^ExecStart=\(.*\) up$#\1#p' -e 's#.*<string>\(.*/wardyn-desktop\.sh\)</string>.*#\1#p' "${registration}" 2>/dev/null || true)"
+
 MINTED=1
 if [ -f "${AGE_FILE}" ] && [ -s "${AGE_FILE}" ]; then
   echo "==> ${AGE_FILE} already exists — leaving it alone (a re-mint orphans every secret encrypted under the old key)"
@@ -374,9 +379,10 @@ else
   echo "==> wardyn.timer enabled (next converge: systemctl list-timers wardyn.timer)"
 fi
 
-# The job is registered with WARDYN_DESKTOP_SH now, so every other copy is left over.
+# The job is registered with WARDYN_DESKTOP_SH now, so every copy but that one and the one it replaced is left over.
 for old in "${BUNDLE_COPIES}"/*; do
-  [ "${old}/deploy/desktop/wardyn-desktop.sh" -ef "${WARDYN_DESKTOP_SH}" ] || rm -rf "${old}"
+  [ "${old}/deploy/desktop/wardyn-desktop.sh" -ef "${WARDYN_DESKTOP_SH}" ] \
+    || [ "${old}/deploy/desktop/wardyn-desktop.sh" -ef "${PREVIOUS_SH}" ] || rm -rf "${old}"
 done
 
 if [ "${MINTED}" != 1 ]; then

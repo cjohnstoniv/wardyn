@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { HttpError } from "../../../../lib/api/core";
@@ -238,6 +238,72 @@ describe("Name this run: why Launch is held", () => {
   });
 });
 
+describe("Name this run: a dialog left open", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("asks again when its answer is a minute old, and a refusal keeps holding Launch", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    preflight.mockRejectedValue(refusal(422, "General is switched off right now.", "runner_pool_unavailable"));
+    open();
+    const box = await dialog();
+    await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "x");
+    const alert = await within(box).findByRole("alert");
+    expect(preflight).toHaveBeenCalledTimes(1);
+    let answer!: (e: unknown) => void;
+    preflight.mockImplementationOnce(() => new Promise((_ok, no) => (answer = no)));
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    await waitFor(() => expect(preflight).toHaveBeenCalledTimes(2));
+    // While the recheck is out the same alert stays, not announced again, and it still holds Launch.
+    expect(within(box).getByRole("alert")).toBe(alert);
+    expect(launchButton()).toBeDisabled();
+    await act(async () => answer(refusal(422, "General is switched off right now.", "runner_pool_unavailable")));
+    expect(within(box).getByRole("alert")).toHaveTextContent("General is switched off right now.");
+    expect(launchButton()).toBeDisabled();
+    preflight.mockResolvedValue(CLEAR);
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    await waitFor(() => expect(launchButton()).toBeEnabled());
+    expect(within(box).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps Launch enabled and focused while an old success is rechecked", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open();
+    const box = await dialog();
+    await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "x");
+    await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW);
+    launchButton().focus();
+    preflight.mockImplementation(() => new Promise(() => {}));
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    await waitFor(() => expect(preflight).toHaveBeenCalledTimes(2));
+    expect(launchButton()).toBeEnabled();
+    expect(launchButton()).toHaveFocus();
+  });
+
+  it("asks again when the request changes under it, instead of staying on Checking", async () => {
+    function Change() {
+      const dispatch = useNewRunDispatch();
+      return <button type="button" data-testid="change" onClick={() => dispatch({ type: "edit", apply: (i) => ({ ...i, ends_after_sec: 7200 }) })} />;
+    }
+    render(
+      <MemoryRouter>
+        <OperatorProvider operator={false} principal="alice">
+          <NewRunDraftProvider owner="alice">
+            <Seeded>
+              <NameRunDialog open onOpenChange={onOpenChange} onCreated={onCreated} />
+              <Change />
+            </Seeded>
+          </NewRunDraftProvider>
+        </OperatorProvider>
+      </MemoryRouter>,
+    );
+    const box = await dialog();
+    await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW);
+    fireEvent.click(screen.getByTestId("change"));
+    await waitFor(() => expect(preflight).toHaveBeenCalledTimes(2));
+    expect(await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW)).toBeInTheDocument();
+  });
+});
+
 describe("Name this run: Launch", () => {
   it("creates once with the title and description, and hands the run on", async () => {
     open();
@@ -246,7 +312,7 @@ describe("Name this run: Launch", () => {
     await userEvent.type(within(box).getByLabelText(NR_LAUNCH.DESCRIPTION_LABEL), "for the team");
     await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW);
     await userEvent.click(launchButton());
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith({ id: "run-1", state: "PENDING" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith({ id: "run-1", state: "PENDING" }, false));
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0][0]).toMatchObject({ mode_contract: "0.9", shape: "environment", title: "nightly", description: "for the team" });
   });

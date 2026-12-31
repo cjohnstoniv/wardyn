@@ -418,15 +418,20 @@ func TestPG_RunnerExecutionUnsentNeedsAnInventoryBegunAfterIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	session := uuid.New()
 	check := func(when string, wantUnsent, wantAsk bool) {
 		t.Helper()
-		if unsent, ask, err := st.RunnerExecutionUnsent(ctx, run.ID, 90*time.Second); err != nil || unsent != wantUnsent || ask != wantAsk {
-			t.Errorf("%s: unsent %v, ask %v, %v; want %v, %v", when, unsent, ask, err, wantUnsent, wantAsk)
+		want := uuid.Nil
+		if wantAsk {
+			want = session // the session whose inventory it read
+		}
+		if unsent, ask, err := st.RunnerExecutionUnsent(ctx, run.ID, 90*time.Second); err != nil || unsent != wantUnsent || ask != want {
+			t.Errorf("%s: unsent %v, ask %v, %v; want %v, %v", when, unsent, ask, err, wantUnsent, want)
 		}
 	}
 	exec(`UPDATE agent_runs SET watcher_heartbeat = now() - interval '1 hour' WHERE id = $1`, run.ID)
 	exec(`INSERT INTO runner_inventories(runner_id, session_id, owner, complete, created_at)
-		VALUES ($1, $2, $3, true, now() - interval '10 minutes')`, rn.ID, uuid.New(), rn.Owner)
+		VALUES ($1, $2, $3, true, now() - interval '10 minutes')`, rn.ID, session, rn.Owner)
 	if _, err := st.BeginRunnerExecution(ctx, rn.ID, run.ID, uuid.Nil, uuid.New(), runnerwire.MethodExec); err != nil {
 		t.Fatal(err)
 	}

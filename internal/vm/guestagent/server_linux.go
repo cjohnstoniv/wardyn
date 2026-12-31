@@ -617,10 +617,11 @@ func (s *Server) runAttached(r *http.Request, cmd *exec.Cmd, er ExecRequest, out
 	err := cmd.Wait()
 	close(exited)
 	// The output ends once its last holder is gone, which a process left behind can put off for good.
-	until := time.Now().Add(drainWait)
-	for _, c := range copies {
-		c.wait(r.Context(), until)
+	notice := FrameStderr
+	if er.TTY {
+		notice = FrameStdout
 	}
+	out.drain(r.Context(), copies, notice)
 	return exitCode(cmd, err)
 }
 

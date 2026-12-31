@@ -19,7 +19,7 @@ describe("deleteMyDrive", () => {
   it("answers null for a delete that finished (204)", async () => {
     wfetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     expect(await deleteMyDrive("d 1")).toBeNull();
-    expect(wfetchMock).toHaveBeenCalledWith("/me/drives/d%201", { method: "DELETE" });
+    expect(wfetchMock).toHaveBeenCalledWith("/me/drives/d%201", { method: "DELETE", asPerson: true });
   });
   it("answers the result for a Mac that is offline (202) and one no longer registered (200)", async () => {
     const deferred = { reason: "member_drive_delete_deferred", message: DRIVE_REFUSAL.MEMBER_DELETE_DEFERRED("kofi-mbp") };

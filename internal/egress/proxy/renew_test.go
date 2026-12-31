@@ -437,7 +437,7 @@ func TestRenewTokenParsesFreshTokenAndExpiry(t *testing.T) {
 	srv := httptest.NewServer(cp.handler())
 	defer srv.Close()
 
-	tok, exp, err := renewToken(context.Background(), srv.URL, "old", srv.Client())
+	tok, exp, _, err := renewToken(context.Background(), srv.URL, "old", srv.Client())
 	if err != nil {
 		t.Fatalf("renewToken: %v", err)
 	}
@@ -452,7 +452,7 @@ func TestRenewTokenParsesFreshTokenAndExpiry(t *testing.T) {
 	cp.mu.Lock()
 	cp.renewErr = http.StatusUnauthorized
 	cp.mu.Unlock()
-	if _, _, err := renewToken(context.Background(), srv.URL, "old", srv.Client()); err == nil {
+	if _, _, _, err := renewToken(context.Background(), srv.URL, "old", srv.Client()); err == nil {
 		t.Fatal("renewToken accepted a 401 response — a refused renew must be an error")
 	}
 }

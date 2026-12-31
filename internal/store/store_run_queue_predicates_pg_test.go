@@ -211,3 +211,27 @@ func TestPG_RequeueIntoADeletedPoolIsRefused(t *testing.T) {
 		}
 	})
 }
+
+// A promoted run that can still return to the queue keeps its place in the owner's limit.
+func TestPG_PromotedRunKeepsItsPlaceInTheQueueLimit(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	p := cappedPool(t, pg, 1)
+	if _, err := enqueue(t, pg, p, "alice", time.Now().UTC(), 1); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := pg.PromoteRunQueue(ctx, pass(p), admitAll)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("promote: %v %v", got, err)
+	}
+	if _, err := enqueue(t, pg, p, "alice", time.Now().UTC(), 1); !errors.Is(err, store.ErrRunQueueFull) {
+		t.Fatalf("a second waiting run while the first is promoted = %v, want ErrRunQueueFull", err)
+	}
+	if ok, err := pg.UpdateRunStateIf(ctx, got[0].Run.ID, types.RunPending, types.RunStarting); err != nil || !ok {
+		t.Fatalf("dispatch: %v, %v", ok, err)
+	}
+	if _, err := enqueue(t, pg, p, "alice", time.Now().UTC(), 1); err != nil {
+		t.Fatalf("once the promoted run is starting, a new run = %v, want it queued", err)
+	}
+}

@@ -79,9 +79,11 @@ func (s *Server) sendNotice(b *livebus.Bus, kind string, run uuid.UUID, data any
 	}
 }
 
-// runnerGoawayNotice is a KindRunnerGoaway's data: when the sender queued what the runner must read.
+// runnerGoawayNotice is a KindRunnerGoaway's data: when the sender queued what the runner must read, and the one
+// session to end when the sender decided on that one's inventory ("" for whichever is up).
 type runnerGoawayNotice struct {
-	At time.Time `json:"at"`
+	At      time.Time `json:"at"`
+	Session string    `json:"session,omitempty"`
 }
 
 // announceRunnerGoaway tells every replica that runnerID's session should end, so the fresh one reads
@@ -102,7 +104,7 @@ func (s *Server) onRunnerGoawayNotice(m livebus.Message) {
 		return
 	}
 	session, began, ok := s.runnerSessionBegan(m.Run)
-	if !ok || began.After(n.At) {
+	if !ok || began.After(n.At) || (n.Session != "" && n.Session != session) {
 		return
 	}
 	st, ok := s.cfg.Store.(store.RunnerStore)

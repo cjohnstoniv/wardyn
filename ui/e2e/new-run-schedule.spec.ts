@@ -119,7 +119,6 @@ async function toReview(page: Page) {
   await next(page, NR_SHARED.STEP_TOOLS);
   await press(page, NR_TOOLS.REVIEW_RUN);
   await expect(page.getByRole("heading", { name: NR_REVIEW.TITLE })).toBeVisible();
-  await expect(page.getByRole("button", { name: NR_REVIEW.LAUNCH_RUN })).toBeEnabled();
 }
 
 async function pickStart(page: Page, date: string, time: string) {
@@ -187,18 +186,14 @@ test.describe("New Run: Schedule for later", () => {
     await expect(page.getByText(NR_LAUNCH.POSITION)).toHaveCount(0);
   });
 
-  test("the dialog holds a start past 7 days less a background run's 24 hours", async ({ page }) => {
+  test("Review holds a start past 7 days less a background run's 24 hours", async ({ page }) => {
     await stub(page, true);
     await toRunStep(page);
     const iso = new Date(Date.now() + 6.5 * DAY).toISOString();
     await pickStart(page, iso.slice(0, 10), iso.slice(11, 16));
     await toReview(page);
-    await page.getByRole("button", { name: NR_REVIEW.LAUNCH_RUN }).click();
-    const dialog = page.getByRole("dialog", { name: NR_LAUNCH.TITLE });
-    await dialog.getByLabel(NR_LAUNCH.TITLE_LABEL).fill("nightly");
-    await expect(dialog.getByText(NR_LAUNCH.CHECKED_JUST_NOW)).toBeVisible();
-    await expect(dialog.getByRole("status").filter({ hasText: NR_RUN.START_FAR(scheduleDaysAhead()) })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: NR_LAUNCH.LAUNCH, exact: true })).toBeDisabled();
+    await expect(page.locator("#nr-blockers")).toContainText(NR_RUN.START_FAR(scheduleDaysAhead()));
+    await expect(page.getByRole("button", { name: NR_REVIEW.LAUNCH_RUN })).toBeDisabled();
   });
 
   test("a start the server refuses shows its sentence in the dialog, never its code", async ({ page }) => {

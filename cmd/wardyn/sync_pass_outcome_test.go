@@ -7,6 +7,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"path"
 	"strings"
 	"testing"
 )
@@ -69,4 +71,18 @@ func TestSyncGateway_AnInterruptedPassRecordsAFailure(t *testing.T) {
 	if outcome, data := g.audit.row(t); outcome != "failure" || data["error"] != syncPassUnfinished {
 		t.Errorf("row = %s, error %v; want failure, %q", outcome, data["error"], syncPassUnfinished)
 	}
+}
+
+// A failed pass the gateway took the account of is marked, so --local-folder does not advise seeding again.
+func TestSyncGateway_AFailedPassIsReported(t *testing.T) {
+	g := newSyncRig(t)
+	g.mkSandboxDir(syncRemote)
+	sy, sess, _ := g.syncer(syncRemote, false)
+	g.rn.failMsg = map[string]string{path.Base(syncRemote): "cannot list"}
+	err := runSyncLoop(t.Context(), syncCmd(nil), sy, sess, syncFlags{}, nil)
+	var reported reportedSyncError
+	if !errors.As(err, &reported) || !strings.Contains(err.Error(), "cannot list") {
+		t.Errorf("err = %v, want the reported pass failure", err)
+	}
+	_ = sess.close()
 }

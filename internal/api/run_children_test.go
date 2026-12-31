@@ -659,6 +659,20 @@ func childReason(t *testing.T, w *httptest.ResponseRecorder) string {
 	return body.Reason
 }
 
+// A pool with a run limit queues every run, even with room free, so a parent in one never starts a child.
+func TestChildRunRefusedInCappedPoolWithFreeRoom(t *testing.T) {
+	plan := runPlacement{pooled: true, row: types.RunnerPool{Limits: &types.RunnerPoolLimits{MaxConcurrentRuns: intp(5)}}}
+	parent := childLiveParent()
+	child := types.AgentRun{RunnerPoolID: parent.RunnerPoolID}
+	w := httptest.NewRecorder()
+	if c := (&childRunCreate{parent: parent}); !c.placementRefused(w, child, plan.queues()) {
+		t.Fatal("a child in a capped pool was let through")
+	}
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonChildRunRunnerUnavailable) {
+		t.Errorf("answered %d %s, want 409 %s", w.Code, w.Body.String(), reasonChildRunRunnerUnavailable)
+	}
+}
+
 // A child's own policy_overlay is held to its ceiling: a host the ceiling does not allow is refused, never dropped.
 func TestChildRunOverlayWideningRefused(t *testing.T) {
 	srv, _ := ovMemberFixture(t)

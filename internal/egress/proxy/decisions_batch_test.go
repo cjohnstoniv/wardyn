@@ -321,7 +321,8 @@ func TestDecisionSinkBatch_StatusTable(t *testing.T) {
 		{http.StatusBadGateway, true, 4, 0, MaxDecisionBatch, 0},
 		{http.StatusServiceUnavailable, true, 4, 0, MaxDecisionBatch, 0},
 		{http.StatusBadRequest, true, 1, 0, MaxDecisionBatch, 1},
-		{http.StatusUnauthorized, true, 1, 0, MaxDecisionBatch, 0},
+		{http.StatusUnauthorized, true, 4, 0, MaxDecisionBatch, 0},
+		{http.StatusUnauthorized, false, 4, 0, MaxDecisionBatch, 0}, // the token check answers before the door
 		{http.StatusForbidden, true, 1, 0, MaxDecisionBatch, 0},
 		{http.StatusNotFound, true, 1, 0, MaxDecisionBatch, 0},
 		{http.StatusRequestEntityTooLarge, true, 1, 0, MaxDecisionBatch, 0},

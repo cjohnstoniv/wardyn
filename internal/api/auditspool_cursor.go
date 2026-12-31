@@ -25,13 +25,25 @@ func (a *AuditSpool) consumedPath() string { return a.path + ".consumed" }
 // at-least-once residual this file already documents and accepts, while failing
 // the drain over it would stop replaying events that HAVE landed. Logged rather
 // than returned so the cost is visible without being fatal.
-func (a *AuditSpool) saveSpoolCursor() { a.writeSpoolCursor(a.consumed) }
+func (a *AuditSpool) saveSpoolCursor() { _ = a.writeSpoolCursor(a.consumed) }
+
+// resetSpoolCursor takes the saved offset back before a caller empties or replaces the file it describes: left there,
+// it could hide the first lines of the next content. A full volume takes no new cursor, so the old one is then deleted.
+func (a *AuditSpool) resetSpoolCursor() error {
+	if a.writeSpoolCursor(0) == nil {
+		return nil
+	}
+	if err := os.Remove(a.consumedPath()); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("audit spool: reset the cursor: %w", err)
+	}
+	return nil
+}
 
 // writeSpoolCursor persists one offset AND the identity of the file it
 // describes. Split out from saveSpoolCursor so compact can retire the cursor
 // (0) BEFORE the rename that invalidates it, without first mutating a.consumed
 // on a compaction that may still fail.
-func (a *AuditSpool) writeSpoolCursor(offset int64) {
+func (a *AuditSpool) writeSpoolCursor(offset int64) error {
 	tmp := a.consumedPath() + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err == nil {
@@ -51,6 +63,7 @@ func (a *AuditSpool) writeSpoolCursor(offset int64) {
 		slog.Warn("wardynd: audit spool cursor not persisted; a restart may replay already-recorded events",
 			slog.String("path", a.consumedPath()), slog.Any("err", err))
 	}
+	return err
 }
 
 // spoolCursorAnchor bounds how many bytes before the offset the sidecar

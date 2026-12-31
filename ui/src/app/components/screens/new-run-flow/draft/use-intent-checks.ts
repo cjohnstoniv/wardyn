@@ -264,18 +264,25 @@ export function useIntentChecks(params: Params) {
       return at === null ? [] : [at + PREFLIGHT_FRESH_MS - Date.now()];
     }).filter((n) => n >= 0);
     if (!times.length) return;
+    const timeout = setTimeout(() => tick((n) => n + 1), Math.min(...times) + 1);
+    return () => clearTimeout(timeout);
+  }, [checks, ageTick]);
+  // The recheck of an aged preflight has its own deadline, so one already due when this runs still fires.
+  const preflightAt = checks.preflight.generation >= 0 ? checks.preflight.at : null;
+  const { recheckOnExpiry } = params;
+  React.useEffect(() => {
+    if (!recheckOnExpiry || preflightAt === null) return;
     const timeout = setTimeout(() => {
       const flight = flights.current.preflight;
-      const aged = reads.current.preflight;
-      if (latest.current.recheckOnExpiry && aged.generation >= 0 && !flight.controller && !flight.stopped && Date.now() - aged.at >= PREFLIGHT_FRESH_MS) {
-        flight.pending = true;
-        flight.due = 0;
-        schedule(0);
-      }
-      tick((n) => n + 1);
-    }, Math.min(...times) + 1);
+      if (reads.current.preflight.generation < 0 || flight.controller || flight.stopped) return;
+      flight.pending = true;
+      flight.due = 0;
+      // A caller with no automatic preflight (the Name dialog) is asked as a manual check, or it would be skipped.
+      if (latest.current.autoCheck.local) schedule(0);
+      else void dispatcher.current(true);
+    }, Math.max(0, preflightAt + PREFLIGHT_FRESH_MS - Date.now()) + 1);
     return () => clearTimeout(timeout);
-  }, [checks, ageTick, schedule]);
+  }, [recheckOnExpiry, preflightAt, schedule]);
 
   const preflight = React.useCallback(async () => {
     clearTimer();
@@ -335,7 +342,8 @@ export function useIntentChecks(params: Params) {
     preflightField: preflightIsCurrent ? field : "",
     preflightIsCurrent,
     preflightFresh,
-    preflightBlock: preflightFresh && (refused || (autoCheck.backendArm && missing("backend")) || (autoCheck.modelArm && missing("llm_access"))),
+    // A refusal holds while it is fresh, and while the check that will replace it is out.
+    preflightBlock: (preflightFresh || (preflightIsCurrent && checked.busy)) && (refused || (autoCheck.backendArm && missing("backend")) || (autoCheck.modelArm && missing("llm_access"))),
     preflightNotChecked: preflightIsCurrent && checked.status === 429,
     preflightRefusal: preflightIsCurrent && isCredentialRefusal(error) && body !== null ? { body, provider: error instanceof HttpError ? error.provider : "", setupItems: refusalSetup } : null,
     preview: {

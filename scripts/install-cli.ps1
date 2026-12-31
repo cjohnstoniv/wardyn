@@ -35,6 +35,10 @@ param(
   [string]$Org = ''
 )
 
+# `iex` runs this in the person's own session, so both settings are put back at the end.
+$callerEap = $ErrorActionPreference
+$callerProgress = $ProgressPreference
+$failed = $false
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Repo = 'cjohnstoniv/wardyn'
@@ -181,8 +185,16 @@ try {
 
   if ($Org) { Say "Next: wardyn login $Org" }
   else { Say "Next: wardyn login <your organisation's URL>" }
+  # A piped run keeps the session's last exit code, so a success clears an earlier failure's.
+  $global:LASTEXITCODE = 0
 } catch {
-  # `iex` must not close the person's terminal, so no `exit`: report and set the code.
   Write-Host ($_.Exception.Message) -ForegroundColor Red
   $global:LASTEXITCODE = 1
+  $failed = $true
+} finally {
+  $ErrorActionPreference = $callerEap
+  $ProgressPreference = $callerProgress
 }
+# Run as a file, the process exit code reports the failure. A piped run has no $PSCommandPath and gets no `exit`,
+# which would close the person's terminal.
+if ($failed -and $PSCommandPath) { exit 1 }

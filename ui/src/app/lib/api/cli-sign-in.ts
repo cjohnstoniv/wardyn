@@ -42,6 +42,6 @@ export const cliSignIn = {
 
   // DELETE /api/v1/me/cli-sessions/{id} -> 204 (reason cli_session_not_found when it already ended).
   async signOut(id: string): Promise<void> {
-    await asNoContent(await wfetch(`/me/cli-sessions/${encodeURIComponent(id)}`, { method: "DELETE" }));
+    await asNoContent(await wfetch(`/me/cli-sessions/${encodeURIComponent(id)}`, { method: "DELETE", asPerson: true }));
   },
 };

@@ -46,13 +46,18 @@ describe("New Run pool notes", () => {
   });
 
   it("with a user pool chosen, says the biggest run it can take, and that a new run waits when every runner is at its limit", () => {
-    const { unmount } = show([], pool({ capacity: capacity(1) }));
+    const { unmount } = show([], pool({ capacity: { ...capacity(1), runners: 1 } }));
     expect(screen.getByText("Biggest run it can take: 4 CPUs · 16 GiB memory · 100 GiB disk")).toBeInTheDocument();
     expect(screen.queryByText(/A new run waits/)).toBeNull();
     unmount();
     show([], pool({ capacity: capacity(0) }));
     expect(screen.getByRole("status")).toHaveTextContent("A new run waits. Every runner of yours in Laptop is at its limit. It starts when one has room.");
     expect(screen.getByRole("link", { name: "See your runners" })).toBeInTheDocument();
+  });
+
+  it("with several runners, says the limits are each counted on their own", () => {
+    show([], pool({ capacity: capacity(1) }));
+    expect(screen.getByText("Highest per-run limits, each counted separately across its runners: 4 CPUs · 16 GiB memory · 100 GiB disk")).toBeInTheDocument();
   });
 
   it("says nothing about an organization pool, or when a user pool is usable and none is chosen", () => {

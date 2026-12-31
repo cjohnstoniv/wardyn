@@ -108,7 +108,7 @@ func TestPG_PausePerson_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, resumeAt, done, err := srv.claimStoppedResume(lctx, pg, created.ID, types.ActorSystem, "wardynd")
+	claimed, resumeAt, _, done, err := srv.claimStoppedResume(lctx, pg, created.ID, types.ActorSystem, "wardynd")
 	unlock()
 	if err != nil || done || claimed.PausedReason != types.PauseResuming || !resumeAt.After(*stopped.PausedAt) {
 		t.Fatalf("claim = %q %v done %v err %v, want resuming after the stop", claimed.PausedReason, resumeAt, done, err)

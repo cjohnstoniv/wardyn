@@ -21,6 +21,8 @@ export interface RunInRead {
   /** The clock at the read, so an elevation that has ended since is not offered. */
   now: number;
   reload: () => void;
+  /** The last reload failed, so `choices` and `now` are from an earlier read. */
+  stale?: boolean;
 }
 
 interface Answer {
@@ -57,6 +59,6 @@ export function useRunIn(load: LoadRunIn = loadRunIn): RunInRead {
   }, [load, asked]);
   const reload = React.useCallback(() => setAsked((n) => n + 1), []);
   const choices = React.useMemo(() => (answer ? runInChoices(answer.contexts, answer.list, answer.now) : undefined), [answer]);
-  if (answer) return { status: "ready", choices, list: answer.list, now: answer.now, reload };
+  if (answer) return { status: "ready", choices, list: answer.list, now: answer.now, reload, stale: failed };
   return { status: failed ? "failed" : "loading", now: Date.now(), reload };
 }

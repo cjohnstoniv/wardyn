@@ -9,7 +9,7 @@
 // Review and the Name dialog say why it is held (startHeldText), and the dialog holds Launch until the person
 // chooses Run now.
 
-import { firstRepeatStart, firstStartText, repeatProblem, startProblem, weekdayName, zoneWeekday, type StartChoice, type StartProblem } from "../../../../lib/schedule";
+import { firstRepeatStart, firstStartText, repeatProblem, scheduleDaysAhead, startProblem, weekdayName, zoneWeekday, type StartChoice, type StartProblem } from "../../../../lib/schedule";
 import { SCHEDULE_REFUSAL } from "../../../../lib/schedule-refusals";
 import { NR_RUN } from "../../../wardyn/copy/new-run/run";
 import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
@@ -31,6 +31,11 @@ export function launchStart(draft: Draft, on: boolean | undefined, now: number):
   const choice = on === true ? laterStart(draft) : undefined;
   return choice && { choice, problem: choice.repeat ? repeatProblem(choice) : startProblem(choice, now) };
 }
+
+/** What a start that cannot be sent says, wherever the draft shows it. */
+export const startProblemText = (problem: StartProblem, repeat: StartChoice["repeat"]): string =>
+  repeat ? RUN_SCHEDULE.REPEAT_MISSING
+    : ({ missing: NR_RUN.START_MISSING, clock: NR_RUN.START_CLOCK, past: NR_RUN.START_PAST, far: NR_RUN.START_FAR(scheduleDaysAhead()) })[problem];
 
 /**
  * The line a repeating start reads as: "Repeats every weekday at 09:00 Europe/London; first start Mon 30 Nov". null

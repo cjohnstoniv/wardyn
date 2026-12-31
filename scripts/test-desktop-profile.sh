@@ -395,15 +395,13 @@ fi
 # holding the package. docs/DESKTOP.md says age.key travels "never via MDM".
 PKGR="${REPO_ROOT}/scripts/build-desktop-package.sh"
 [ -x "${PKGR}" ] || fail "${PKGR} missing or not executable"
-grep -q 'git archive HEAD' "${PKGR}" \
+grep -qF 'git archive "${COMMIT}"' "${PKGR}" \
   || fail "${PKGR} no longer exports from git — a working-directory copy picks up deploy/compose/.env and its LIVE age key"
 # Matched on the whole find EXPRESSION, not on "name '.env'" alone: that
 # substring also appears in the script's own explanatory comment, so the
 # narrower match stayed green with the real check deleted.
 grep -qF -e "-name '.env' -o -name '*.env'" "${PKGR}" \
   || fail "${PKGR} lost the literal '.env' assertion — a bare *.env glob does NOT match a file named '.env', which is the only one this stops"
-grep -qF 'AGE-SECRET-KEY-(PQ-)?1' "${PKGR}" \
-  || fail "${PKGR} no longer scans the payload for a real age identity"
 # The `deploy/` level in the payload is load-bearing: wardyn-desktop.sh computes
 # REPO_ROOT as ../.. from itself, so a payload rooted at .../wardyn/desktop/
 # resolves to /usr/local/lib and the wrapper dies sourcing common.sh.
@@ -450,6 +448,48 @@ if grep -qE '^\.(/|$)' <<<"${names}"; then
 fi
 grep -qx 'usr/local/lib/wardyn/deploy/desktop/wardyn-desktop.sh' <<<"${names}" \
   || fail "the desktop tarball no longer carries usr/local/lib/wardyn/deploy/desktop/wardyn-desktop.sh"
+# The script again, in a throwaway repository: what it ships is the commit, and it refuses an age identity.
+repo="${pkg_tmp}/repo"
+mkdir -p "${repo}/scripts/lib" "${repo}/deploy/desktop" "${repo}/deploy/compose" "${repo}/internal/version" "${repo}/cmd/wardyn"
+cp "${PKGR}" "${repo}/scripts/"
+: > "${repo}/scripts/lib/common.sh"
+printf '#!/bin/sh\n' > "${repo}/deploy/desktop/install.sh"
+echo 'prose naming AGE-SECRET-KEY-1 or AGE-SECRET-KEY-PQ-1 carries no value' > "${repo}/deploy/compose/README.md"
+echo 'const Version = "1.2.3-rc.1"' > "${repo}/internal/version/version.go"
+echo committed > "${repo}/cmd/wardyn/main.go"
+in_repo() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "${repo}" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+commit_repo() { in_repo add -A && in_repo commit -qm fixture; }
+in_repo init -q
+commit_repo
+echo uncommitted > "${repo}/cmd/wardyn/main.go"
+echo 'const Version = "9.9.9"' > "${repo}/internal/version/version.go"
+cat > "${pkg_tmp}/bin/go" <<STUB
+#!/usr/bin/env bash
+case "\$1" in
+  env) echo amd64 ;;
+  build) { echo "GOOS=\${GOOS:-}"; cat cmd/wardyn/main.go; } > "${pkg_tmp}/built"
+    while [ \$# -gt 0 ]; do [ "\$1" = -o ] && { : > "\$2"; exit 0; }; shift; done ;;
+esac
+STUB
+printf '#!/usr/bin/env bash\ncase "$1" in --build) cp "$2/DEBIAN/control" "%s"; : > "$3" ;; --contents) echo "x ./usr/" ;; esac\n' "${pkg_tmp}/control" > "${pkg_tmp}/bin/dpkg-deb"
+package_repo() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE GOOS=darwin PATH="${pkg_tmp}/bin:${PATH}" "${repo}/scripts/build-desktop-package.sh" --out "${repo}/out" >"${pkg_tmp}/log" 2>&1; }
+package_repo || { cat "${pkg_tmp}/log" >&2; fail "the desktop package build failed on a repository holding only prose about age keys"; }
+[ "$(cat "${pkg_tmp}/built")" = "GOOS=linux
+committed" ] || fail "the desktop CLI must be built for linux from the committed source, not the working directory: $(cat "${pkg_tmp}/built")"
+[ -f "${repo}/out/wardyn-desktop-1.2.3-rc.1-amd64.tar.gz" ] || fail "the package version must be the committed one, not the working directory's"
+debver="$(sed -n 's/^Version: //p' "${pkg_tmp}/control")"
+[ "${debver}" = '1.2.3~rc.1' ] || fail "the .deb Version of a candidate is '${debver}', want '1.2.3~rc.1' so the final release upgrades it"
+if command -v dpkg >/dev/null 2>&1; then
+  dpkg --compare-versions "${debver}" lt 1.2.3 || fail "dpkg does not sort ${debver} before 1.2.3"
+fi
+for key in AGE-SECRET-KEY-1 AGE-SECRET-KEY-PQ-1; do
+  printf '%s%058d\n' "${key}" 0 > "${repo}/deploy/compose/README.md"   # key-shaped, made up
+  commit_repo
+  rm -rf "${repo}/out"
+  if package_repo; then fail "the desktop package build accepted a payload holding an ${key} identity"; fi
+  grep -q 'a real age identity is present' "${pkg_tmp}/log" || { cat "${pkg_tmp}/log" >&2; fail "the ${key} fixture failed the build for another reason"; }
+  [ -z "$(ls -A "${repo}/out")" ] || fail "a refused package build still wrote into the output directory"
+done
 rm -rf "${pkg_tmp}"
 
 echo "test-desktop-profile: m-prime invariants PASS"

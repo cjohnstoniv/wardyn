@@ -14,9 +14,13 @@ import type { AuditEvent } from "../../../lib/types";
 
 type Filter = { action?: string; actionPrefix?: string } | undefined;
 const answer = vi.hoisted(() => ({ fn: (_f: Filter): Promise<unknown[]> => Promise.resolve([]) }));
+const ended = vi.hoisted(() => ({ at: undefined as string | undefined, folder: undefined as unknown, reads: 0 }));
 vi.mock("../../../lib/api/runs", () => ({
   runs: {
-    getRun: (id: string) => Promise.resolve({ id, state: "COMPLETED", task: "t", agent: "a" }),
+    getRun: (id: string) => {
+      ended.reads++;
+      return Promise.resolve({ id, state: "COMPLETED", task: "t", agent: "a", ended_at: ended.at, computer_folder: ended.folder });
+    },
     getGrants: () => Promise.resolve([]),
   },
 }));
@@ -53,6 +57,8 @@ function hook(id = "run-1") {
 
 beforeEach(() => {
   answer.fn = () => Promise.resolve([]);
+  ended.at = undefined;
+  ended.folder = undefined;
   getRecording.mockClear();
 });
 
@@ -127,6 +133,26 @@ describe("useRunDetail recording index", () => {
   });
 });
 
+describe("useRunDetail just after a run ends", () => {
+  it("lists a recording written after the last read, without a reload", async () => {
+    vi.useFakeTimers();
+    try {
+      ended.at = new Date().toISOString();
+      const { result } = hook();
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(result.current.recordingAudit).toEqual([]);
+      answer.fn = () => Promise.resolve([]);
+      await act(() => vi.advanceTimersByTimeAsync(31_000));
+      expect(result.current.recordingAudit).toEqual([]);
+      answer.fn = (f) => Promise.resolve(isDesktop(f) ? [DESKTOP] : []);
+      await act(() => vi.advanceTimersByTimeAsync(31_000));
+      expect(desktopKeys(result.current.recordingAudit)).toEqual(["run-1~desktop-a"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("useRunDetail with a screen recording picked", () => {
   it("never loads it as a terminal cast, and Overview loads the run's own", async () => {
     answer.fn = (f) => Promise.resolve(isDesktop(f) ? [DESKTOP] : isSessions(f) ? [CAST] : []);
@@ -194,5 +220,46 @@ describe("RecordingTab incomplete index note", () => {
   it("says nothing when the index read whole", () => {
     tab({ recordingIndex: "complete" });
     expect(screen.queryByTestId("recording-index-incomplete")).not.toBeInTheDocument();
+  });
+
+  it("reads once more on return when the tab was hidden past the time it keeps asking", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+      ended.at = new Date().toISOString();
+      const { result } = hook();
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      hidden.mockReturnValue(true);
+      answer.fn = (f) => Promise.resolve(isDesktop(f) ? [DESKTOP] : []);
+      await act(() => vi.advanceTimersByTimeAsync(170_000));
+      expect(result.current.recordingAudit).toEqual([]);
+      hidden.mockReturnValue(false);
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(desktopKeys(result.current.recordingAudit)).toEqual(["run-1~desktop-a"]);
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the page once on return while the faster poll is still running", async () => {
+    vi.useFakeTimers();
+    try {
+      ended.at = new Date().toISOString();
+      ended.folder = { fate: "retained" };
+      hook();
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      const before = ended.reads;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(ended.reads - before).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

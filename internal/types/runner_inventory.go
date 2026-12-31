@@ -178,8 +178,8 @@ type RunnerOfflineSummary struct {
 	ReportedAt     time.Time `json:"reported_at,omitzero"`
 }
 
-// ClipRunnerReason is s on one line, printable, cut to MaxRunnerReason bytes at a character boundary. It
-// removes no credential: the caller scrubs first.
+// ClipRunnerReason is s on one line, printable, cut to MaxRunnerReason bytes at a character boundary, the last an
+// ellipsis when it was cut. It removes no credential: the caller scrubs first.
 func ClipRunnerReason(s string) string {
 	s = strings.Join(strings.Fields(strings.ToValidUTF8(s, "?")), " ")
 	s = strings.Map(func(r rune) rune {
@@ -188,11 +188,15 @@ func ClipRunnerReason(s string) string {
 		}
 		return '?'
 	}, s)
-	for len(s) > MaxRunnerReason {
+	if len(s) <= MaxRunnerReason {
+		return s
+	}
+	const cut = "…"
+	for len(s) > MaxRunnerReason-len(cut) {
 		_, size := utf8.DecodeLastRuneInString(s)
 		s = s[:len(s)-size]
 	}
-	return s
+	return s + cut
 }
 
 // Relay states a runner reports.

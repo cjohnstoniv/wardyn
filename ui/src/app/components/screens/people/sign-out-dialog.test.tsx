@@ -115,6 +115,14 @@ describe("the sponsored services in the sign-out confirm", () => {
     expect(within(d).getByRole("button", { name: "Sign out and suspend 2" })).toBeInTheDocument();
   });
 
+  it("lists an identity named constructor with its state", async () => {
+    listMock.mockResolvedValue([si("constructor")]);
+    open();
+    const d = await dialog();
+    expect(await within(d).findByText("constructor")).toBeInTheDocument();
+    expect(within(d).getByText("Active")).toBeInTheDocument();
+  });
+
   it("opens unticked every time, whatever the last open left", async () => {
     listMock.mockResolvedValue([si("nightly-build")]);
     const user = userEvent.setup();

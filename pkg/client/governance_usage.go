@@ -68,10 +68,10 @@ type UnitModelUsage struct {
 func (c *Client) UnitModelUsage(ctx context.Context, unitID uuid.UUID, since, until time.Time) (UnitModelUsage, error) {
 	q := url.Values{}
 	if !since.IsZero() {
-		q.Set("since", since.UTC().Format(time.RFC3339))
+		q.Set("since", since.UTC().Format(time.RFC3339Nano))
 	}
 	if !until.IsZero() {
-		q.Set("until", until.UTC().Format(time.RFC3339))
+		q.Set("until", until.UTC().Format(time.RFC3339Nano))
 	}
 	path := "/api/v1/governance/units/" + unitID.String() + "/model-usage"
 	if len(q) > 0 {

@@ -322,6 +322,26 @@ describe("DesktopViewer", () => {
     expect(altGrAt(200)).toEqual(["key down ffe3", "key down fe03", "key down 40"]);
   });
 
+  it("lets go of Alt around a character Option typed on a Mac, and keeps it elsewhere and for named keys", () => {
+    const { sockets } = open();
+    sockets[0].serve(HANDSHAKE);
+    const canvas = screen.getByTestId("desktop-canvas");
+    const platform = vi.spyOn(navigator, "platform", "get");
+    const optionThen = (on: string, init: KeyboardEventInit) => {
+      platform.mockReturnValue(on);
+      const from = sockets[0].sent.length;
+      fireEvent.keyDown(canvas, { key: "Alt", code: "AltLeft", location: 1, altKey: true });
+      fireEvent.keyDown(canvas, { ...init, altKey: true });
+      const sent = inputs(sockets[0], from);
+      fireEvent.blur(canvas);
+      return sent;
+    };
+    expect(optionThen("MacIntel", { key: "@", code: "KeyL" })).toEqual(["key down ffe9", "key up ffe9", "key down 40"]);
+    expect(optionThen("Win32", { key: "@", code: "KeyL" })).toEqual(["key down ffe9", "key down 40"]);
+    expect(optionThen("MacIntel", { key: "Tab", code: "Tab" })).toEqual(["key down ffe9", "key down ff09"]);
+    platform.mockRestore();
+  });
+
   it("says a window opened on the Mac, from the new close code or today's 4001 reason, and does not retry", () => {
     vi.useFakeTimers();
     expect(WINDOW_OPEN).toBe(4006);

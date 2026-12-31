@@ -329,7 +329,7 @@ func (s *Server) resumeStopped(ctx context.Context, r *http.Request, run types.A
 	if err != nil {
 		return false, err
 	}
-	cur, resumeAt, done, err := s.claimStoppedResume(lctx, sp, run.ID, actorType, principal)
+	cur, resumeAt, settled, done, err := s.claimStoppedResume(lctx, sp, run.ID, actorType, principal)
 	unlock()
 	if err != nil || done {
 		return false, err
@@ -341,7 +341,7 @@ func (s *Server) resumeStopped(ctx context.Context, r *http.Request, run types.A
 	ctx8, cancel8 := context.WithTimeout(context.WithoutCancel(r.Context()), heldStoreCallBound+db.LockWait)
 	defer cancel8()
 	if rerr != nil {
-		s.releaseFailedResume(ctx8, sp, run.ID, resumeAt, rerr.lost)
+		s.releaseFailedResume(ctx8, sp, run.ID, resumeAt, settled, rerr.lost)
 		return false, rerr
 	}
 	return s.clearResumed(ctx8, sp, run.ID, resumeAt, actorType, principal)
@@ -380,51 +380,52 @@ func (s *Server) resumeClaimFresh(ctx context.Context, id uuid.UUID) bool {
 }
 
 // claimStoppedResume is resumeStopped's part under the run's lock held on ctx. done is true when no start was owed and
-// the pause was only cleared; otherwise cur is the claimed row and resumeAt its new generation.
-func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser, id uuid.UUID, actorType types.ActorType, principal string) (cur types.AgentRun, resumeAt time.Time, done bool, err error) {
+// the pause was only cleared; otherwise cur is the claimed row, resumeAt its new generation and settled the due time of the
+// settle record it settled, zero when none was held.
+func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser, id uuid.UUID, actorType types.ActorType, principal string) (cur types.AgentRun, resumeAt, settled time.Time, done bool, err error) {
 	if cur, err = s.getRunHeld(ctx, id); err != nil {
-		return cur, resumeAt, false, err
+		return cur, resumeAt, settled, false, err
 	}
 	switch {
 	case !runLive(cur) || cur.SandboxRef == "":
-		return cur, resumeAt, false, pauseRefused(http.StatusConflict, reasonRunResumeNotRunning, "run is not running; there is nothing to resume (state="+string(cur.State)+")")
+		return cur, resumeAt, settled, false, pauseRefused(http.StatusConflict, reasonRunResumeNotRunning, "run is not running; there is nothing to resume (state="+string(cur.State)+")")
 	case cur.PausedReason.Kind() != types.PauseStop:
-		return cur, resumeAt, false, pauseRefused(http.StatusConflict, reasonRunPauseChanged, "The run's pause changed while Resume was starting; resume it again.")
+		return cur, resumeAt, settled, false, pauseRefused(http.StatusConflict, reasonRunPauseChanged, "The run's pause changed while Resume was starting; resume it again.")
 	}
 	if err = s.refuseLocalContained(ctx, cur); err != nil {
-		return cur, resumeAt, false, err
+		return cur, resumeAt, settled, false, err
 	}
 	// Whether the start is still owed is read ahead of the reconcile (which leaves it as it was), so a Resume that
 	// owes a start is refused for a runner that left its pool before it settles, thaws or claims anything. One
 	// that owes none only clears a completed transition, and is not asked.
 	owed, err := s.agentStartOwed(ctx, id)
 	if err != nil {
-		return cur, resumeAt, false, err
+		return cur, resumeAt, settled, false, err
 	}
 	if owed {
 		if err = s.stoppedResumePoolRefusal(ctx, cur, actorType, principal); err != nil {
-			return cur, resumeAt, false, err
+			return cur, resumeAt, settled, false, err
 		}
 	}
-	if err = s.reconcileStoppedResume(ctx, cur); err != nil {
-		return cur, resumeAt, false, err
+	if settled, err = s.reconcileStoppedResume(ctx, cur); err != nil {
+		return cur, resumeAt, settled, false, err
 	}
 	if owed && cur.PausedReason == types.PauseStopped {
 		// A mint committed after the pause's own revoke is revoked before the claim, and a revoke the pause left
 		// unfinished is finished; the row stays stopped when it fails.
 		if _, err = s.revokeAtPause(ctx, id, pauseGen(cur)); err != nil {
 			slog.WarnContext(ctx, "wardynd: a stopped pause's credential revoke failed before its Resume", slog.String("run_id", id.String()), slog.Any("err", err))
-			return cur, resumeAt, false, errPauseRevokeUnfinished
+			return cur, resumeAt, settled, false, errPauseRevokeUnfinished
 		}
 	}
 	if !owed { // a Resume's start landed before its clear: only the clear is left
 		if _, err = heldWrite(ctx, func(ctx context.Context) (bool, error) { return sp.ClearRunPausedAt(ctx, id, *cur.PausedAt) }); err != nil {
-			return cur, resumeAt, false, err
+			return cur, resumeAt, settled, false, err
 		}
 		s.pause.dropDenial(id)
 		s.recordAuditHeld(ctx, s.auditEvent(&id, actorType, principal, "run.resume", id.String(), "success",
 			mustJSON(map[string]any{"reason": "resume", "method": "stop", "paused_reason": cur.PausedReason})))
-		return cur, resumeAt, true, nil
+		return cur, resumeAt, settled, true, nil
 	}
 	type claim struct {
 		at time.Time
@@ -436,50 +437,52 @@ func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser,
 	})
 	switch {
 	case err != nil:
-		return cur, resumeAt, false, err
+		return cur, resumeAt, settled, false, err
 	case !c.ok && cur.PausedReason == types.PauseResuming:
-		return cur, resumeAt, false, errResumeInProgress
+		return cur, resumeAt, settled, false, errResumeInProgress
 	case !c.ok:
-		return cur, resumeAt, false, pauseRefused(http.StatusConflict, reasonRunPauseChanged, "The run's pause changed while Resume was starting; resume it again.")
+		return cur, resumeAt, settled, false, pauseRefused(http.StatusConflict, reasonRunPauseChanged, "The run's pause changed while Resume was starting; resume it again.")
 	}
 	cur.PausedAt, cur.PausedReason = &c.at, types.PauseResuming
-	return cur, c.at, false, nil
+	return cur, c.at, settled, false, nil
 }
 
 // reconcileStoppedResume settles a stopped pause's owed record before Resume claims it, under the run's lock held on
 // ctx and on any runtime: a stop whose agent's exit was never confirmed is confirmed (settleStopped) before Resume starts
 // the agent, and errStopUnconfirmed, or stopMCPUnconfirmed naming the servers, answers one it still cannot confirm;
-// errPauseRevokeUnfinished answers one whose stop is confirmed but whose revoke is not. A settled record is cleared.
-func (s *Server) reconcileStoppedResume(ctx context.Context, cur types.AgentRun) error {
+// errPauseRevokeUnfinished answers one whose stop is confirmed but whose revoke is not. A settled record stays: a
+// runtime call cut before this can still land, and the pause sweep looks again before it deletes the record. It answers that record's due time, zero when none was held.
+func (s *Server) reconcileStoppedResume(ctx context.Context, cur types.AgentRun) (time.Time, error) {
 	st, ok := s.cfg.Store.(store.PauseSettler)
 	if !ok {
-		return nil
+		return time.Time{}, nil
 	}
 	due, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return st.PauseSettleFor(ctx, cur.ID) })
 	if err != nil || due.IsZero() {
-		return err
+		return time.Time{}, err
 	}
 	mctx, cancel := context.WithTimeout(ctx, pauseRuntimeCallTimeout)
 	defer cancel()
 	switch left := s.settleStopped(ctx, ctx, mctx, cur); {
 	case left.settled:
 	case left.agentOpen:
-		return errStopUnconfirmed
+		return time.Time{}, errStopUnconfirmed
 	case len(left.mcpLeft) > 0:
-		return stopMCPUnconfirmed(left.mcpLeft)
+		return time.Time{}, stopMCPUnconfirmed(left.mcpLeft)
 	case left.revokeOwed:
-		return errPauseRevokeUnfinished
+		return time.Time{}, errPauseRevokeUnfinished
 	default:
-		return errStopUnconfirmed
+		return time.Time{}, errStopUnconfirmed
 	}
-	s.clearPauseSettle(ctx, cur.ID, due)
-	return nil
+	return due, nil
 }
 
 // releaseFailedResume answers a revive that failed after resumeStopped's claim at resumeAt, under the run's lock: a
 // revive refused before its own claim gives the claim back (the row reads stopped again, so a retry revives at once);
-// one that put the run back to lost clears the pause, as a reboot loss does, and the lost machinery owns the run.
-func (s *Server) releaseFailedResume(ctx context.Context, sp store.RunStopPauser, id uuid.UUID, resumeAt time.Time, lost bool) {
+// one that put the run back to lost clears the pause, as a reboot loss does, and the lost machinery owns the run. A run
+// that reads stopped again has the record its claim settled (due at settled) deleted: while one is held, the run is not
+// taken to be without a proxy (keptWithoutProxy), and a tree's token hold it cannot confirm would end it.
+func (s *Server) releaseFailedResume(ctx context.Context, sp store.RunStopPauser, id uuid.UUID, resumeAt, settled time.Time, lost bool) {
 	lctx, unlock, err := s.lockRunOp(ctx, id)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: a failed resume could not take its run's lock to give its claim back",
@@ -491,9 +494,13 @@ func (s *Server) releaseFailedResume(ctx context.Context, sp store.RunStopPauser
 	if lost {
 		write = sp.ClearRunPausedAt
 	}
-	if _, err := heldWrite(lctx, func(ctx context.Context) (bool, error) { return write(ctx, id, resumeAt) }); err != nil {
+	ok, err := heldWrite(lctx, func(ctx context.Context) (bool, error) { return write(ctx, id, resumeAt) })
+	if err != nil {
 		slog.WarnContext(ctx, "wardynd: a failed resume could not give its claim back", slog.String("run_id", id.String()),
 			slog.Bool("lost", lost), slog.Any("err", err))
+	}
+	if ok && !lost {
+		heldCall(lctx, heldStoreCallBound, func(ctx context.Context) { s.clearPauseSettle(ctx, id, settled) })
 	}
 }
 

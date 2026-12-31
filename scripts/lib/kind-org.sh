@@ -67,7 +67,10 @@ mint_org_tls() {
 # worker, labelled SCHED_LABEL=on for the runs.
 prepare_org_cluster() {
   export KUBECONFIG="$WORK/admin.kc"
-  kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" >/dev/null
+  # Downloaded with retries, as the workflows do: kubectl reads a URL once, and one 503 there fails the whole job.
+  curl -fsSL --retry 20 --retry-all-errors --retry-max-time 300 --retry-delay 10 --connect-timeout 20 -o "$WORK/calico.yaml" \
+    "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" || die "could not download the Calico $CALICO_VERSION manifest"
+  kubectl apply -f "$WORK/calico.yaml" >/dev/null
   kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s >/dev/null
   kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=300s >/dev/null
   kubectl wait --for=condition=Ready nodes --all --timeout=180s >/dev/null

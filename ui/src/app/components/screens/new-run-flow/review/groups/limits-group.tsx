@@ -36,19 +36,35 @@ function LimitField({ id, label, text, onText, hint, invalid }: {
 const capHint = (limit: EffectiveLimit | undefined, cap: string, by: string | undefined) =>
   limit && !limit.cap.unlimited && by ? NR_REVIEW.LIMIT_UP_TO(cap, by) : undefined;
 
-function LimitsEditor({ cpuMillis, memoryMib, fill, pre, dispatch, close }: Pick<GroupProps, "pre" | "dispatch"> & {
-  cpuMillis?: number; memoryMib?: number; fill: NewRunDraft["guided"]["macosFill"]; close: () => void;
+/** Told while an open Limits field holds text the draft did not take, so Launch is held over it. */
+type OnInvalid = (invalid: boolean) => void;
+
+/** An empty field is wrong only when the draft still holds a figure it no longer shows. */
+const unread = (text: string, held: number | undefined, parse: (t: string) => number | undefined): boolean =>
+  (text.trim() === "" ? held !== undefined : parse(text) === undefined);
+
+function LimitsEditor({ cpuMillis, memoryMib, fill, pre, dispatch, close, onInvalid }: Pick<GroupProps, "pre" | "dispatch"> & {
+  cpuMillis?: number; memoryMib?: number; fill: NewRunDraft["guided"]["macosFill"]; close: () => void; onInvalid: OnInvalid;
 }) {
-  const [cpuText, setCpuText] = React.useState(cpuMillis === undefined ? "" : cpuNumber(cpuMillis));
+  // The exact figure, not the row's two-decimal label: reopening must show what the draft holds.
+  const [cpuText, setCpuText] = React.useState(cpuMillis === undefined ? "" : String(cpuMillis / 1000));
   const [memoryText, setMemoryText] = React.useState(memoryMib === undefined ? "" : String(memoryMib));
   const applied = pre?.resources_applied;
   const limits = pre?.limits;
+  const cpuBad = unread(cpuText, cpuMillis, parseCpuMillis);
+  const memoryBad = unread(memoryText, memoryMib, parseMemoryMib);
+  const invalid = cpuBad || memoryBad;
+  // Closing the editor discards the text, so the row's figure is what launches and the hold goes with it.
+  React.useEffect(() => {
+    onInvalid(invalid);
+    return () => onInvalid(false);
+  }, [invalid, onInvalid]);
   // Setting a figure makes it the person's, so leaving macOS no longer takes it back, even when set to the filled number.
   const own = (key: "cpu_millis" | "memory_mib") => fill?.[key] !== undefined && dispatch({ type: "guided", patch: { macosFill: disownFill(fill, key) } });
   const by = (limit: EffectiveLimit | undefined, name: string | undefined) => (limit?.cap_source === "pool" ? pre?.runner_pool?.name : name);
   return (
     <>
-      <LimitField id="review-cpu" label={NR_REVIEW.CPU_LABEL} text={cpuText} invalid={parseCpuMillis(cpuText) === undefined}
+      <LimitField id="review-cpu" label={NR_REVIEW.CPU_LABEL} text={cpuText} invalid={cpuBad}
         hint={capHint(limits?.cpu_millis, cpuNumber(limits?.cpu_millis.cap.value ?? 0), by(limits?.cpu_millis, applied?.cpu_millis.source_name))}
         onText={(t) => {
           setCpuText(t);
@@ -57,7 +73,7 @@ function LimitsEditor({ cpuMillis, memoryMib, fill, pre, dispatch, close }: Pick
           own("cpu_millis");
           dispatch({ type: "edit", apply: (i) => setCpu(i, millis) });
         }} />
-      <LimitField id="review-memory" label={NR_REVIEW.MEMORY_LABEL} text={memoryText} invalid={parseMemoryMib(memoryText) === undefined}
+      <LimitField id="review-memory" label={NR_REVIEW.MEMORY_LABEL} text={memoryText} invalid={memoryBad}
         hint={capHint(limits?.memory_mib, memoryNumber(limits?.memory_mib.cap.value ?? 0), by(limits?.memory_mib, applied?.memory_mib.source_name))}
         onText={(t) => {
           setMemoryText(t);
@@ -66,12 +82,12 @@ function LimitsEditor({ cpuMillis, memoryMib, fill, pre, dispatch, close }: Pick
           own("memory_mib");
           dispatch({ type: "edit", apply: (i) => setMemory(i, mib) });
         }} />
-      <Button type="button" variant="outline" className="w-fit" onClick={close}>{NR_REVIEW.DONE}</Button>
+      <Button type="button" variant="outline" className="w-fit" disabled={invalid} onClick={close}>{NR_REVIEW.DONE}</Button>
     </>
   );
 }
 
-export function LimitsGroup({ draft, pre, docRows, dispatch }: GroupProps) {
+export function LimitsGroup({ draft, pre, docRows, dispatch, onInvalid }: GroupProps & { onInvalid: OnInvalid }) {
   const applied = pre?.resources_applied;
   const requested = draft.intent.resources;
   const cpuMillis = applied?.cpu_millis.applied ?? requested?.cpu_millis;
@@ -95,7 +111,7 @@ export function LimitsGroup({ draft, pre, docRows, dispatch }: GroupProps) {
       detail={NR_REVIEW.LIMITS_DETAIL}
       provenance={source || draftSource(draft, ["resources"], NR_REVIEW.PROV_SELECTED)}
       docRows={docRows}
-      editor={(close) => <LimitsEditor cpuMillis={requested?.cpu_millis} memoryMib={requested?.memory_mib} fill={draft.guided.macosFill} pre={pre} dispatch={dispatch} close={close} />}
+      editor={(close) => <LimitsEditor cpuMillis={requested?.cpu_millis} memoryMib={requested?.memory_mib} fill={draft.guided.macosFill} pre={pre} dispatch={dispatch} close={close} onInvalid={onInvalid} />}
     >
       {below && <p className="text-sm text-danger">{below}</p>}
     </ReviewGroup>

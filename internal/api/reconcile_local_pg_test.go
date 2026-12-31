@@ -79,7 +79,8 @@ func TestPG_UndispatchedLocalRunIsFinalizedOnlyWhenItsRunnerNeverHadIt(t *testin
 }
 
 // A runner that reconnected right after its run's dispatcher died has reported before anything could be concluded from
-// it, and reports again only on a fresh session. The reaper ends the session once, and decides on the next one.
+// it, and reports again only on a fresh session. The reaper ends the session once, and the next one's READY decides, not
+// the next periodic pass.
 func TestPG_AnInterruptedStartAsksItsRunnerToReportAgain(t *testing.T) {
 	f := newAdmissionFixture(t)
 	id, at := uuid.New(), time.Now().UTC().Add(-undispatchedGrace-time.Minute)
@@ -110,8 +111,9 @@ func TestPG_AnInterruptedStartAsksItsRunnerToReportAgain(t *testing.T) {
 	if !f.waitReady(first) {
 		t.Fatalf("the first session never became ready: %v", first.result())
 	}
-	exec(`UPDATE agent_runs SET watcher_heartbeat = now() - interval '5 minutes' WHERE id = $1`, id)
+	// The inventory first: the pass this READY began may still run, and decides nothing while the heartbeat is fresh.
 	exec(`UPDATE runner_inventories SET created_at = now() - interval '4 minutes' WHERE runner_id = $1`, f.rn.ID)
+	exec(`UPDATE agent_runs SET watcher_heartbeat = now() - interval '5 minutes' WHERE id = $1`, id)
 	if got := reap(); got != types.RunPending {
 		t.Fatalf("on an inventory begun a minute after the last heartbeat the run is %s, want it kept PENDING", got)
 	}
@@ -124,9 +126,13 @@ func TestPG_AnInterruptedStartAsksItsRunnerToReportAgain(t *testing.T) {
 	if !f.waitReady(second) {
 		t.Fatalf("the second session never became ready: %v", second.result())
 	}
-	if got := reap(); got != types.RunFailed {
-		t.Errorf("after a fresh inventory without it the run is %s, want FAILED", got)
-	}
+	haWait(t, 10*time.Second, "the run ended on a fresh inventory without it", func() bool {
+		run, err := f.st.GetRun(f.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.State == types.RunFailed
+	})
 	if !f.waitReady(second) {
 		t.Error("the fresh session was ended too")
 	}

@@ -361,6 +361,26 @@ func TestDriveSeedTask_UnreadableDestinationRefuses(t *testing.T) {
 	}
 }
 
+// TestDriveSeedTask_FailedMoveIsACopyFailure: an mv that fails is exit 10 naming what was not copied, not another
+// writer's exit 8.
+func TestDriveSeedTask_FailedMoveIsACopyFailure(t *testing.T) {
+	src, target, mounts := fillTree(t)
+	mv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Skip("mv is not installed")
+	}
+	shim := t.TempDir()
+	body := "#!/bin/sh\ncase \"$*\" in *README.md*) echo 'mv: Input/output error' >&2; exit 1 ;; esac\nexec " + mv + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "mv"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	code, out := runFillScript(t, src, target, "", mounts)
+	if code != 10 || !strings.Contains(out, "not copied: README.md") || strings.Contains(out, "another run") {
+		t.Fatalf("a failed move: exit %d, %s; want 10 naming README.md", code, out)
+	}
+}
+
 // TestDriveSeedTask_EmptyDestinationCopies: an empty destination, the drive's root or a folder below it, is filled.
 func TestDriveSeedTask_EmptyDestinationCopies(t *testing.T) {
 	for _, into := range []string{"", "a/b"} {

@@ -29,7 +29,8 @@ export type StepIssueCode =
   | "main_drive_size_required"
   | "files_choice_required"
   | "starts_here_required"
-  | "doc_invalid";
+  | "doc_invalid"
+  | "doc_unapplied";
 
 /**
  * A local completeness issue. The sentence for each code is a canon string in
@@ -69,6 +70,7 @@ export const ISSUE_FOCUS: Record<StepIssueCode, string> = {
   files_choice_required: "nr-files-choice",
   starts_here_required: "nr-starts-here",
   doc_invalid: "nr-document",
+  doc_unapplied: "nr-document",
 };
 
 /** What a validator needs beyond the intent. Unknown facts never block: the server decides. */

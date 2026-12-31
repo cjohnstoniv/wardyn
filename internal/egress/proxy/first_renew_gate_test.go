@@ -27,6 +27,7 @@ type renewPlane struct {
 	renews    atomic.Int32
 	hangFirst atomic.Bool  // the first renewal request never answers
 	status    atomic.Int32 // the renewal's status
+	spent     atomic.Int64 // the renewal's spent count; 0 sends none, as an older control plane
 	release   chan struct{}
 }
 
@@ -52,7 +53,11 @@ func newRenewPlane(t *testing.T, status int, hold bool) *renewPlane {
 		}
 		switch st := int(rp.status.Load()); st {
 		case http.StatusOK:
-			_ = json.NewEncoder(w).Encode(map[string]string{"token": "fresh", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
+			reply := map[string]any{"token": "fresh", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}
+			if n := rp.spent.Load(); n > 0 {
+				reply["spent_tokens"] = n
+			}
+			_ = json.NewEncoder(w).Encode(reply)
 		case http.StatusServiceUnavailable:
 			http.Error(w, "token_lineage_retired: retired by a revive; retry", st)
 		default:
@@ -132,6 +137,57 @@ func TestSidecar_ClosedUntilFirstRenew(t *testing.T) {
 	}
 	if !sc.srv.proxy.lapse.serving() {
 		t.Fatal("the gate is not open after the first renewal")
+	}
+}
+
+// TestSidecar_FirstRenewCarriesTheSpentCount: a replacement proxy has the count its first renewal carried before it
+// binds. The count only rises: a control plane that sends none, or a smaller one, leaves the proxy's own.
+func TestSidecar_FirstRenewCarriesTheSpentCount(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sent, want int64
+		done       bool
+	}{
+		"budget reached during the swap": {1000, 1000, true},
+		"more spent, budget left":        {700, 700, false},
+		"fewer than the proxy started":   {300, 400, false},
+		"none sent":                      {0, 400, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rp := newRenewPlane(t, http.StatusOK, false)
+			rp.spent.Store(tc.sent)
+			t.Setenv(FirstRenewGateEnv, "1")
+			cfg := &Config{RunID: uuid.New(), RunToken: "seed", Listen: "127.0.0.1:0", DecisionBufferSize: defaultBufferSize,
+				ControlPlaneURL: rp.srv.URL, ModelBudget: &ModelBudgetConfig{MaxTokens: 1000, SpentTokens: 400}}
+			srv, err := newServer(context.Background(), cfg, http.DefaultClient, io.Discard, serverHooks{lapseClock: &fakeBoot{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = srv.Shutdown(ctx)
+			})
+			type state struct {
+				spent int64
+				done  bool
+			}
+			atBind := make(chan state, 1)
+			srv.OnListening(func() {
+				done, _ := srv.proxy.budget.exhausted()
+				srv.proxy.budget.mu.Lock()
+				defer srv.proxy.budget.mu.Unlock()
+				atBind <- state{srv.proxy.budget.spent, done}
+			})
+			go func() { _ = srv.ListenAndServe() }()
+			select {
+			case got := <-atBind:
+				if got != (state{tc.want, tc.done}) {
+					t.Fatalf("at the bind: %+v, want %d spent, over %v", got, tc.want, tc.done)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the sidecar never bound")
+			}
+		})
 	}
 }
 

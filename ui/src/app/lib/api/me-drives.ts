@@ -113,7 +113,7 @@ export interface MyDriveDeleteResult {
  * (202) or no longer registered (200) answers with a MyDriveDeleteResult; any other delete answers 204, so null.
  */
 export async function deleteMyDrive(id: string): Promise<MyDriveDeleteResult | null> {
-  const res = await wfetch(`/me/drives/${encodeURIComponent(id)}`, { method: "DELETE" });
+  const res = await wfetch(`/me/drives/${encodeURIComponent(id)}`, { method: "DELETE", asPerson: true });
   if (!res.ok) throw new HttpError(res.status, await errText(res));
   return res.status === 204 ? null : asJson<MyDriveDeleteResult>(res);
 }

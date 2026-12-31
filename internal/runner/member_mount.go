@@ -100,7 +100,8 @@ var memberDeniedPairs = [][2]string{
 // login writes. The folder's own names are read, not the ones below it.
 var memberHeldCredentials = []string{
 	".ssh", ".gnupg", ".netrc", ".git-credentials", ".aws/credentials", ".aws/sso", ".azure/msal_token_cache.json",
-	".claude/.credentials.json", ".codex/auth.json", ".config/gcloud/credentials.db", ".config/gh/hosts.yml",
+	".claude/.credentials.json", ".codex/auth.json", ".config/gcloud/credentials.db",
+	".config/gcloud/application_default_credentials.json", ".config/gh/hosts.yml",
 	".docker/config.json", ".gemini/oauth_creds.json", ".kube/config", "Library/Keychains",
 }
 

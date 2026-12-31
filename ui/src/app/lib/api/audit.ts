@@ -460,7 +460,7 @@ export const audit = {
   // — not "any dotted child" — so "session.recording" also matches
   // "session.recording.write" only because that string literally starts with
   // it, the same coincidence that makes it match "session.recording.other" too.
-  async listAudit(runId?: string, filter?: AuditListFilter): Promise<AuditEvent[]> {
+  async listAudit(runId?: string, filter?: AuditListFilter): Promise<AuditEvent[] & { truncated?: boolean }> {
     const params = new URLSearchParams();
     if (runId) params.set("run_id", runId);
     if (filter?.action) params.set("action", filter.action);
@@ -469,7 +469,8 @@ export const audit = {
     const qs = params.toString() ? `?${params.toString()}` : "";
     const res = await wfetch(withLimit(`/audit${qs}`, filter?.limit), { method: "GET" });
     const rows = unwrapList<AuditEvent>(await asJson<unknown>(res));
-    return filter?.newest && runId ? rows.reverse() : rows;
+    const out = filter?.newest && runId ? rows.reverse() : rows;
+    return res.headers?.get("X-Wardyn-Truncated") === "true" ? Object.assign(out, { truncated: true }) : out;
   },
   // GET /api/v1/audit/retention (security tier): the policy, the cutover, the
   // partitions with the server's own eligibility, and the months ahead.

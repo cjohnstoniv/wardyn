@@ -10,9 +10,12 @@ import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { runs } from "../../../../lib/api/runs";
 import { apiURL } from "../../../../lib/base-path";
+import { toast } from "../../../../lib/account-toasts";
+import { UnsavedGuardProvider } from "../../../../lib/use-unsaved-guard";
+import { UNSAVED } from "../../../../lib/unsaved-copy";
 import { SCENARIO_PREFLIGHT } from "../../../../lib/new-run-fixtures/scenarios/preflight";
 import type { StartChoice } from "../../../../lib/schedule";
 import type { PreflightResult } from "../../../../lib/types/preflight";
@@ -57,7 +60,14 @@ function ReviewRepeating(props: NewRunScreenProps) {
 
 function Where() {
   const l = useLocation();
-  return <p data-testid="where">{l.pathname + l.search}</p>;
+  const navigate = useNavigate();
+  return (
+    <>
+      <p data-testid="where">{l.pathname + l.search}</p>
+      <button onClick={() => void navigate(`/runs/new?again=${RUN_ID}&step=run`)}>to run step</button>
+      <button onClick={() => void navigate(`/runs/new?again=${RUN_ID}&step=review`)}>to review</button>
+    </>
+  );
 }
 
 const posted = vi.fn();
@@ -116,5 +126,57 @@ describe("Review makes a repeating schedule through the Name dialog", { timeout:
     expect(body.request).not.toHaveProperty("start_at");
     expect(body.request).not.toHaveProperty("start_time_zone");
     expect(runs.createRunWire).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the dialog that sent it", false],
+    ["a dialog opened again after leaving Review", true],
+  ])("announces a schedule made while newer edits were typed, and does not offer the same Create again (%s)", async (_where, reopen) => {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const route = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const response = await route(input, init);
+      await held;
+      return response;
+    });
+    const made = vi.spyOn(toast, "success");
+    render(
+      <MemoryRouter initialEntries={[`/runs/new?again=${RUN_ID}`]}>
+        <UnsavedGuardProvider>
+          <OperatorProvider operator={false} principal="alice">
+            <Routes>
+              <Route path="/runs/new" element={<><NewRunRoute loaders={loaders} screens={{ ...NEW_RUN_SCREENS, review: ReviewRepeating, run: () => <p>run step</p> }} /><Where /></>} />
+            </Routes>
+          </OperatorProvider>
+        </UnsavedGuardProvider>
+      </MemoryRouter>,
+    );
+    const create = await screen.findByRole("button", { name: RUN_SCHEDULE.CREATE });
+    await waitFor(() => expect(create).toBeEnabled());
+    await userEvent.click(create);
+    const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+    await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "Nightly");
+    await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW);
+    await userEvent.click(within(box).getByRole("button", { name: new RegExp(`^${RUN_SCHEDULE.CREATE}$`) }));
+    await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), " more");
+    if (reopen) {
+      await userEvent.click(within(box).getByRole("button", { name: NR_LAUNCH.CANCEL }));
+      await userEvent.click(screen.getByRole("button", { name: "to run step" }));
+      await screen.findByText("run step");
+      await userEvent.click(screen.getByRole("button", { name: "to review" }));
+      const again = await screen.findByRole("button", { name: RUN_SCHEDULE.CREATE });
+      await waitFor(() => expect(again).toBeEnabled());
+      await userEvent.click(again);
+      await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+    }
+    answer();
+
+    const ask = await screen.findByRole("alertdialog", { name: UNSAVED.TITLE });
+    expect(made).toHaveBeenCalledWith(RUN_SCHEDULE.CREATED, expect.objectContaining({ action: expect.objectContaining({ label: RUN_SCHEDULE.LINK }) }));
+    await userEvent.click(within(ask).getByRole("button", { name: UNSAVED.STAY }));
+    expect(screen.queryByRole("dialog", { name: NR_LAUNCH.TITLE })).toBeNull();
+    expect(screen.getByTestId("where")).toHaveTextContent("/runs/new");
+    expect(posted).toHaveBeenCalledTimes(1);
   });
 });

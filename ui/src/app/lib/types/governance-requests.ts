@@ -42,6 +42,8 @@ export interface GovernanceRequestList {
   offered: ElevationOffer[];
   // Whether the caller may ask for an image: their default unit has an image rule on it or above it.
   image_offered: boolean;
+  // Older decided and lapsed requests of the last day may be missing.
+  recent_truncated?: boolean;
 }
 
 // POST /governance/requests' body.

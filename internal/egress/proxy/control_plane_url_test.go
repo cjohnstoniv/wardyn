@@ -54,7 +54,7 @@ func TestControlPlaneTrailingSlashTrimmedPaths(t *testing.T) {
 	id := uuid.New()
 	checkControlPlanePaths(t, []controlPlaneCall{
 		{"token renew", func(t *testing.T, base string, cp *httptest.Server) {
-			_, _, _ = renewToken(context.Background(), base, "tok", cp.Client())
+			_, _, _, _ = renewToken(context.Background(), base, "tok", cp.Client())
 		}, "/api/v1/internal/token/renew"},
 		{"activity", func(t *testing.T, base string, cp *httptest.Server) {
 			reportActivity(context.Background(), newTokenSource("tok"), base, cp.Client())

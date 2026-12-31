@@ -324,10 +324,10 @@ func (s *Server) holdTree(ctx context.Context, runID uuid.UUID) {
 	}
 }
 
-// holdReplacedProxy holds a run at its own token budget whose proxy a revive or a live edit has replaced: an answer
-// stored while the proxies were swapped is missing from the new proxy's count, so that proxy could take more calls. It
-// is behind by those answers alone, so a hold it does not confirm is logged and never kills the run; the next stored
-// usage row asks again.
+// holdReplacedProxy holds a run at its own token budget whose proxy a revive or a live edit has replaced: an old
+// proxy's answer stored after the new one's last renewal (renewalSpentTokens) is missing from its count, so that proxy
+// could take more calls. It is behind by those answers alone, so a hold it does not confirm is logged and never kills
+// the run; the next stored usage row asks again.
 func (s *Server) holdReplacedProxy(ctx context.Context, n runner.ProxyNarrower, run types.AgentRun) {
 	if gen, err := s.currentPolicyGeneration(ctx, run.ID); run.SandboxRef == "" || (err == nil && gen <= 1) {
 		return // the proxy the run started with counted every answer

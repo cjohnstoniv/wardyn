@@ -258,6 +258,7 @@ describe("PolicySummary — traffic checks left to a model gateway", () => {
     render(<PolicySummary spec={spec({ mode: "block", detect_secrets: true })} facts={{ inspectionLeftTo: ["Corp gateway"] }} />);
     expect(row("Network", SUMMARY.traffic)).toHaveTextContent(
       "On, except prompts to Corp gateway" +
+        "Looks for: the run's secret values" +
         "Your organisation has assigned these checks to Corp gateway. Wardyn still checks them for the secret values the run holds.",
     );
   });
@@ -267,6 +268,7 @@ describe("PolicySummary — traffic checks left to a model gateway", () => {
     expect(row("Network", SUMMARY.traffic)).toHaveTextContent(
       "On, except prompts to Corp gateway, Lab gateway" +
         SUMMARY.alertOnly +
+        "Looks for: personal data" +
         "Your organisation has assigned these checks to Corp gateway, Lab gateway. Wardyn does not check them.",
     );
   });
@@ -276,7 +278,12 @@ describe("PolicySummary — traffic checks left to a model gateway", () => {
     expect(row("Network", SUMMARY.traffic).textContent).toBe("Off");
     unmount();
     render(<PolicySummary spec={spec({ mode: "block", detect_secrets: true })} facts={{ inspectionLeftTo: [] }} />);
-    expect(row("Network", SUMMARY.traffic).textContent).toBe("On");
+    expect(row("Network", SUMMARY.traffic).textContent).toBe("OnLooks for: the run's secret values");
+  });
+
+  it("names every detector the policy turns on", () => {
+    render(<PolicySummary spec={spec({ mode: "block", detect_secrets: true, detect_secret_patterns: true, detect_entropy: true, detect_pii: true })} />);
+    expect(row("Network", SUMMARY.traffic)).toHaveTextContent("Looks for: the run's secret values, known secret formats, random-looking strings, personal data");
   });
 });
 

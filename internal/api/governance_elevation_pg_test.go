@@ -245,6 +245,40 @@ func TestElevationApproveCreatesExpiringMembership(t *testing.T) {
 	}
 }
 
+// An elevation's row names the approval that wrote it, so an earlier request never shows a later one's end.
+func TestElevationEarlierRequestKeepsNoLaterEnd(t *testing.T) {
+	e := newElevEnv(t)
+	approve := func() uuid.UUID {
+		t.Helper()
+		got := e.ask(e.req, e.a1, "2h", "")
+		if w := e.call(e.adminA1, http.MethodPost, requestPath(got.Pending.ID, "approve"), ""); w.Code != http.StatusOK {
+			t.Fatalf("approve = %d %s", w.Code, w.Body)
+		}
+		return got.Pending.ID
+	}
+	first := approve()
+	// The first elevation ran out an hour ago, so the person may ask again.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE governance_changes SET decided_at = decided_at - interval '3 hours' WHERE id = $1`, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(context.Background(), `DELETE FROM governance_memberships WHERE unit_id = $1`, e.a1.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := approve()
+	l := e.list(e.req)
+	if len(l.Requests) != 2 {
+		t.Fatalf("requester's list = %+v, want both requests", l.Requests)
+	}
+	for _, r := range l.Requests {
+		if r.ID == first && (r.EndsAt != nil || r.NoEnd) {
+			t.Errorf("the earlier request shows ends_at %v, no_end %v; want neither", r.EndsAt, r.NoEnd)
+		}
+		if r.ID == second && r.EndsAt == nil {
+			t.Error("the later request shows no end")
+		}
+	}
+}
+
 func TestElevationRequesterCannotApprove(t *testing.T) {
 	e := newElevEnv(t)
 	got := e.ask(e.req, e.a1, "1h", "")

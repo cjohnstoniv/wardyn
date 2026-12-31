@@ -39,7 +39,7 @@ afterEach(cleanup);
 function renderWhere(intent: RunIntent) {
   state.read = { status: "ready", choices: runInChoices([PLATFORM, PAYMENTS], LIST, NOW), list: LIST, now: NOW, reload: vi.fn() };
   const draft = { ...initialDraft("alice"), intent };
-  render(<WhereGroup draft={draft} pre={SCENARIO_PREFLIGHT.member} preview={null} docRows={[]} go={vi.fn()} dispatch={vi.fn()} />);
+  render(<WhereGroup draft={draft} pre={SCENARIO_PREFLIGHT.member} preview={null} docRows={[]} go={vi.fn()} dispatch={vi.fn()} runIn={state.read} />);
 }
 
 describe("Review: where it runs, Run in", () => {

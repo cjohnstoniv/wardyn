@@ -63,19 +63,33 @@ func (s *Server) reconcileFinalizeStranded(ctx context.Context, runID uuid.UUID,
 	return s.reconcileFinalizeWith(ctx, runID, to, snap.ref, reason, "", &snap, nil)
 }
 
-// casRunStateStranded is casRunState for a stranded end: with a snapshot, and a store that can hold the write
-// to it, the end lands only on that snapshot. Otherwise it is casRunStateExit. An end held to a snapshot saw no exit
-// (no caller passes both), so that write carries none.
+// runNotKeptEnder is the optional store write that holds a sweep's end off a kept run.
+type runNotKeptEnder interface {
+	UpdateRunStateIfNotKept(ctx context.Context, id uuid.UUID, from, to types.RunState, exit *int) (bool, error)
+}
+
+// casRunStateStranded is casRunState for a stranded end, held in the write itself to what the sweep judged: with
+// a snapshot the end lands only on that snapshot, and without one only on a run that is not kept. A store that can
+// do neither, and an end from QUEUED, is casRunStateExit. An end held to a snapshot saw no exit (no caller passes
+// both), so that write carries none.
 func (s *Server) casRunStateStranded(ctx context.Context, runID uuid.UUID, from, to types.RunState, snap *strandedSnapshot, exit *int) (bool, error) {
-	ender, ok := s.cfg.Store.(runStrandedEnder)
-	if snap == nil || !ok {
+	ender, stranded := s.cfg.Store.(runStrandedEnder)
+	keeper, notKept := s.cfg.Store.(runNotKeptEnder)
+	held := snap != nil && stranded
+	if !held && (snap != nil || !notKept || from == types.RunQueued) {
 		return s.casRunStateExit(ctx, runID, from, to, exit)
 	}
 	release := func() {}
 	if from == types.RunRunning && to.IsTerminal() {
 		release = s.FenceRunStarts(ctx, runID)
 	}
-	applied, err := ender.UpdateRunStateIfStranded(ctx, runID, from, to, snap.ref, snap.execID, snap.claimed, snap.staleAfter)
+	var applied bool
+	var err error
+	if held {
+		applied, err = ender.UpdateRunStateIfStranded(ctx, runID, from, to, snap.ref, snap.execID, snap.claimed, snap.staleAfter)
+	} else {
+		applied, err = keeper.UpdateRunStateIfNotKept(ctx, runID, from, to, exit)
+	}
 	release()
 	s.runStateMoved(runID, from, to, applied)
 	return applied, err

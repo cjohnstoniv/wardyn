@@ -36,7 +36,7 @@ import { CC_META } from "../wardyn/cc-meta";
 import { baseStatus } from "../../lib/test-fixtures";
 import { STATES } from "../wardyn/states";
 import { HttpError } from "../../lib/api/core";
-import { RUNS_INCLUDE_KILLED } from "../wardyn/copy/runs-landing";
+import { RUNS_INCLUDE_KILLED, RUNS_SECTION } from "../wardyn/copy/runs-landing";
 
 const run = (over: Partial<AgentRun> = {}): AgentRun => ({
   id: "run-1",
@@ -443,8 +443,8 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
         await screen.findByText("Old service");
         expect(listRunsFilteredMock).toHaveBeenCalledWith(expect.objectContaining({ service: true, workspace: "acme/widgets" }));
         expect(screen.queryByText("No runs match these filters")).toBeNull();
-        // 1000 plain rows, cut short, no plain hidden runs: the service page's hidden counts and flag are not mixed in
-        expect(screen.getByText("Your runs · 1000+")).toBeInTheDocument();
+        // Opened on a filter, no unfiltered read has given a total.
+        expect(screen.getByText("Your runs")).toBeInTheDocument();
       });
 
       it("finds the old service when older runs are hidden", async () => {
@@ -614,6 +614,32 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
     expect(screen.getByText("Your runs · 8")).toBeInTheDocument();
   });
 
+  it("a refused search can be cleared from the error view, and the box holds no more than the server takes", async () => {
+    listRunsFilteredMock.mockImplementation((f: { q?: string }) =>
+      f.q ? Promise.reject(new Error("q is too long")) : Promise.resolve({ runs: [run()], truncated: false, hiddenOlder: 0, hiddenKilled: 0 }),
+    );
+    renderScreen("user", `/runs?q=${"a".repeat(401)}`);
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filters" }, { timeout: 5000 }));
+    await screen.findByText("Fix flaky auth tests");
+    const search = screen.getByLabelText("Search runs");
+    fireEvent.change(search, { target: { value: "é".repeat(300) } });
+    await waitFor(() => expect(listRunsFilteredMock).toHaveBeenLastCalledWith(expect.objectContaining({ q: "é".repeat(200) })));
+  });
+
+  it("opened on a filter, the header gives no total until it knows one", async () => {
+    listRunsFilteredMock.mockResolvedValue({ runs: [run()], truncated: false, hiddenOlder: 0, hiddenKilled: 0 });
+    renderScreen("user", "/runs?status=failed");
+    await screen.findByText("Fix flaky auth tests");
+    expect(screen.getByText("Your runs")).toBeInTheDocument();
+  });
+
+  it("says older killed runs are hidden when nothing else matches", async () => {
+    listRunsFilteredMock.mockResolvedValue({ runs: [], truncated: false, hiddenOlder: 0, hiddenKilled: 2, countsRead: true });
+    renderScreen("user", "/runs?status=killed");
+    await screen.findByText("No runs match these filters");
+    expect(screen.getByText(/2 killed runs are hidden/)).toBeInTheDocument();
+  });
+
   it("the Workspace filter offers a folder run's path, and the active value even when no row matches (#2544)", async () => {
     listRunsFilteredMock.mockResolvedValue({
       runs: [run({ repo: "", workspace_path: "/home/me/proj" })],
@@ -751,7 +777,7 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
     expect(new Set(headingIds).size).toBe(headingIds.length);
   });
 
-  it("'Earlier this week' expands on click and is aria-expanded", async () => {
+  it("'Last 7 days' expands on click and is aria-expanded", async () => {
     listRunsFilteredMock.mockResolvedValue({
       runs: [
         run({
@@ -766,7 +792,7 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
       hiddenKilled: 0,
     });
     renderScreen();
-    const toggle = await screen.findByRole("button", { name: /Earlier this week/ });
+    const toggle = await screen.findByRole("button", { name: /Last 7 days/ });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("From three days ago")).not.toBeInTheDocument();
     fireEvent.click(toggle);
@@ -774,3 +800,39 @@ describe("RunsScreen — page states (design.md §2.1)", () => {
     await screen.findByText("From three days ago");
   });
 });
+
+describe("RunsScreen — filters and groups", () => {
+  it("offers no reveal of hidden runs under a segment the server did not count alone", async () => {
+    listRunsFilteredMock.mockResolvedValue({ runs: [], truncated: false, hiddenOlder: 0, hiddenKilled: 1, countsRead: true });
+    renderScreen("user", "/runs?segment=apps");
+    await screen.findByText("No runs match these filters");
+    expect(screen.queryByText(/killed run/)).not.toBeInTheDocument();
+  });
+
+  it("can clear the filters when only the Services read fails", async () => {
+    listRunsFilteredMock.mockImplementation((f: { service?: boolean }) =>
+      f.service ? Promise.reject(new Error("down")) : Promise.resolve({ runs: [run()], truncated: false, hiddenOlder: 0, hiddenKilled: 0 }),
+    );
+    renderScreen("user", "/runs?segment=services");
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filters" }, { timeout: 5000 }));
+    await screen.findByText("Fix flaky auth tests");
+  });
+
+  it("moves an unchanged ended run out of today once a later read lands on another day", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 5, 10, 23, 59, 0));
+      const at = new Date().toISOString();
+      const ended = run({ state: "COMPLETED", created_at: at, updated_at: at, ended_at: at });
+      listRunsFilteredMock.mockImplementation(async () => ({ runs: [{ ...ended }], truncated: false, hiddenOlder: 0, hiddenKilled: 0 }));
+      renderScreen("user");
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(screen.getByRole("heading", { name: RUNS_SECTION.ENDED_TODAY })).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+      expect(screen.queryByRole("heading", { name: RUNS_SECTION.ENDED_TODAY })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+

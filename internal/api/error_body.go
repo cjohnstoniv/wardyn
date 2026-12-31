@@ -5,6 +5,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -51,6 +52,9 @@ type errorBody struct {
 	// LiveSessionID names the person's own live assistant session a 409 assistant_session_start_stale found in place
 	// of the one the start expected. Absent when no live session was verified.
 	LiveSessionID string `json:"live_session_id,omitempty"`
+	// DriveUpdatedAt is the updated_at of the drive a 409 user_drive_rehome_invalid was judged on: a confirmation
+	// sends it back as expected_updated_at. Absent on every other refusal.
+	DriveUpdatedAt time.Time `json:"drive_updated_at,omitzero"`
 }
 
 // writeErrorReasonField is writeErrorReason for a refusal about one request field (empty field: the

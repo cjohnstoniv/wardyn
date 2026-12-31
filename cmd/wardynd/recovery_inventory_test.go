@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"filippo.io/age"
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/secretstoretest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -456,5 +459,21 @@ func TestCheckFingerprint_PlatformRecipient(t *testing.T) {
 	}
 	if got := checkFingerprint(rehearseSet{PlatformRecipient: set.PlatformRecipient}, nil, platform.Recipient().String(), ""); got != nil {
 		t.Errorf("a manifest without an age recipient and no age key here: got %+v, want no check", got)
+	}
+}
+
+// Under fips140=only the manifest refuses an age key of either kind with the store's own reason, and names no key.
+func TestRecoveryManifest_AgeKeyRefusedUnderFIPSOnly(t *testing.T) {
+	if !secretstoretest.UnderFIPSOnly(t) {
+		return
+	}
+	// Built from parts: nothing can generate a key in this mode, and a refused one is never parsed.
+	for _, key := range []string{"AGE-SECRET-KEY-PQ-1NOTAKEY", "AGE-SECRET-KEY-1NOTAKEY"} {
+		for _, in := range []manifestSources{{AgeKey: key}, {PlatformKeyFile: "/nonexistent"}} {
+			_, err := recoveryKeyFingerprints(in)
+			if !errors.Is(err, kek.ErrAgeKeyFIPSOnly) || strings.Contains(err.Error(), "NOTAKEY") {
+				t.Fatalf("recoveryKeyFingerprints = %v, want ErrAgeKeyFIPSOnly without the key", err)
+			}
+		}
 	}
 }

@@ -124,6 +124,23 @@ describe("Name this run: a start later", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("holds Launch once the chosen start passes under the open dialog", async () => {
+    // Ten seconds before the chosen minute, so the start passes well before any minute-old check is asked again.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-06-10T11:59:40Z"));
+    try {
+      open({ date: "2026-06-10", time: "12:00", zone: "UTC" });
+      const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });
+      await named(box);
+      expect(launchButton()).toBeEnabled();
+      await act(() => vi.advanceTimersByTimeAsync(25_000));
+      expect(within(box).getByText(NR_RUN.START_PAST)).toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("holds Launch on a start past 7 days less a background run's 24 hours, in the board's sentence", async () => {
     open(inDays(6.5));
     const box = await screen.findByRole("dialog", { name: NR_LAUNCH.TITLE });

@@ -204,12 +204,12 @@ describe("DesktopCard: the window on the Mac", () => {
     expect(within(d).getByRole("button", { name: DESKTOP.watch })).toBeInTheDocument();
   });
 
-  it("unconfirmed with no sentence, and a person who isn't the run's owner: nothing about a window", async () => {
-    for (const w of [{ state: "unconfirmed" }, { state: "not_run_owner" }] as RunMacWindow[]) {
+  it("unconfirmed with no sentence says the check failed; a person who isn't the run's owner is told nothing", async () => {
+    for (const [w, said] of [[{ state: "unconfirmed" }, MAC_WINDOW.unconfirmed], [{ state: "not_run_owner" }, ""]] as [RunMacWindow, string][]) {
       const { unmount } = render(card(w));
       const d = await desk();
       expect(within(d).queryByTestId("mac-window")).toBeNull();
-      expect(within(d).queryByTestId("mac-window-refusal")?.textContent ?? "").toBe("");
+      expect(within(d).queryByTestId("mac-window-refusal")?.textContent ?? "").toBe(said);
       expect(within(d).getByText(DESKTOP.observeOnlyMacOS)).toBeInTheDocument();
       unmount();
     }

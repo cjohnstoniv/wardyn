@@ -61,7 +61,7 @@ export const adoPat = {
   // progress. 204; 200 with tokens_revocation_failed and a detail when a token
   // it tried to revoke may still work (the sign-in is gone either way).
   async disconnect(): Promise<{ tokensRevocationFailed?: boolean; detail?: string }> {
-    const res = await wfetch("/scm/azure-devops/connection", { method: "DELETE" });
+    const res = await wfetch("/scm/azure-devops/connection", { method: "DELETE", asPerson: true });
     if (!res.ok) throw new HttpError(res.status, await errText(res));
     if (res.status === 204) return {};
     const body = await asJson<{ tokens_revocation_failed?: boolean; detail?: string }>(res);
@@ -82,7 +82,7 @@ export const adoPat = {
   // success too); any other answer, including a 404 from a daemon without the
   // route, is an HttpError and never a removal that did not happen.
   async removeOwnToken(org: string): Promise<void> {
-    const res = await wfetch(`/me/scm/azure-devops/token?org=${encodeURIComponent(org)}`, { method: "DELETE" });
+    const res = await wfetch(`/me/scm/azure-devops/token?org=${encodeURIComponent(org)}`, { method: "DELETE", asPerson: true });
     if (!res.ok) throw new HttpError(res.status, await errText(res));
   },
 

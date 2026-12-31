@@ -544,7 +544,7 @@ func TestTokenDoor_NeverFollowsRedirect(t *testing.T) {
 			if door == "recover" {
 				_, _, err = recoverToken(context.Background(), "https://cp.invalid", "tok", key, client)
 			} else {
-				_, _, err = renewToken(context.Background(), "https://cp.invalid", "tok", client)
+				_, _, _, err = renewToken(context.Background(), "https://cp.invalid", "tok", client)
 			}
 			if !isRecoverStatus(err, http.StatusTemporaryRedirect) {
 				t.Fatalf("%s door answer = %v, want the 307 as a status error", door, err)

@@ -325,6 +325,7 @@ Each sweep and its interval:
 | `orphaned_build` | 30m | The image builder can sweep orphaned builds |
 | `run_output` | 1m | `WARDYN_RUN_OUTPUT_PERSIST` is on (the default): deletes run output past `WARDYN_RUN_OUTPUT_RETENTION_DAYS` and resolves abandoned pending rows. Runs on the sweeper leader; with persistence off the retention delete still runs but is not reported |
 | `run_queue` | 10s | Always: ends waiting runs past their wait, fails promoted runs whose start died, and promotes for every pool with waiting runs. Runs on the sweeper leader |
+| `run_schedule` | 30s | Always: settles the erasures runs still owe, retries pending cancellations and books the repeating runs that are due. With `WARDYN_SCHEDULED_RUNS` off it books nothing and still does the other two. Runs on the sweeper leader |
 | `aws_sso_renewal` | 1m | Always: renews a live run's captured AWS SSO session inside `WARDYN_AWS_SSO_REFRESH_SKEW` of its expiry. Runs on the sweeper leader |
 | `egress_list_refresh` | 1m | Always: retires stale list-source credential versions and refreshes each list source whose interval has passed. A source's fetch failure is its own status, not a failed tick. Runs on the sweeper leader |
 | `run_usage` | 30s | Always: reads each live run's usage when `WARDYN_RUN_USAGE` is on (the default) and takes the observations of ended runs, counting a run with no reading as unmeasured. Runs on the sweeper leader |

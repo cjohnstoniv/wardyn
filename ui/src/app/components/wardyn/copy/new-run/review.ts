@@ -35,6 +35,8 @@ export const NR_REVIEW = {
   BLOCKERS_MANY: (n: string | number) => `${n} blockers before launch`,
   BLOCKER_STALE: "The setup changed. Check the server's current result again.",
   BLOCKER_EXPIRED: "The server's check is more than a minute old. Check again before you launch.",
+  /** pending owner approval: an open CPU or memory field holds text that is not a size. */
+  BLOCKER_LIMITS: "Fix the highlighted limit.",
   CHECKING: "Checking with the server…",
   /** pending W-29: the recommended text until the owner answers. */
   BLOCKER_UNSUPPORTED: (path: string | number) => `This document field isn't supported here: ${path}.`,

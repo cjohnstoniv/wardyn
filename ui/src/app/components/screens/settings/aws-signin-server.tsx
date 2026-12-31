@@ -311,6 +311,11 @@ function Picker({
     [accounts, q],
   );
   const keyOf = (accountId: string, role: string) => `${accountId}:${role}`;
+  // Only a choice whose row is on screen counts: one the search or a closed account hides is never sent.
+  const onScreen = shown.some(
+    ({ a, roles }) => !!picked && a.accountId === picked.accountId && (!!q || open.has(a.accountId)) && roles.includes(picked.role),
+  );
+  const chosen = onScreen ? picked : null;
   const toggle = (id: string) =>
     setOpen((prev) => {
       const next = new Set(prev);
@@ -333,7 +338,7 @@ function Picker({
       <RadioGroup
         aria-label={AWS_SIGNIN.CHOOSE_GROUP}
         className="max-h-72 gap-0 overflow-y-auto rounded-lg border border-border"
-        value={picked ? keyOf(picked.accountId, picked.role) : ""}
+        value={chosen ? keyOf(chosen.accountId, chosen.role) : ""}
         onValueChange={(v) => {
           for (const a of accounts) {
             const role = a.roles.find((r) => keyOf(a.accountId, r) === v);
@@ -385,7 +390,7 @@ function Picker({
         <Button size="sm" variant="ghost" onClick={onCancel}>
           {AWS_SIGNIN.CANCEL}
         </Button>
-        <Button size="sm" disabled={!picked || busy} onClick={() => picked && onChoose(picked)}>
+        <Button size="sm" disabled={!chosen || busy} onClick={() => chosen && onChoose(chosen)}>
           {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
           {busy ? AWS_SIGNIN.CHOOSING : AWS_SIGNIN.CHOOSE_BUTTON}
         </Button>

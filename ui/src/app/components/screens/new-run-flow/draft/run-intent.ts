@@ -60,11 +60,15 @@ export interface GuidedFacts {
   startFrom: "scratch" | "template" | "again";
   /** The main drive size as typed; committed to the intent on blur or Continue. */
   mainDriveText: string;
+  /** The person typed in the size field and it is not stored in the intent yet. A pool's fill never sets it. */
+  mainDriveEdit?: boolean;
+  /** The service's number fields as typed: the draft's number cannot say what text that is no number was. */
+  serviceText?: Partial<Record<"port" | "interval" | "failures", string>>;
   /** The pool's default the field was filled with, while the person has not changed it. */
   mainDriveFill?: string;
   mainDriveClampNote?: string;
-  /** The CPU and memory asks choosing macOS filled in, with the numbers it set, while the person is on macOS; leaving takes back only those, while each is unchanged. */
-  macosFill?: { cpu_millis?: number; memory_mib?: number };
+  /** The CPU and memory asks choosing macOS filled in, with the numbers it set and what each held before (`was`), while the person is on macOS; leaving restores only those, while each is unchanged. */
+  macosFill?: { cpu_millis?: number; memory_mib?: number; was?: { cpu_millis?: number; memory_mib?: number } };
   /** The unit the size field is in: GiB, or whole MiB for a size under 0.1 GiB. Absent means GiB. */
   mainDriveUnit?: "GiB" | "MiB";
   /** Free-text ref per `${workspaceId}/${repo}` while the branch list is unavailable. */

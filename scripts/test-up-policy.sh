@@ -122,6 +122,12 @@ got="$(stat -c '%a' "${mode_env}")"
 [ "$got" = "600" ] || fail "env_set's append path left ${mode_env} mode ${got}, want 600"
 grep -q '^WARDYN_AGE_KEY=AGE-SECRET-KEY-1TESTONLY$' "${mode_env}" || fail "env_set lost unrelated lines while preserving the mode"
 
+# A last line with no newline (here the store key) is not glued to the setting appended after it.
+printf 'WARDYN_AGE_KEY=AGE-SECRET-KEY-1TESTONLY' > "${dir}/.env-noeol"
+env_set "${dir}/.env-noeol" WARDYN_UP_PORT 8097
+[ "$(env_get "${dir}/.env-noeol" WARDYN_AGE_KEY)" = AGE-SECRET-KEY-1TESTONLY ] && [ "$(env_get "${dir}/.env-noeol" WARDYN_UP_PORT)" = 8097 ] \
+  || fail "env_set glued a new setting onto a last line with no newline: $(cat "${dir}/.env-noeol")"
+
 # env_set hands awk the value in the environment: a command's arguments are shown to every local user by `ps`.
 ( awk() { printf '%s\n' "$@" > "${dir}/awk-args"; command awk "$@"; }
   env_set "${mode_env}" WARDYN_ADMIN_TOKEN 'new-secret\n&' )

@@ -49,7 +49,7 @@ export const serviceIdentities = {
 
   // DELETE /api/v1/me/tokens/{id} -> 204; any other answer throws.
   async revokeMyToken(id: string): Promise<void> {
-    await asNoContent(await wfetch(`/me/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }));
+    await asNoContent(await wfetch(`/me/tokens/${encodeURIComponent(id)}`, { method: "DELETE", asPerson: true }));
   },
 
   // POST /api/v1/me/invitations/{id}/claim -> 201 with the new token, `token` holding the plaintext.

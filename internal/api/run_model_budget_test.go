@@ -6,7 +6,9 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -372,5 +374,64 @@ func TestViaOrgConfigDropsModelBudget(t *testing.T) {
 	}
 	if cfg.ModelBudget != nil {
 		t.Errorf("the organisation's config carries the budget %+v", cfg.ModelBudget)
+	}
+}
+
+// renewUsageStore is renewStore that also keeps the run's model usage.
+type renewUsageStore struct {
+	*renewStore
+	sum store.ModelUsageSummary
+	err error
+}
+
+func (*renewUsageStore) InsertModelUsage(context.Context, uuid.UUID, egress.ModelUsage, string, time.Time, string) (bool, error) {
+	return true, nil
+}
+
+func (s *renewUsageStore) RunModelUsage(context.Context, uuid.UUID) (store.ModelUsageSummary, error) {
+	return s.sum, s.err
+}
+
+func (*renewUsageStore) RunOpaqueTunnels(context.Context, uuid.UUID) (int64, error) { return 0, nil }
+
+// A renewal's answer carries the tokens of the run's stored usage rows, the most there can be once an answer could
+// not be counted, and no key when nothing is stored. A read that fails gives no token, retryable.
+func TestTokenRenewCarriesTheSpentTokens(t *testing.T) {
+	counted := store.ModelUsageGroup{Vendor: "anthropic", Input: 300, Output: 100, Calls: 1}
+	for name, tc := range map[string]struct {
+		groups []store.ModelUsageGroup
+		err    error
+		code   int
+		want   int64
+	}{
+		"nothing stored": {code: http.StatusOK},
+		"counted rows":   {groups: []store.ModelUsageGroup{counted}, code: http.StatusOK, want: 400},
+		"an uncounted row": {groups: []store.ModelUsageGroup{counted, {Vendor: "openai", Calls: 1, UncountedCalls: 1}},
+			code: http.StatusOK, want: math.MaxInt64},
+		"unreadable": {err: context.DeadlineExceeded, code: http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			runID := uuid.New()
+			st := &renewUsageStore{renewStore: &renewStore{run: types.AgentRun{ID: runID}, state: types.RunRunning},
+				sum: store.ModelUsageSummary{Groups: tc.groups}, err: tc.err}
+			w := do(t, New(baseTestConfig(h, st)), http.MethodPost, "/api/v1/internal/token/renew", h.mintRunToken(t, runID), "")
+			if w.Code != tc.code {
+				t.Fatalf("renew: %d %s, want %d", w.Code, w.Body.String(), tc.code)
+			}
+			if tc.code != http.StatusOK {
+				if got := errorReason(w); got != reasonRunRenewReadFailed {
+					t.Errorf("reason = %q, want %q", got, reasonRunRenewReadFailed)
+				}
+				return
+			}
+			var got tokenRenewResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.SpentTokens != tc.want || strings.Contains(w.Body.String(), "spent_tokens") != (tc.want > 0) {
+				t.Errorf("answer %s, want %d spent tokens", w.Body.String(), tc.want)
+			}
+		})
 	}
 }

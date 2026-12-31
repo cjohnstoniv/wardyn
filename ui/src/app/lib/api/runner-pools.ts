@@ -39,7 +39,7 @@ const put = <T>(path: string, body?: unknown) =>
   send<T>(path, body === undefined ? { method: "PUT", asPerson: true } : { method: "PUT", asPerson: true, headers: JSON_HEADERS, body: JSON.stringify(body) });
 
 async function sendNoBody(path: string, method: string): Promise<void> {
-  return asNoContent(await wfetch(path, { method }));
+  return asNoContent(await wfetch(path, { method, asPerson: true }));
 }
 
 // A covered clear: held for a second person it answers 202, which must not pass for done.

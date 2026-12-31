@@ -6,12 +6,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -265,6 +267,87 @@ func TestTailExport_ReadsAFileRefilledWhileIdleFromItsStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitLines(t, mapper, "one,new-1,new-2,new-3")
+}
+
+// eofReader runs atEOF after a read of r finds its end, and before the tail hears of it.
+type eofReader struct {
+	r     io.Reader
+	atEOF func()
+}
+
+func (e *eofReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if n == 0 && errors.Is(err, io.EOF) {
+		e.atEOF()
+	}
+	return n, err
+}
+
+// Lines written to the export between the read that found its end and the rename are read from the old file
+// before the new one, and a second rename during that read does not lose the file between.
+func TestTailExport_ReadsWhatARenamedFileGotAfterItsLastRead(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tetragon.log")
+	writeFile(t, path, "history\n")
+	opened := make(chan struct{}, 8)
+	var rotations atomic.Int32
+	mapper, sink := startTail(t, path, func(r io.Reader) io.Reader {
+		opened <- struct{}{}
+		return &eofReader{r: r, atEOF: func() {
+			left := rotations.Load()
+			if left == 0 {
+				return
+			}
+			appendLine(t, path, fmt.Sprintf("late-%d\n", left))
+			if err := os.Rename(path, fmt.Sprintf("%s.%d", path, left)); err != nil {
+				t.Error(err)
+			}
+			writeFile(t, path, "new\n")
+			rotations.Add(-1)
+		}}
+	})
+	<-opened
+	appendLine(t, path, "one\n")
+	waitLines(t, mapper, "one")
+	rotations.Store(2)
+	waitLines(t, mapper, "one,late-2,new,late-1,new")
+	if got := sink.droppedCount(); got != 0 {
+		t.Errorf("dropped = %d, want 0", got)
+	}
+}
+
+// A file that took the export's name and lost it again, with none in its place yet, is read all the same.
+func TestTailExport_ReadsAFileRenamedAwayWithNoneInItsPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	writeFile(t, path, "history\n")
+	opened := make(chan struct{}, 8)
+	var renames atomic.Int32
+	mapper, sink := startTail(t, path, func(r io.Reader) io.Reader {
+		opened <- struct{}{}
+		return &eofReader{r: r, atEOF: func() {
+			switch renames.Add(-1) {
+			case 1: // the read that finds the end of the first file
+				if err := os.Rename(path, path+".1"); err != nil {
+					t.Error(err)
+				}
+				writeFile(t, path, "new\n")
+			case 0: // its last read
+				if err := os.Rename(path, path+".2"); err != nil {
+					t.Error(err)
+				}
+			}
+		}}
+	})
+	<-opened
+	appendLine(t, path, "one\n")
+	waitLines(t, mapper, "one")
+	renames.Store(2)
+	waitLines(t, mapper, "one,new")
+	writeFile(t, path, "next\n")
+	waitLines(t, mapper, "one,new,next")
+	if got := sink.droppedCount(); got != 0 {
+		t.Errorf("dropped = %d, want 0", got)
+	}
 }
 
 // What a rotated file still held past the last read is counted; a file truncated in place is read from its start.

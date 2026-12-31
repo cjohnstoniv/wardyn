@@ -30,7 +30,7 @@ export const components = {
 
   // DELETE /api/v1/me/components/{id} -> 204. Runs already launched with it keep their record.
   async deleteMine(id: string): Promise<void> {
-    await asNoContent(await wfetch(`/me/components/${encodeURIComponent(id)}`, { method: "DELETE" }));
+    await asNoContent(await wfetch(`/me/components/${encodeURIComponent(id)}`, { method: "DELETE", asPerson: true }));
   },
 
   // GET /api/v1/components (admin): the organisation's components, whole.

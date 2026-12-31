@@ -77,9 +77,9 @@ export type ServiceField = "port" | "path" | "interval" | "failures";
 /** serviceHealthPathRE (internal/types/service.go): a request-target the supervisor can write into an HTTP request line, at most 256 characters. */
 const HEALTH_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]{0,255}$/;
 
-const inRange = (n: number | undefined, min: number, max: number): boolean => !n || (n >= min && n <= max);
+const inRange = (n: number | undefined, min: number, max: number): boolean => !n || (Number.isInteger(n) && n >= min && n <= max);
 
-/** Which fields are out of range. The health fields count only while a port is named; 0 or empty is the server's default. */
+/** Which fields are out of range or not whole numbers. The health fields count only while a port is named; 0 or empty is the server's default. */
 export function serviceProblems(s: RunService | undefined): Partial<Record<ServiceField, true>> {
   if (!s) return {};
   const out: Partial<Record<ServiceField, true>> = {};

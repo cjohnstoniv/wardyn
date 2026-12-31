@@ -27,14 +27,14 @@ import { NR_RUN } from "../../../wardyn/copy/new-run/run";
 import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
 import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { AdoLaunchNote, AdoOwnTokenNote, adoLaunchNoteKind } from "../../../wardyn/ado-run-token-line";
-import { scheduleDaysAhead, scheduledRuns, startInstant, startWire, whenText, zoneWeekday, type StartProblem } from "../../../../lib/schedule";
+import { scheduledRuns, startInstant, startWire, whenText, zoneWeekday } from "../../../../lib/schedule";
 import { useOwnTokenRows } from "../../../../lib/hooks/use-own-token-rows";
 import { useModelAccessDoor, useShellSetupStatus } from "../../../wardyn/model-access-context";
 import { PolicyRemedy } from "../../../wardyn/policy-remedy";
 import { useAdoLaunchDoor } from "../checks/use-ado-launch-door";
 import { rememberedPreset } from "../steps/tools/use-wall-presets";
 import { intentToWire } from "../draft/intent-to-wire";
-import { launchStart, repeatLine, repeatWeekday, startHeld, startHeldText } from "../draft/launch-start";
+import { launchStart, repeatLine, repeatWeekday, startHeld, startHeldText, startProblemText } from "../draft/launch-start";
 import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
 import type { NewRunLocation } from "../draft/new-run-url";
 import type { RunIntent } from "../draft/run-intent";
@@ -46,9 +46,7 @@ import { RefusalFixButtons } from "../review/refusal-fix-buttons";
 import { cpuNumber, resolvedLifetime, resolvedLifetimeText } from "../review/format";
 import type { ReviewPreflight } from "../review/review-seams";
 import { AdoLaunchDialog } from "./ado-launch-dialog";
-import { useLaunchRun, type PendingLaunch } from "./use-launch-run";
-
-const startProblemText = (): Record<StartProblem, string> => ({ missing: NR_RUN.START_MISSING, clock: NR_RUN.START_CLOCK, past: NR_RUN.START_PAST, far: NR_RUN.START_FAR(scheduleDaysAhead()) });
+import { unchangedSince, useLaunchRun, type PendingLaunch } from "./use-launch-run";
 
 // Only the manual check runs here: nothing is asked again while the person types.
 const MANUAL_ONLY = { local: false, backendArm: false, modelArm: false };
@@ -72,10 +70,10 @@ export function summaryLine(pre: ReviewPreflight, intent: RunIntent): string {
 export interface NameRunDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The create answered 2xx: the caller moves to the Launched screen. */
-  onCreated: (created: CreateRunResult) => void;
+  /** The create answered 2xx: the caller moves to the Launched screen. `edited`: the draft changed after Launch was pressed. */
+  onCreated: (created: CreateRunResult, edited: boolean) => void;
   /** A repeating start made its schedule: the caller moves to the Schedules screen. */
-  onScheduled?: () => void;
+  onScheduled?: (edited: boolean) => void;
   /** The create in flight, held by the dialog's owner so that closing and reopening cannot start a second. */
   pending?: PendingLaunch;
   /** Moves to a step, as a refusal's fix does (Choose another runner); a fix that goes somewhere closes the dialog first. */
@@ -117,12 +115,15 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
     autoCheck: MANUAL_ONLY,
     doorOpen: false,
     adoDoorOpen: false,
+    // A dialog left open asks again, so "Checked just now" and a refusal that holds Launch stay true.
+    recheckOnExpiry: true,
   });
   const check = checks.preflight;
-  // Opening the dialog is the one question; the answer on Review is never reused.
+  // Opening the dialog asks, and so does a change of the request under it (Review can drop a refused choice); the
+  // answer on Review is never reused.
   React.useEffect(() => {
     void check();
-  }, [check]);
+  }, [check, checks.generation]);
   // The Azure DevOps door, from its own dialog or from the note under a refusal: once it is done, ask again.
   const adoBusy = adoDoor.dialog.open || adoDoor.dialog.connecting;
   const wasAdoBusy = React.useRef(false);
@@ -145,6 +146,13 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
   const held = startHeld(draft, on);
   const repeat = start?.choice.repeat;
   const startAt = start && !start.problem && !repeat ? startInstant(start.choice) : null;
+  // A start a few seconds out passes while the dialog is open: draw again then, so its line and Launch say so.
+  const [, redraw] = React.useState(0);
+  React.useEffect(() => {
+    if (startAt === null) return;
+    const timeout = setTimeout(() => redraw((n) => n + 1), Math.max(0, startAt - Date.now()) + 1);
+    return () => clearTimeout(timeout);
+  }, [startAt]);
   const serverFirst = moved && moved.key === startKey ? moved.first : undefined;
   const serverWeekday = start && serverFirst !== undefined ? zoneWeekday(serverFirst, start.choice.zone) : undefined;
   const repeats = start && !start.problem && repeat ? repeatLine(start.choice, now, serverFirst) : null;
@@ -178,11 +186,16 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
     }
     void modelDoor.refresh();
   };
-  const create = useLaunchRun(identity, onCreated, refused, pending);
+  // The draft the request was made from: an answer that comes after an edit must not clear it.
+  const sent = React.useRef(draft);
+  const edited = () => !!pending && !(pending.draft.current && unchangedSince(pending.draft.current, sent.current));
+  const create = useLaunchRun(identity, (created) => onCreated(created, edited()), refused, pending);
 
   const pre = checks.preflightIsCurrent ? (checks.preflightResult as ReviewPreflight | null) : null;
   const answered = pre !== null;
-  const checking = checks.preflighting || (!answered && checks.preflightError === null && !checks.preflightNotChecked);
+  // A recheck of an answer or a refusal already on screen changes nothing until it lands: Launch keeps its focus and
+  // the refusal is not announced again.
+  const checking = !answered && checks.preflightError === null && (checks.preflighting || !checks.preflightNotChecked);
   const sentence = create.refusal ?? (checking ? null : checks.preflightError);
   // The note for a launch the token refused. When the server's sentence is the note's own, it is said once.
   const adoNote = create.refusal && adoDoor.refusal ? adoLaunchNoteKind(adoAccess, adoDoor.refusal) : null;
@@ -209,11 +222,14 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
         onSubmit={(e) => {
           e.preventDefault();
           if (!canLaunch) return;
+          // The clock may have passed the start since the last draw.
+          if (launchStart(draft, on, Date.now())?.problem) return redraw((n) => n + 1);
+          sent.current = draft;
           const session = draft.origin.kind === "assistant" ? draft.origin.assistantSession : undefined;
           if (start && repeat) {
             // A repeating start is a schedule: the create request goes in it, with no start time of its own.
             const request = intentToWire(draft.intent, { title: title.trim(), description: description.trim() }).body;
-            void create.schedule({ name: title.trim(), every: repeat, ...(weekday === undefined ? {} : { weekday }), time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(), session);
+            void create.schedule({ name: title.trim(), every: repeat, ...(weekday === undefined ? {} : { weekday }), time: start.choice.time, time_zone: start.choice.zone, request }, () => onScheduled?.(edited()), session);
             return;
           }
           void create.launch(intentToWire(draft.intent, { title: title.trim(), description: description.trim(), start: start && startWire(start.choice) }).body, session);
@@ -252,7 +268,7 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
         {/* The dialog has no start fields, so its start line and held row appear unasked: polite, never an alert. */}
         {start && (
           <p id="name-run-start" role="status" className={start.problem ? "text-sm text-danger" : "text-sm"}>
-            {start.problem ? (repeat ? RUN_SCHEDULE.REPEAT_MISSING : startProblemText()[start.problem]) : <strong>{repeats ?? NR_RUN.STARTS(whenText(startAt ?? 0, start.choice.zone))}</strong>}
+            {start.problem ? startProblemText(start.problem, repeat) : <strong>{repeats ?? NR_RUN.STARTS(whenText(startAt ?? 0, start.choice.zone))}</strong>}
           </p>
         )}
         {held && (
@@ -291,6 +307,7 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick
           )}
           {!checking && !answered && checks.preflightError !== null && (
             <Button type="button" variant="outline" size="sm" className="w-fit" onClick={() => void check()}>
+              <Loader2 className={checks.preflighting ? "size-4 animate-spin" : "hidden"} />
               {NR_REVIEW.CHECK_AGAIN}
             </Button>
           )}

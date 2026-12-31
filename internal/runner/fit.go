@@ -68,8 +68,9 @@ type QuotaAxis struct {
 }
 
 // NodeShortfall is the largest pod request no allowed node can hold: a pod's CPU in
-// millicores and memory in bytes.
+// millicores, and memory and ephemeral storage in bytes (0 when it asks for none).
 type NodeShortfall struct {
-	CPUMillis   int64
-	MemoryBytes int64
+	CPUMillis    int64
+	MemoryBytes  int64
+	StorageBytes int64
 }

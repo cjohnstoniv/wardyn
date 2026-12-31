@@ -137,6 +137,18 @@ func (b *modelBudget) charge(vendor string, u modelusage.Usage) {
 	}
 }
 
+// raiseSpent raises what the run has spent to total, the tokens the control plane has recorded for the run. It never
+// lowers it: this proxy may have charged answers the control plane has not stored yet. The two are never added, since
+// total includes this proxy's own stored answers.
+func (b *modelBudget) raiseSpent(total int64) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.spent = max(b.spent, total)
+}
+
 // budgetLane is the forwarding lane a model call arrives on.
 type budgetLane int
 

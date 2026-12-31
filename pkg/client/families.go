@@ -87,8 +87,10 @@ func (c *Client) GetWorkspace(ctx context.Context, id uuid.UUID) (types.Workspac
 	return out, err
 }
 
-// CreateWorkspace onboards a new workspace (status pending_scan). Returns the
-// created row (201); 400 on an invalid body/source.
+// CreateWorkspace onboards a new workspace. Returns the created row (201); 400
+// on an invalid body/source. Creation scans nothing: the row is returned
+// scanned, and later reads derive status from the attached sources, the least
+// ready one winning, so a scratch-only workspace stays scanned.
 func (c *Client) CreateWorkspace(ctx context.Context, req WorkspaceRequest) (types.Workspace, error) {
 	var out types.Workspace
 	err := c.do(ctx, http.MethodPost, "/api/v1/workspaces", req, &out)
@@ -208,7 +210,8 @@ func (c *Client) ScanSource(ctx context.Context, id uuid.UUID) (json.RawMessage,
 // attaching workspaces; force detaches them first — those workspaces just stop
 // mounting this source, and their next runs succeed without it (there is no
 // loud failure at run time: the mount gate has nothing to check for a source
-// that used to be there). detachedFrom names whichever workspaces the delete
+// that used to be there). Force is refused (409), detaching nothing, when a
+// workspace would be left with no source. detachedFrom names whichever workspaces the delete
 // actually detached (empty when the source wasn't attached to any), the only
 // visibility into what changed. DELETE /api/v1/sources/{id}[?force=1].
 func (c *Client) DeleteSource(ctx context.Context, id uuid.UUID, force bool) (detachedFrom []string, err error) {
@@ -725,6 +728,9 @@ type DriveRequest struct {
 	AltBackend  DriveBackend `json:"alt_backend,omitempty"`
 	AltHostRoot string       `json:"alt_host_root,omitempty"`
 	AltRunnerID *uuid.UUID   `json:"alt_runner_id,omitempty"`
+	// ExpectedUpdatedAt is the drive's updated_at as the caller reviewed it, sent on a PUT. A PUT naming one is
+	// refused (409 user_drive_stale) when the drive was saved or deleted since; unset, it is not compared.
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
 }
 
 // DriveGrantRequest is the POST /drives/grants body — one allocation of a

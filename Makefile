@@ -1995,7 +1995,7 @@ setup: ## One-command Wardyn: containerized (default) or host; builds, ups, open
 # Stop the background host-mode wardynd started by `make setup`.
 # (Team/compose mode is stopped with `make compose-down`.)
 stop-host: ## Stop the host-mode wardynd started by make setup (pidfile under ~/.wardyn)
-	@./scripts/stop-host.sh "$(CURDIR)"
+	@./scripts/stop-host.sh "$(CURDIR)" $(STOP_HOST_PID)
 
 # Deliberate clean slate: `make compose-down` KEEPS the named volumes (runs +
 # append-only audit + recordings survive by design); `make reset` wipes them and

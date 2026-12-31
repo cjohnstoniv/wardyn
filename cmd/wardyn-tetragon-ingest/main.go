@@ -417,6 +417,8 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 		// forever (F158): no line anywhere named the bad path while heartbeats
 		// and the stats loop kept printing as if the sensor were healthy.
 		openFailStreak int
+		// drained: the renamed-away file has had its last read.
+		drained bool
 	)
 	// The first open skips to the end, so an existing large historical log is not replayed on startup. The
 	// bytes it skips are counted (sink.skipped): some may have been written while no sensor was reading.
@@ -427,15 +429,7 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 				fromStart = true // a file made after this start holds no history to skip
 			}
 			openFailStreak++
-			// First failure and then every 30th (~30s at the 1s retry interval)
-			// so a persistently bad path stays visible without spamming the log.
-			if openFailStreak == 1 || openFailStreak%30 == 0 {
-				slog.WarnContext(ctx, "wardyn-tetragon-ingest: cannot open export file — sensor is blind until this clears",
-					slog.String("path", path),
-					slog.Any("err", err),
-					slog.Int("consecutive_failures", openFailStreak),
-				)
-			}
+			logOpenFailure(ctx, path, err, openFailStreak)
 			return false
 		}
 		if openFailStreak > 0 {
@@ -452,21 +446,19 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 				r.unread += int64(len(pending))
 				pending, resyncing = pending[:0], false
 			}
-			if r.unread > 0 || r.sizeErr != nil {
-				sink.skipped.Add(uint64(r.unread))
-				sink.dropped.Add(1) // one loss, of an unknown number of events
-				slog.WarnContext(ctx, "wardyn-tetragon-ingest: left part of the export unread; kernel events may be missing",
-					slog.String("path", path), slog.Int64("bytes", r.unread), slog.Any("size_err", r.sizeErr))
-			}
+			countUnread(ctx, path, r, sink)
 			_ = place.f.Close()
 		}
-		place = next
+		place, drained = next, false
 		slog.InfoContext(ctx, "wardyn-tetragon-ingest: opened export", slog.String("path", path), slog.Int64("offset", r.at))
 		return true
 	}
 	defer func() {
 		if place.f != nil {
 			_ = place.f.Close()
+		}
+		if place.successor != nil {
+			_ = place.successor.Close()
 		}
 	}()
 
@@ -486,8 +478,22 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 			continue
 		}
 		if err == io.EOF {
+			// The renamed file is read to its end, and the one that took its name is open: that is next, wherever
+			// the path leads by now.
+			if place.successor != nil {
+				reopen, resume = true, false
+				continue
+			}
 			// Rotated or truncated: the new file is read from its start, however late it appears.
-			if rotated(place.opened, place.pos, path) {
+			if next, is := rotated(place.opened, place.pos, path); is {
+				// Kept open from here: by the end of the read below the path can name the file after this one.
+				place.successor = next
+				// A renamed file may have been written to since the read above, so it is read to its end once
+				// more. One truncated in place no longer holds what was read, and is not.
+				if same, herr := place.holds(place.f); !drained && same && herr == nil {
+					drained = true
+					continue
+				}
 				reopen, resume = true, false
 				continue
 			}
@@ -514,6 +520,28 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 				return
 			}
 		}
+	}
+}
+
+// logOpenFailure logs the first failure to open the export and then every 30th (~30s at the 1s retry interval), so a
+// persistently bad path stays visible without spamming the log.
+func logOpenFailure(ctx context.Context, path string, err error, streak int) {
+	if streak == 1 || streak%30 == 0 {
+		slog.WarnContext(ctx, "wardyn-tetragon-ingest: cannot open export file — sensor is blind until this clears",
+			slog.String("path", path),
+			slog.Any("err", err),
+			slog.Int("consecutive_failures", streak),
+		)
+	}
+}
+
+// countUnread counts and logs what the tail left unread in the file it is leaving, if anything.
+func countUnread(ctx context.Context, path string, r resumption, sink *eventSink) {
+	if r.unread > 0 || r.sizeErr != nil {
+		sink.skipped.Add(uint64(r.unread))
+		sink.dropped.Add(1) // one loss, of an unknown number of events
+		slog.WarnContext(ctx, "wardyn-tetragon-ingest: left part of the export unread; kernel events may be missing",
+			slog.String("path", path), slog.Int64("bytes", r.unread), slog.Any("size_err", r.sizeErr))
 	}
 }
 
@@ -551,6 +579,9 @@ type exportPlace struct {
 	// again has other bytes there.
 	last      []byte
 	readFails int // read errors at pos since the last byte read
+	// successor is the file the path led to when f was found rotated, open while f is read to its end; nil when
+	// there is none or it could not be opened.
+	successor *os.File
 }
 
 // resumption says where the next place starts: on from the old one (keep), or at another offset, with unread bytes
@@ -586,11 +617,14 @@ func (p *exportPlace) holds(f *os.File) (bool, error) {
 }
 
 // reopen opens the export now at path and answers the place to read it from. resume says it is after a read error.
-// With no file open yet, that is the file's end unless fromStart.
+// With no file open yet, that is the file's end unless fromStart. A successor already open is taken before the path.
 func (p *exportPlace) reopen(path string, resume, fromStart bool) (next exportPlace, r resumption, err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return next, r, err
+	f := p.successor
+	p.successor = nil
+	if f == nil {
+		if f, err = os.Open(path); err != nil {
+			return next, r, err
+		}
 	}
 	defer func() {
 		if err != nil {
@@ -686,12 +720,24 @@ func processLine(line []byte, mapper mapLiner, sink *eventSink) {
 // old check would keep polling the orphaned, no-longer-written old inode
 // forever while new data piles up under the same path. Comparing inode
 // numbers (stable across a rename) catches that case too.
-func rotated(opened os.FileInfo, pos int64, path string) bool {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return false // file gone momentarily; keep our handle and retry
+// next is the file that was judged, open, so a rename right after cannot put another in its place; nil when it could
+// not be opened, and it is then judged by its name.
+func rotated(opened os.FileInfo, pos int64, path string) (next *os.File, is bool) {
+	var fi os.FileInfo
+	next, err := os.Open(path)
+	if err == nil {
+		fi, err = next.Stat()
+	} else {
+		fi, err = os.Stat(path)
 	}
-	return fi.Size() < pos || inode(fi) != inode(opened)
+	// On an error the file is gone momentarily; keep our handle and retry.
+	if err == nil && (fi.Size() < pos || inode(fi) != inode(opened)) {
+		return next, true
+	}
+	if next != nil {
+		_ = next.Close()
+	}
+	return nil, false
 }
 
 // inode extracts the inode number from a os.Stat/os.File.Stat result. Returns

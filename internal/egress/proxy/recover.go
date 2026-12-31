@@ -23,7 +23,8 @@ const (
 // the request shape of renewToken: a recovered run gets a fresh token and its expiry, and an ask whose answer was lost
 // gets the same token again. Any non-200 is a *renewStatusError.
 func recoverToken(ctx context.Context, base, token, recoveryKey string, client *http.Client) (string, time.Time, error) {
-	return tokenDoor(ctx, base, "/api/v1/internal/token/recover", token, recoveryKey, client)
+	tok, exp, _, err := tokenDoor(ctx, base, "/api/v1/internal/token/recover", token, recoveryKey, client)
+	return tok, exp, err
 }
 
 // uniformJitter is a uniform duration in [-d, d].

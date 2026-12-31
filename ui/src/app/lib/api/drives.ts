@@ -204,6 +204,8 @@ export interface UserDriveInput {
   alt_backend?: "host_path";
   alt_host_root?: string;
   alt_runner_id?: string;
+  // PUT only: the version a confirmed move's warning was shown for; a drive saved since answers 409 user_drive_stale.
+  expected_updated_at?: string;
 }
 
 // userDriveGrantRequest. `enabled`, `writable_override` and `home_override` are

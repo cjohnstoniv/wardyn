@@ -497,6 +497,7 @@ func startRunTokenRenewer(out *Server, p *Proxy, ts *tokenSource, cfg *Config, c
 		p.lapse.onPause = logGatePause
 	}
 	gate := p.lapse
+	ts.budget = p.budget
 	rctx, cancel := context.WithCancel(context.Background())
 	out.renewStop = cancel
 	out.renewStopped = make(chan struct{})

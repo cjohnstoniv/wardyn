@@ -8,7 +8,7 @@
 #   scripts/build-desktop-package.sh [--version X.Y.Z] [--out DIR] [--rpm]
 #
 # 🔴 THE PAYLOAD IS BUILT FROM A CLEAN GIT TREE, NEVER BY COPYING THE WORKING
-# DIRECTORY. deploy/compose/.env is a real file on a maintainer's box — 0600,
+# DIRECTORY. The scripts, the CLI and the version all come from one commit. deploy/compose/.env is a real file on a maintainer's box — 0600,
 # gitignored, carrying a LIVE WARDYN_AGE_KEY. "Copy the compose dir" copies it;
 # packaging tools normalize modes; and then the maintainer's age identity lands
 # on every managed laptop, making every device's secret store decryptable by
@@ -44,18 +44,23 @@ while [ $# -gt 0 ]; do
     *) echo "usage: $0 [--version X.Y.Z] [--out DIR] [--rpm]" >&2; exit 1 ;;
   esac
 done
-[ -n "$VERSION" ] || VERSION="$(sed -n 's/.*Version = "\([^"]*\)".*/\1/p' internal/version/version.go | head -1)"
-[ -n "$VERSION" ] || { echo "could not resolve a version; pass --version" >&2; exit 1; }
-
 PKG="wardyn-desktop"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
+# Read once, so a commit made during the build cannot mix two trees.
+COMMIT="$(git rev-parse HEAD)"
+SRC="${STAGE}/src"
+mkdir -p "${SRC}"
+git archive "${COMMIT}" | tar -x -C "${SRC}"
+[ -n "$VERSION" ] || VERSION="$(sed -n 's/.*Version = "\([^"]*\)".*/\1/p' "${SRC}/internal/version/version.go" | head -1)"
+[ -n "$VERSION" ] || { echo "could not resolve a version; pass --version" >&2; exit 1; }
+
 PAYLOAD="${STAGE}/root"
 PREFIX="${PAYLOAD}/usr/local/lib/wardyn"
 mkdir -p "${PREFIX}" "${PAYLOAD}/usr/local/bin" "${OUT}"
 
 echo "==> Exporting a CLEAN tree at HEAD (never the working directory)"
-git archive HEAD deploy/desktop deploy/compose scripts/lib/common.sh | tar -x -C "${PREFIX}"
+git archive "${COMMIT}" deploy/desktop deploy/compose scripts/lib/common.sh | tar -x -C "${PREFIX}"
 
 # ── the assertion that makes the guarantee checkable ───────────────────────
 # `-name '.env'` explicitly: a bare `*.env` shell glob does NOT match a file
@@ -97,8 +102,11 @@ case "${GOARCH_PKG}" in
   *) echo "unsupported GOARCH ${GOARCH_PKG} for packaging" >&2; exit 1 ;;
 esac
 
-echo "==> Building the wardyn CLI (${GOARCH_PKG})"
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "${PAYLOAD}/usr/local/bin/wardyn" ./cmd/wardyn
+echo "==> Building the wardyn CLI (linux/${GOARCH_PKG})"
+# The exported tree has no .git, so the commit is stamped here.
+(cd "${SRC}" && GOOS=linux CGO_ENABLED=0 go build -trimpath \
+  -ldflags "-s -w -X github.com/cjohnstoniv/wardyn/internal/version.buildRevision=${COMMIT}" \
+  -o "${PAYLOAD}/usr/local/bin/wardyn" ./cmd/wardyn)
 chmod 0755 "${PAYLOAD}/usr/local/bin/wardyn"
 chmod 0755 "${PREFIX}/deploy/desktop/"*.sh
 
@@ -112,9 +120,11 @@ echo "==> ${TARBALL}"
 # ── .deb ───────────────────────────────────────────────────────────────────
 if command -v dpkg-deb >/dev/null 2>&1; then
 mkdir -p "${PAYLOAD}/DEBIAN"
+# '~' sorts before the final release in dpkg; '-' would sort a candidate after it.
+DEBVER="${VERSION//-/\~}"
 cat > "${PAYLOAD}/DEBIAN/control" <<CONTROL
 Package: ${PKG}
-Version: ${VERSION}
+Version: ${DEBVER}
 Section: devel
 Priority: optional
 Architecture: ${GOARCH_PKG}

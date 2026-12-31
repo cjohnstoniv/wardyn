@@ -93,6 +93,18 @@ func TestListGovernanceRequestsReadsEveryPage(t *testing.T) {
 	}
 }
 
+// TestListGovernanceRequestsSaysOlderOnesMayBeMissing: whichever page says so, and with no request at all.
+func TestListGovernanceRequestsSaysOlderOnesMayBeMissing(t *testing.T) {
+	for _, total := range []int{0, 1} {
+		c, _ := pagedServer(t, "requests", total, func(i int) any { return map[string]any{"id": rowID(i)} },
+			map[string]any{"recent_truncated": true})
+		list, err := c.ListGovernanceRequests(context.Background())
+		if err != nil || len(list.Requests) != total || !list.RecentTruncated {
+			t.Errorf("of %d requests: %d read, truncated %v, err %v; want all and true", total, len(list.Requests), list.RecentTruncated, err)
+		}
+	}
+}
+
 // TestListTemplatesRefusesAPageThatSaysMoreAndHoldsNothing: a server that keeps saying another page follows
 // while sending none cannot loop the reader.
 func TestListTemplatesRefusesAPageThatSaysMoreAndHoldsNothing(t *testing.T) {

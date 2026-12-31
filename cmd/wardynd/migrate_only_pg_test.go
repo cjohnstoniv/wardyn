@@ -249,15 +249,15 @@ func TestMigrateOnly_HoldsTheLockWhileItRuns(t *testing.T) {
 	}
 	defer s.close()
 
-	// A wardynd booting now fails claimSingleInstance. Its pool is a second connection, which is what
-	// a real boot is; the lock is what refuses it.
+	// The single-instance claim a non-HA boot makes after its own migration is refused while the lock is held.
+	// The boot's migration, and its wait for the migration lock, are not run here.
 	boot, err := db.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect boot pool: %v", err)
 	}
 	defer boot.Close()
 	if _, err := claimSingleInstance(ctx, boot, false); err == nil {
-		t.Fatal("a wardynd booted while -migrate-only holds the single-instance lock")
+		t.Fatal("the single-instance lock was claimed while -migrate-only holds it")
 	}
 
 	// A second -migrate-only is refused with the refusal code, naming the holder.
@@ -268,6 +268,35 @@ func TestMigrateOnly_HoldsTheLockWhileItRuns(t *testing.T) {
 	if err := db.MigrateConn(ctx, s.conn); err != nil {
 		t.Fatalf("migrate on the held connection: %v", err)
 	}
+}
+
+// A DSN that asks for pool minimums (the Deployment's own, reused by the job) does not make the mode refuse
+// its own connections, and a real second client is still refused.
+func TestMigrateOnly_PoolMinimumsInTheDSNAreNotOtherClients(t *testing.T) {
+	dsn := emptyDatabase(t)
+	ctx := context.Background()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	q := u.Query()
+	q.Set("pool_min_conns", "2")
+	q.Set("pool_min_idle_conns", "2")
+	u.RawQuery = q.Encode()
+
+	s, err := acquireMigrateOnly(ctx, u.String(), 30*time.Second)
+	if err != nil {
+		t.Fatalf("acquire on an idle database: %v", err)
+	}
+	s.close()
+
+	other, err := db.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect the second client: %v", err)
+	}
+	defer other.Close()
+	_, err = acquireMigrateOnly(ctx, u.String(), 30*time.Second)
+	requireExit(t, err, exitMigrateRefused, "other client connection")
 }
 
 func TestMigrateOnly_AFailedMigrationExitsWithTheFailureCode(t *testing.T) {

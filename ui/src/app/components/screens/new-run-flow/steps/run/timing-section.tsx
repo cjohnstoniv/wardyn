@@ -11,14 +11,13 @@ import { RadioCard, RadioCardGroup } from "../../../../wardyn/radio-card";
 import { NR_RUN } from "../../../../wardyn/copy/new-run/run";
 import { useShellSetupStatus } from "../../../../wardyn/model-access-context";
 import { RUN_SCHEDULE } from "../../../../wardyn/copy/run-schedules";
-import { emptyStart, firstRepeatStart, repeatProblem, scheduleDaysAhead, scheduledRuns, startInstant, startProblem, todayDate, weekdayName, whenText, zoneOptions, zoneWeekday, type ScheduleEvery, type StartChoice, type StartProblem } from "../../../../../lib/schedule";
-import { heldStart, repeatLine, startHeldText } from "../../draft/launch-start";
+import { emptyStart, firstRepeatStart, repeatProblem, scheduleDaysAhead, scheduledRuns, startInstant, startProblem, todayDate, weekdayName, whenText, zoneOptions, zoneWeekday, type ScheduleEvery, type StartChoice } from "../../../../../lib/schedule";
+import { heldStart, repeatLine, startHeldText, startProblemText } from "../../draft/launch-start";
 import { QuestionBlock } from "./question-block";
 
 const SELECT_CLASS =
   "border-input bg-input-background dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring h-9 w-full rounded-md border px-3 text-base outline-none focus-visible:ring-[3px] md:text-sm";
 
-const PROBLEM_TEXT = (): Record<StartProblem, string> => ({ missing: NR_RUN.START_MISSING, clock: NR_RUN.START_CLOCK, past: NR_RUN.START_PAST, far: NR_RUN.START_FAR(scheduleDaysAhead()) });
 
 // The Repeat select's value for a one-time start.
 const NO_REPEAT = "none";
@@ -146,7 +145,7 @@ export function TimingSection({ schedule, onSchedule }: { schedule: StartChoice 
             </div>
           )}
           {/* An alert only after the person typed; values they come back to are told politely. */}
-          {told && problem && <p id={errorId} role={touched ? "alert" : "status"} className="text-sm text-danger">{repeat ? RUN_SCHEDULE.REPEAT_MISSING : PROBLEM_TEXT()[problem]}</p>}
+          {told && problem && <p id={errorId} role={touched ? "alert" : "status"} className="text-sm text-danger">{startProblemText(problem, schedule?.repeat)}</p>}
           {at !== null && <p role="status" className="text-sm"><strong>{NR_RUN.STARTS(whenText(at, schedule.zone))}</strong></p>}
           {repeats !== null && <p role="status" className="text-sm"><strong>{repeats}</strong></p>}
           <p id={helpId} className="text-xs text-muted-foreground">{repeat ? RUN_SCHEDULE.REPEAT_HELP : NR_RUN.START_HELP(scheduleDaysAhead())}</p>

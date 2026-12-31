@@ -257,8 +257,13 @@ func extraService(ns string, spec runner.SandboxSpec, e indexedExtra) *corev1.Se
 func extraServiceOurs(got, svc *corev1.Service, runID uuid.UUID) bool {
 	return got.Spec.Type == corev1.ServiceTypeClusterIP && len(got.Spec.Selector) == 0 && len(got.Spec.ExternalIPs) == 0 &&
 		got.Spec.ClusterIP != "" && got.Spec.ClusterIP != corev1.ClusterIPNone &&
-		got.Labels[labelManaged] == "true" && got.Labels[labelRun] == runID.String() && got.Labels[labelComponent] == componentExtra &&
+		extraServiceLabelled(got, runID) &&
 		apiequality.Semantic.DeepEqual(got.Spec.Ports, svc.Spec.Ports)
+}
+
+// extraServiceLabelled reports whether got is labelled as Wardyn's extra object of the run.
+func extraServiceLabelled(got *corev1.Service, runID uuid.UUID) bool {
+	return got.Labels[labelManaged] == "true" && got.Labels[labelRun] == runID.String() && got.Labels[labelComponent] == componentExtra
 }
 
 // ensureExtraService creates svc, or reuses the Service of its name when that one is ours (a second reserve keeps
@@ -303,25 +308,29 @@ func (d *Driver) runHasExtras(ctx context.Context, ns string, runID uuid.UUID) b
 	return len(list.Items) > 0
 }
 
-// deleteExtraServices deletes the run's extra Services by name, for every index. Their slices go with the run's.
-// A refusal is handled as deleteMCPServices handles it: with keep off, a 403 is logged and teardown goes on only
-// when the Service then reads as gone.
+// deleteExtraServices deletes the run's extra Services, for every index. Each is read first and deleted by its UID
+// only when it is labelled as this run's: a Service Reserve refused, or one put in the run's place, stays. Their
+// slices go with the run's.
 func (d *Driver) deleteExtraServices(ctx context.Context, ns string, runID uuid.UUID) error {
 	services := d.clientset.CoreV1().Services(ns)
 	for i := range extraServiceMax {
 		name := extraSvcName(runID, i)
-		err := services.Delete(ctx, name, metav1.DeleteOptions{})
-		if err == nil || isNotFound(err) {
+		got, err := services.Get(ctx, name, metav1.GetOptions{})
+		if isNotFound(err) {
 			continue
 		}
-		if !d.keepOn() && apierrors.IsForbidden(err) {
-			if _, gerr := services.Get(ctx, name, metav1.GetOptions{}); isNotFound(gerr) {
-				slog.Warn("wardynd: k8s substrate: teardown could not delete an extra container's Service: the runs Role lacks the per-run Service verbs",
-					slog.String("namespace", ns), slog.String("service", name), slog.String("error", err.Error()))
-				continue
-			}
+		if err != nil {
+			return fmt.Errorf("read the extra container's Service %s: %w", name, err)
 		}
-		return fmt.Errorf("delete the extra container's Service %s: %w", name, err)
+		if !extraServiceLabelled(got, runID) {
+			slog.Warn("wardynd: k8s substrate: teardown left a Service that is not this run's under an extra container's name",
+				slog.String("namespace", ns), slog.String("service", name))
+			continue
+		}
+		err = services.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &got.UID}})
+		if err != nil && !isNotFound(err) {
+			return fmt.Errorf("delete the extra container's Service %s: %w", name, err)
+		}
 	}
 	return nil
 }

@@ -197,6 +197,43 @@ func (s *Server) encodeReseededConfig(ctx context.Context, run types.AgentRun, c
 	return encodeRevivedConfig(ctx, cfg)
 }
 
+// renewalSpentTokens is the model tokens a renewal tells run's proxy the run has spent: the sum of its stored usage
+// rows, or math.MaxInt64 when its budget is over whatever its size, because an answer could not be counted or its
+// tree of child runs has used the first run's budget. A proxy that replaced another applies it before it serves, so
+// an answer stored while the two were swapped counts. The proxy knows whether the run has a budget, so this reads no
+// stored config: a config that cannot be opened must not stop a renewal.
+func (s *Server) renewalSpentTokens(ctx context.Context, run types.AgentRun) (int64, error) {
+	us, ok := s.cfg.Store.(store.ModelUsageStore)
+	if !ok {
+		return 0, nil
+	}
+	sum, err := us.RunModelUsage(ctx, run.ID)
+	if err != nil {
+		return 0, err
+	}
+	spent := spentModelTokens(sum, math.MaxInt64)
+	rt, ok := s.cfg.Store.(store.RunTrees)
+	if !ok {
+		return spent, nil
+	}
+	rootID := run.ID
+	if run.RootRunID != nil {
+		rootID = *run.RootRunID
+	}
+	rootMax, err := rt.RunTreeRootMax(ctx, rootID)
+	if err != nil || rootMax <= 0 {
+		return spent, err
+	}
+	tokens, exhausted, err := rt.RunTreeLedger(ctx, rootID)
+	if err != nil {
+		return 0, err
+	}
+	if exhausted || tokens >= rootMax {
+		return math.MaxInt64, nil
+	}
+	return spent, nil
+}
+
 // modelBudgetUnreadMsg is the revive's refusal when the run's usage could not be read.
 const modelBudgetUnreadMsg = "The run's model usage could not be read to carry its model budget"
 

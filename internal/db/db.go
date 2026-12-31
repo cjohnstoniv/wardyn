@@ -79,6 +79,12 @@ func WithApplicationName(label string) ConnectOption {
 	}
 }
 
+// WithoutPoolMinimums drops the DSN's pool_min_conns and pool_min_idle_conns, so the pool opens a connection
+// only when one is asked for: for a caller that counts the database's other clients.
+func WithoutPoolMinimums() ConnectOption {
+	return func(cfg *pgxpool.Config) { cfg.MinConns, cfg.MinIdleConns = 0, 0 }
+}
+
 // Connect opens a pgxpool to dsn and performs a lightweight liveness check.
 // Returns the pool; caller owns Close().
 func Connect(ctx context.Context, dsn string, opts ...ConnectOption) (*pgxpool.Pool, error) {

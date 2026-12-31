@@ -250,6 +250,14 @@ export const SUMMARY = {
   on: "On",
   // Traffic checks in alert mode: a finding is audited and the request goes on.
   alertOnly: "Alerts only: nothing is refused",
+  // The detectors the policy turns on, keyed as llm_inspection names them.
+  detectors: {
+    detect_secrets: "the run's secret values",
+    detect_secret_patterns: "known secret formats",
+    detect_entropy: "random-looking strings",
+    detect_pii: "personal data",
+  },
+  looksFor: (what: string) => `Looks for: ${what}`,
   // Traffic checks on a run whose model gateway checks prompts itself (gateway_identity.inspection).
   onExcept: (providers: string) => `On, except prompts to ${providers}`,
   leftTo: (providers: string, secrets: boolean) =>
