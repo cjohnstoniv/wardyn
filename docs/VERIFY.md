@@ -224,7 +224,9 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 ## The continuous lane
 
 - Everything above is about **release** images — the ten `vX.Y.Z`-tagged images `release.yml` publishes.
-- A second lane publishes each push to `main` once CI passes on it: [`.github/workflows/publish-image.yml`](../.github/workflows/publish-image.yml) builds `wardynd` alone and pushes `ghcr.io/cjohnstoniv/wardynd:sha-<short-sha>`. It runs the version command for the two amd64 CLIs in the image, checks that every regular file copied out of each architecture's image contains the revision text, and signs that digest before the tag names it. `wardynd:latest` is not in this lane: from 0.12.3 it names the newest final release.
+- A second lane publishes each push to `main` once CI passes on it: [`.github/workflows/publish-image.yml`](../.github/workflows/publish-image.yml) builds `wardynd` alone and pushes `ghcr.io/cjohnstoniv/wardynd:sha-<short-sha>`.
+- Before the tag names a digest, that lane runs the version command of the two amd64 CLIs in the image, checks every copied-out binary for the revision text, and signs the digest.
+- `wardynd:latest` is not in this lane. From 0.12.3 it names the newest final release.
 
 Those tags are **signed but not attested**, and their signature is under a different identity:
 
