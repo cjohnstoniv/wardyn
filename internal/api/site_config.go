@@ -6,6 +6,7 @@ package api
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -696,6 +697,11 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	carryForwardUnnamedSiteConfigFields(&cfg, existing, present)
+	// Dropped, not refused, at this door: a file re-applied on every boot must keep applying.
+	if i := dropNewResidentSandbox(cfg.WorkspaceProviders, storedWorkspaceProviders(existing)); i >= 0 {
+		slog.WarnContext(r.Context(), "wardyn: site config: runner_resident_sandbox has no effect in this version and was not stored",
+			slog.Int("git_row", i))
+	}
 	if !s.admitGovernanceMaxDepth(w, r, &cfg, existing) { // under the lock, after the carry-forward
 		return
 	}

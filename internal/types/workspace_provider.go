@@ -216,8 +216,10 @@ type ADOEntraConfig struct {
 	RunnerResident bool `json:"runner_resident,omitempty"`
 	// RunnerResidentSandbox would also hand that token into the sandbox, where
 	// the agent could use it past the REST gate and capability holds. Requires
-	// RunnerResident. It is stored and listed only: no run reads it, so it has
-	// no effect in this version and the token is not put in the sandbox.
+	// RunnerResident. No run reads it, so it has no effect in this version and
+	// the token is not put in the sandbox. It can no longer be turned on; a
+	// stored true still loads. A release that starts reading it must first reset
+	// every stored value.
 	RunnerResidentSandbox bool `json:"runner_resident_sandbox,omitempty"`
 	// RunnerViaOrg allows this connection's minted tokens on runners via the organisation (via_org), an organisation's
 	// cluster runner included: the token stays in the organisation, whose engine runs the Azure DevOps gate for the

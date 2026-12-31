@@ -381,7 +381,9 @@ That has two consequences:
   - Under `WARDYN_GOVERNANCE_SECOND_HUMAN` a policy change waits for a second person.
 - **Where the token is.** The runner's proxy fetches it from the organisation over the runner's relay, as on the cluster, and renews it before expiry. It is held only in the memory of the runner's proxy, on the person's own computer, at most `pat_max_hours` (default 8): never on disk or in the keystore. Root on that computer can read it.
   - The sandbox holds only inert placeholders (`AZURE_DEVOPS_EXT_PAT` and the Azure CLI's token cache); the proxy adds the token to requests on the way out. A host that echoes request headers can return it to the sandbox ([residuals](CREDENTIALS.md#residuals)).
-  - `entra.runner_resident_sandbox` (needs `runner_resident`) has no effect in this version. It is stored and audited, and no run reads it: off or on, the sandbox sees the same placeholder and the token is not put in it.
+  - `entra.runner_resident_sandbox` has no effect in this version and can no longer be turned on: no run reads it, the sandbox sees the same placeholder and the token is not put in it.
+    - `PUT /workspace-providers` refuses a row that turns it on. `PUT /site-config` saves the row with it off, so a file applied on every boot keeps applying.
+    - A connection already stored with it on keeps loading, and saving its other settings keeps it.
   - Posture: the class has no requirement of its own. The `ado_minted_pat` row of the delivery policy, global or per `by_trust`, may carry `require_posture` with `mdm_managed`, `disk_encrypted` and `os_min` per OS. Every fetch judges it against the posture the runner reports. A runner that reports no posture fails every posture requirement. A run with a confinement floor is refused (`runner_posture_unmet`).
 - Write access is as on the cluster: read by default; `code_write` and pull requests through the capability approval.
 - **Each fetch is judged again** against the policy, the runner's owner, trust class and posture, and the opt-in. A refusal answers `delivery_runner_resident` and revokes the run's token at Azure DevOps (`drift`).

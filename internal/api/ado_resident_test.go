@@ -16,9 +16,9 @@ import (
 )
 
 // The two runner_resident opt-ins ride the existing super-admin ADO row write:
-// the sandbox opt-in needs the keystore one, an own_pat row cannot opt in, and
-// the write's audit row names the rows that did.
-func TestADOResident_SandboxOptInRequiresTheFirst(t *testing.T) {
+// an own_pat row cannot opt in, the sandbox one can no longer be turned on, and
+// the write's audit row names the rows that hold each.
+func TestADOResident_SandboxOptInCannotBeTurnedOn(t *testing.T) {
 	row := func(mutate func(*types.ADOEntraConfig)) string {
 		raw, _ := json.Marshal(entraRow(func(r *types.GitProvider) { mutate(r.Entra) }))
 		return `{"git":[` + string(raw) + `]}`
@@ -34,34 +34,46 @@ func TestADOResident_SandboxOptInRequiresTheFirst(t *testing.T) {
 			t.Fatalf("%s: PUT = %d %s written=%v, want 400 and nothing stored", name, w.Code, w.Body.String(), fake.putSeen != nil)
 		}
 	}
-	fake := &fakeProvidersStore{fakeSiteConfigStore: &fakeSiteConfigStore{}}
-	srv, audit := newProvidersHarness(t, fake)
-	w := do(t, srv, http.MethodPut, "/api/v1/workspace-providers", adminToken, row(func(c *types.ADOEntraConfig) { c.RunnerResident, c.RunnerResidentSandbox = true, true }))
-	if w.Code != http.StatusOK || fake.putSeen == nil {
-		t.Fatalf("both opt-ins: PUT = %d %s", w.Code, w.Body.String())
-	}
-	var data struct {
-		Resident []string `json:"runner_resident"`
-		Sandbox  []string `json:"runner_resident_sandbox"`
-	}
-	rows := audit.snapshot()
-	i := slices.IndexFunc(rows, func(ev types.AuditEvent) bool { return ev.Action == "workspace_provider.write" })
-	if i < 0 || json.Unmarshal(rows[i].Data, &data) != nil || !slices.Equal(data.Resident, []string{"ado"}) || !slices.Equal(data.Sandbox, []string{"ado"}) {
-		t.Fatalf("workspace_provider.write data = %+v", data)
-	}
-
-	// PUT /site-config writes the same block, so its audit row names the rows too.
-	fake = &fakeProvidersStore{fakeSiteConfigStore: &fakeSiteConfigStore{}}
-	srv, siteAudit := newProvidersHarness(t, fake)
 	both := row(func(c *types.ADOEntraConfig) { c.RunnerResident, c.RunnerResidentSandbox = true, true })
-	if w := do(t, srv, http.MethodPut, "/api/v1/site-config", adminToken, `{"workspace_providers":`+both+`}`); w.Code != http.StatusOK {
+
+	// Turning the second on is refused on the providers door and dropped on the site-config door, which a boot
+	// file re-applies; neither newly stores it.
+	fake := &fakeProvidersStore{fakeSiteConfigStore: &fakeSiteConfigStore{}}
+	srv, _ := newProvidersHarness(t, fake)
+	if w := do(t, srv, http.MethodPut, "/api/v1/workspace-providers", adminToken, both); w.Code != http.StatusBadRequest || fake.putSeen != nil ||
+		!strings.Contains(w.Body.String(), "runner_resident_sandbox") {
+		t.Fatalf("turning the sandbox choice on: PUT = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(t, srv, http.MethodPut, "/api/v1/site-config", adminToken, `{"workspace_providers":`+both+`}`); w.Code != http.StatusOK || fake.putSeen == nil {
 		t.Fatalf("site-config PUT = %d %s", w.Code, w.Body.String())
 	}
-	data.Resident, data.Sandbox = nil, nil
-	rows = siteAudit.snapshot()
-	i = slices.IndexFunc(rows, func(ev types.AuditEvent) bool { return ev.Action == "site_config.write" })
-	if i < 0 || json.Unmarshal(rows[i].Data, &data) != nil || !slices.Equal(data.Resident, []string{"ado"}) || !slices.Equal(data.Sandbox, []string{"ado"}) {
-		t.Fatalf("site_config.write data = %+v", data)
+	if e := fake.putSeen.WorkspaceProviders.Git[0].Entra; e.RunnerResidentSandbox || !e.RunnerResident {
+		t.Fatalf("site-config stored %+v, want runner_resident alone", e)
+	}
+
+	// A connection stored with it on is written back as it is, at both doors.
+	var stored types.WorkspaceProviders
+	if err := json.Unmarshal([]byte(both), &stored); err != nil {
+		t.Fatal(err)
+	}
+	for path, c := range map[string]struct{ body, action string }{
+		"/api/v1/workspace-providers": {both, "workspace_provider.write"},
+		"/api/v1/site-config":         {`{"workspace_providers":` + both + `}`, "site_config.write"},
+	} {
+		fake = &fakeProvidersStore{fakeSiteConfigStore: &fakeSiteConfigStore{cfg: types.SiteConfig{WorkspaceProviders: &stored}}}
+		srv, audit := newProvidersHarness(t, fake)
+		if w := do(t, srv, http.MethodPut, path, adminToken, c.body); w.Code != http.StatusOK || fake.putSeen == nil {
+			t.Fatalf("%s beside a stored true: PUT = %d %s", path, w.Code, w.Body.String())
+		}
+		var data struct {
+			Resident []string `json:"runner_resident"`
+			Sandbox  []string `json:"runner_resident_sandbox"`
+		}
+		rows := audit.snapshot()
+		i := slices.IndexFunc(rows, func(ev types.AuditEvent) bool { return ev.Action == c.action })
+		if i < 0 || json.Unmarshal(rows[i].Data, &data) != nil || !slices.Equal(data.Resident, []string{"ado"}) || !slices.Equal(data.Sandbox, []string{"ado"}) {
+			t.Fatalf("%s data = %+v", c.action, data)
+		}
 	}
 }
 
