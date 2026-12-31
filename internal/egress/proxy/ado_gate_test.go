@@ -521,3 +521,56 @@ func TestADOGate_IdentityPickerReadBaselineUnchanged(t *testing.T) {
 		t.Errorf("OPTIONS discovery under identity_read was refused: %s", log)
 	}
 }
+
+// A person's own token is asked for with Graph (Read) whatever the row's ceiling, because the sign-in check reads
+// Graph with it. What keeps a run holding that token away from the organisation's users and groups is this gate:
+// without identity_read, no Graph or identity route on any host that serves them is forwarded.
+func TestADOGate_OwnTokenRunIsRefusedGraph(t *testing.T) {
+	hosts := []string{adoHost, "vssps.dev.azure.com", "acme.vssps.visualstudio.com", "acme.visualstudio.com"}
+	serve := func(method, host, path string, caps ...adoscope.Capability) (*httptest.ResponseRecorder, *adoHarness) {
+		h := newADOHarness(t, caps...)
+		grants := adoGrantsByHost{}
+		for _, name := range hosts {
+			grants[name] = ADOGrant{Organization: "acme", Capabilities: caps}
+			h.p.mitmHosts[name], h.p.mitmPorts[name], h.p.mitmPlaintext[plaintextKey(name, 443)] = true, 443, true
+			h.p.inject.byHost[name] = h.p.inject.byHost[adoHost]
+		}
+		h.p.adoGrants = grants
+		req := httptest.NewRequest(method, path, nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.p.serveMITMRequest(rec, req, host, 443)
+		return rec, h
+	}
+	// The ceiling of the issue's example: project and code read.
+	caps := []adoscope.Capability{adoscope.CapProjectRead, adoscope.CapCodeRead}
+	for _, host := range hosts {
+		org := "/acme"
+		if strings.HasPrefix(host, "acme.") {
+			org = ""
+		}
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodGet, "/_apis/graph/users?api-version=7.1-preview.1"},
+			{http.MethodGet, "/_apis/graph/groups"},
+			{http.MethodGet, "/_apis/Graph/Users"},
+			{http.MethodGet, "/_apis/%67raph/users"},
+			{http.MethodGet, "/_apis/identities?searchFilter=General&filterValue=a"},
+			{http.MethodPost, "/_apis/graph/subjectquery"},
+			{http.MethodPost, "/_apis/IdentityPicker/Identities"},
+		} {
+			rec, h := serve(tc.method, host, org+tc.path, caps...)
+			if rec.Code != http.StatusForbidden || len(h.fake.Requests()) != 0 {
+				t.Errorf("%s %s%s: status %d, %d upstream requests, want a 403 and none", tc.method, host, org+tc.path, rec.Code, len(h.fake.Requests()))
+			}
+			if log := h.log(); !strings.Contains(log, `"`+ruleSourceADODenied+`"`) {
+				t.Errorf("%s %s%s: decision log does not name %s: %s", tc.method, host, org+tc.path, ruleSourceADODenied, log)
+			}
+		}
+	}
+	// The control: the same request is forwarded once the run holds identity_read, so the refusals above are the
+	// capability gate's and not a harness that serves nothing on that host.
+	rec, h := serve(http.MethodGet, "vssps.dev.azure.com", "/acme/_apis/graph/users", adoscope.CapIdentityRead)
+	if log := h.log(); rec.Code == http.StatusForbidden || !strings.Contains(log, `"decision":"allow"`) {
+		t.Errorf("with identity_read: status %d, decision log %s, want the request forwarded", rec.Code, log)
+	}
+}
