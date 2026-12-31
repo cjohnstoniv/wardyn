@@ -32,9 +32,9 @@
 #   proxy pauses at the run's outage allowance and recovers its token (a run.token.recover row) within 150 s of wardynd
 #   answering, and the run stays RUNNING with no lost_reason, no run.lost row and its agent running.
 # T5, the runner's link to the organisation cut 10 or 70 minutes: no runner sandbox is deleted; a run killed during
-#   the 10-minute cut has its sandbox gone within 60 s of reconnect; after 70 minutes, a run whose lease lapsed during
-#   the cut gets no proxy and no successful fetch back in the 120 s after reconnect; the runner is online within 60 s
-#   of reconnect.
+#   the 10-minute cut has its sandbox gone within 60 s of reconnect; after 70 minutes, an unattended run's network
+#   was paused from minute 62 of the cut (its outage allowance is 60), and it recovers within 150 s of reconnect as in
+#   T4, its fetches working again; the runner is online within 60 s of reconnect.
 # T3 and T12, Postgres stopped 70 minutes with an unattended task on the server's Docker: its agent running, a file it
 #   wrote before the stop unchanged, and the run not marked lost, its proxy recovering its token within 150 s of
 #   Postgres answering, as in T4; then revived: its live proxy is replaced by a new running container, the task
@@ -576,7 +576,7 @@ t4() {
   fi
 }
 
-# t_recovered WHAT RUN SINCE BACK: RUN, an unattended server run on the default outage terms, is held unmarked for its
+# t_recovered WHAT RUN SINCE BACK: RUN, an unattended run on the default outage terms, is held unmarked for its
 # proxy to recover (#4082, internal/api/run_outage_hold.go), not kept as lost: within 150 s of BACK, when the
 # organisation answered again (its network comes back within about two and a half minutes, docs/POLICIES.md), it has
 # a run.token.recover row since SINCE, and it is RUNNING with no lost_reason, no run.lost row and its agent running.
@@ -595,25 +595,30 @@ t_recovered() {
     fail "${what}: run ${rid} has no run.token.recover row 150 s after the organisation answered again (refusals and other rows since the outage began: ${rows:-none}; its proxy began asking to recover ${asks} time(s))"
   fi
   [[ "$(run_field "${rid}" .state)" == RUNNING && -z "$(run_field "${rid}" .lost_reason)" ]] \
-    && pass "${what}: unattended server run ${rid} RUNNING and not marked lost" \
-    || fail "${what}: unattended server run ${rid} is $(run_field "${rid}" .state) with lost_reason '$(run_field "${rid}" .lost_reason)', want RUNNING and none"
+    && pass "${what}: unattended run ${rid} RUNNING and not marked lost" \
+    || fail "${what}: unattended run ${rid} is $(run_field "${rid}" .state) with lost_reason '$(run_field "${rid}" .lost_reason)', want RUNNING and none"
   lost="$(audit_n "run_id = '${rid}' AND action = 'run.lost' AND time >= to_timestamp(${since})")"
   [[ "${lost}" == 0 ]] && pass "${what}: no run.lost row" || fail "${what}: ${lost} run.lost row(s) for run ${rid} since the outage began, want 0"
   running "wardyn-agent-${rid}" && pass "${what}: its agent container is running" || fail "${what}: its agent container is gone or stopped"
 }
 
-# t5 MINUTES RUN [KILL_RUN]: the runner's link cut for MINUTES. KILL_RUN (10 minutes) is killed during the cut. After
-# 70 minutes RUN's lease has lapsed, and it must not get its network back.
+# fetched_since RUN SINCE: RUN's own log has a successful fetch after SINCE.
+fetched_since() { local n oks c; read -r n oks c < <(fetch_after "$(fetch_log "$1")" "$2" "$(date +%s)"); [[ "${oks}" -gt 0 ]]; }
+
+# t5 MINUTES RUN [KILL_RUN]: the runner's link cut for MINUTES. KILL_RUN (10 minutes) is killed during the cut. In 70
+# minutes RUN's outage allowance (60) runs out: its proxy pauses its network, and recovers its token after reconnect.
 t5() {
-  local mins="$1" rid="$2" krun="${3:-}" code t_up t_end took ok log_r tries oks
+  local mins="$1" rid="$2" krun="${3:-}" code t_down t_up t_end took log_r tries oks covered
   step "T5: the runner's link cut ${mins} minutes"
   runner_link down || die "could not cut the runner's link (iptables)"
+  t_down="$(date +%s)"
   if [[ -n "${krun}" ]]; then
     for _ in $(seq 1 30); do sleep 1; done
     code="$(aapi "${ADMIN_TOKEN}" POST "/api/v1/runs/${krun}/kill")"
     [[ "${code}" == 200 || "${code}" == 202 ]] || fail "T5: killing run ${krun} during the cut answered ${code}: $(cat "${TMP}/resp.json")"
   fi
   wait_out $((mins * 60 - 30)) "T5 (${mins} min)" "${rid}" ${krun}
+  t_end="$(date +%s)" # the cut's end, taken while the link is still down
   runner_link up || die "could not restore the runner's link (iptables)"
   t_up="$(date +%s)"
   took="$(until_true 60 runner_online)" && pass "T5 (${mins} min): the runner was online ${took} s after reconnect" \
@@ -623,24 +628,17 @@ t5() {
       || fail "T5: run ${krun}, killed during the cut, still has its agent container 60 s after reconnect"
   fi
   if [[ "${mins}" -ge 70 ]]; then
-    ok=1
-    for _ in $(seq 1 120); do
-      running "wardyn-proxy-${rid}" && ok=""
-      sleep 1
-    done
-    [[ -n "${ok}" ]] && pass "T5 (70 min): run ${rid}, lapsed during the cut, had no proxy in the 120 s after reconnect" \
-      || fail "T5 (70 min): run ${rid}, lapsed during the cut, has a proxy again after reconnect"
-    t_end="$(date +%s)" # the window's end is fixed here, before the copy, so a slow copy cannot move it
+    t_recovered "T5 (70 min)" "${rid}" "${t_down}" "${t_up}"
+    took="$(until_true 60 fetched_since "${rid}" "${t_up}")" && pass "T5 (70 min): run ${rid}'s fetches work again after reconnect" \
+      || fail "T5 (70 min): run ${rid} has no successful fetch after reconnect"
     log_r="$(fetch_log "${rid}")"
-    read -r tries oks covered < <(fetch_after "${log_r}" "${t_up}" "${t_end}")
-    if [[ -e "${log_r}.unreadable" ]]; then
-      fail "T5 (70 min): run ${rid}'s fetch log could not be collected, so it cannot show that none succeeded"
-    elif [[ "${tries}" -lt 10 || "${covered}" -ne 1 ]]; then
-      fail "T5 (70 min): run ${rid}'s fetch log holds ${tries} attempts after reconnect (want at least 10 spanning the whole window), so it cannot show that none succeeded"
+    read -r tries oks covered < <(fetch_after "${log_r}" "$((t_down + 62 * 60))" "${t_end}")
+    if [[ "${tries}" -lt 10 || "${covered}" -ne 1 ]]; then
+      fail "T5 (70 min): run ${rid}'s fetch log holds ${tries} attempts from minute 62 of the cut to its end (want at least 10 spanning it), so it cannot show that its network was paused"
     elif [[ "${oks}" -eq 0 ]]; then
-      pass "T5 (70 min): run ${rid} made ${tries} fetch attempts across the window after reconnect and none succeeded"
+      pass "T5 (70 min): run ${rid}'s network was paused past its allowance: ${tries} fetches from minute 62 of the cut, none succeeded"
     else
-      fail "T5 (70 min): run ${rid} made ${oks} successful fetches after reconnect"
+      fail "T5 (70 min): run ${rid} made ${oks} successful fetches past its outage allowance, with the link still cut"
     fi
   fi
   running "wardyn-agent-${rid}" && pass "T5 (${mins} min): runner run ${rid}'s sandbox kept" \
