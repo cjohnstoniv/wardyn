@@ -333,6 +333,13 @@ run 0.10.0 v0.10.0 bundle
 for img in agent-base agent-codex-cli agent-aws-sso; do
   printf '%s' "${out}" | grep -Fx -- "OK   ${img}:latest is v0.10.0's image (${d1})" >/dev/null || fail "F2 no OK line for ${img}: $(printf '%s' "${out}" | grep ':latest')"
 done
+# wardynd:latest is held to it from 0.12.3, the first final that floats it: an RC of 0.12.3 is not failed over a :latest that still names a main build.
+LATEST_DIGEST="$d2" RELEASES=$'v0.12.3-rc.1 false false true\nv0.12.2 true false false' run 0.12.3-rc.1 v0.12.3-rc.1 bundle
+! printf '%s' "${out}" | grep 'wardynd:latest' >/dev/null || fail "F3 wardynd:latest was checked before a final floated it"
+LATEST_DIGEST="$d2" run 0.12.3 v0.12.3 bundle
+[ "${rc}" = 4 ] && printf '%s' "${out}" | grep -Fx -- "FAIL wardynd:latest is ${d2}, not v0.12.3's image (${d1})" >/dev/null || fail "F4 wardynd:latest on another digest was accepted: rc=${rc}"
+run 0.12.3 v0.12.3 bundle
+[ "${rc}" = 0 ] && printf '%s' "${out}" | grep -Fx -- "OK   wardynd:latest is v0.12.3's image (${d1})" >/dev/null || fail "F5 wardynd:latest in sync: rc=${rc}"
 run 0.10.0 v0.10.0 bundle
 printf '%s' "${out}" | grep '^OK   latest release (v0.10.0)$' >/dev/null || fail "V=0.10.0 as Latest did not report it: $(printf '%s' "${out}" | grep -i latest)"
 # An older tag is held to the same rule: a patch to an older line must leave Latest on the newest final.

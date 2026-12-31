@@ -6,9 +6,9 @@ This chart deploys `wardynd` (the control plane) to a Kubernetes cluster, connec
 
 > [!NOTE]
 > **Published automatically — but only for a released version.**
-> CI ([.github/workflows/publish-image.yml](../../../.github/workflows/publish-image.yml)) builds and pushes `ghcr.io/cjohnstoniv/wardynd` after CI passes on `main` (`:latest`, `:sha-<commit>`); every `vX.Y.Z` release tag is [release.yml](../../../.github/workflows/release.yml)'s job (the bare semver — matching this chart's default `image.tag`, i.e. `Chart.yaml`'s own `appVersion`; see [RELEASING.md](../../../RELEASING.md)).
+> CI ([.github/workflows/publish-image.yml](../../../.github/workflows/publish-image.yml)) builds and pushes `ghcr.io/cjohnstoniv/wardynd` after CI passes on `main` (`:sha-<commit>`); every `vX.Y.Z` release tag is [release.yml](../../../.github/workflows/release.yml)'s job (the bare semver — matching this chart's default `image.tag`, i.e. `Chart.yaml`'s own `appVersion`; see [RELEASING.md](../../../RELEASING.md)).
 
-- The chart's defaults resolve to a real image once the version in `Chart.yaml`'s `appVersion` has actually been released; for an unreleased/main-tip build, override `image.tag` to `latest` or `sha-<commit>`.
+- The chart's defaults resolve to a real image once the version in `Chart.yaml`'s `appVersion` has actually been released; for an unreleased/main-tip build, override `image.tag` to `sha-<commit>`.
 - Building your own (below) is still useful for a fork, a private registry, or a local change CI has not published yet.
 - A wrong or stale `image.*` still renders fine and then `ImagePullBackOff`s forever, so double-check it either way.
 

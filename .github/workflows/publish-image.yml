@@ -7,14 +7,12 @@ name: Publish wardynd image
 # forever (see RELEASING.md "Container images" and
 # deploy/helm/wardyn/README.md).
 #
-# Runs after CI passes on a push to main: ":latest" + ":sha-<short-sha>", the
-# CONTINUOUS (main-tip) half of image publishing. It used to run on the push
-# itself, in parallel with CI, so a red commit still became :latest — and
-# :latest is what deploy/desktop/install.sh and wardyn-desktop.sh pull. Now the
-# `gate` job asks scripts/ci-green-for-sha.sh whether every CI push run on the
+# Runs after CI passes on a push to main and writes ":sha-<short-sha>" only, the
+# CONTINUOUS half of image publishing. It never writes :latest: that names the
+# highest final release, and only release.yml's float-latest job moves it (#4194).
+# The `gate` job asks scripts/ci-green-for-sha.sh whether every CI push run on the
 # commit, on that branch, passed, and `publish-image` runs only on a yes. That
-# holds for a manual dispatch too: a dispatch on a red commit skips. :latest
-# therefore lags main by one CI run. A vX.Y.Z release TAG push no
+# holds for a manual dispatch too: a dispatch on a red commit skips. A vX.Y.Z release TAG push no
 # longer triggers this file — that is now .github/workflows/release.yml's job
 # (cosign-signed, all five images this release ships, not wardynd alone). The
 # two used to both fire on the same tag push, racing to publish the identical
@@ -49,10 +47,7 @@ on:
 permissions:
   contents: read
   packages: write
-  # cosign keyless needs an OIDC token. Without this, :latest was published
-  # UNSIGNED on every merge to main — and :latest is what deploy/desktop/install.sh
-  # pulls, so the one image a desktop install actually fetches was the one nobody
-  # could verify.
+  # cosign keyless signing needs an OIDC token.
   id-token: write
 
 jobs:
@@ -83,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           # Only the triggering branch's runs, so a run of the same commit on
-          # another branch (feature/**, master) never decides main's :latest.
+          # another branch (feature/**, master) never decides for main.
           # ci.yml no longer runs on release/** pushes (#1461): a release is
           # judged by tree in release.yml, not here. Empty on a dispatch against
           # a tag ref, which counts every branch's runs.
@@ -101,8 +96,7 @@ jobs:
   publish-image:
     needs: gate
     if: needs.gate.outputs.green == 'true'
-    # One publisher at a time and none cancelled mid-push, so the main-tip check in
-    # "Compute image tags" is made after any earlier publish has finished.
+    # One publisher at a time and none cancelled mid-push.
     concurrency:
       group: publish-image
       cancel-in-progress: false
@@ -130,11 +124,11 @@ jobs:
         with:
           username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      # Tags: always a short-sha; "latest" added on main; the bare semver
+      # Tags: always a short-sha; the bare semver
       # (v-prefix stripped, matching Chart.yaml's appVersion) added on a
       # 0.0.x to 0.4.x tag ref, the only tag refs this lane accepts (release.yml
       # owns every other release tag). Hand-rolled in a few lines rather than pulling in
-      # docker/metadata-action for three strings. Via env, not `${{ }}`
+      # docker/metadata-action for two strings. Via env, not `${{ }}`
       # inside the script body.
       - name: Compute image tags
         id: tags
@@ -151,17 +145,6 @@ jobs:
             echo "::error::refusing to publish tag ref ${REF_NAME}: release.yml owns release image tags; only 0.0.x to 0.4.x backfills run here"; exit 1
           fi
           tags=("ghcr.io/cjohnstoniv/wardynd:sha-${SHA::7}")
-          if [ "$REF_TYPE" = "branch" ] && [ "$REF_NAME" = "main" ]; then
-            # :latest only ever moves forward: a run for a commit that is no longer main's tip (its CI finished
-            # after a newer commit's) must not point :latest back at it. The newer commit's own run publishes.
-            tip="$(git ls-remote origin refs/heads/main | cut -f1)"
-            [ -n "$tip" ] || { echo "::error::could not read main's tip"; exit 1; }
-            if [ "$tip" = "$SHA" ]; then
-              tags+=("ghcr.io/cjohnstoniv/wardynd:latest")
-            else
-              echo "::notice::$SHA is not main's tip ($tip); not moving :latest"
-            fi
-          fi
           if [ "$REF_TYPE" = "tag" ]; then
             tags+=("ghcr.io/cjohnstoniv/wardynd:${REF_NAME#v}")
           fi
@@ -182,7 +165,7 @@ jobs:
           file: deploy/compose/Dockerfile.wardynd
           # Pushed by digest with no tag: every name follows the check and the signature (the last step).
           outputs: type=image,name=ghcr.io/cjohnstoniv/wardynd,push-by-digest=true,name-canonical=true,push=true
-          # Both laptop architectures, so :latest and :sha-<n> are an index like the release tags.
+          # Both laptop architectures, so :sha-<n> is an index like the release tags.
           platforms: linux/amd64,linux/arm64
           # No attestation manifests in the index; see release.yml's `provenance: false` note.
           provenance: false
@@ -251,9 +234,7 @@ jobs:
             done
           done
           echo "image reports: $got"
-      # Sign by DIGEST, the same way release.yml does, so :latest and :sha-<n>
-      # carry a verifiable signature rather than being the one publishing lane
-      # that produced unsigned artifacts.
+      # Sign by DIGEST, the same way release.yml does.
       - name: Sign the pushed image (keyless, by digest)
         env:
           IMAGE_REF: ghcr.io/cjohnstoniv/wardynd@${{ steps.build.outputs.digest }}

@@ -15,9 +15,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// publish-image.yml pushes wardynd:latest, which desktop installs pull. It used
-// to run on every push to main, in parallel with CI, so red commits were
-// published as :latest. These two tests pin the fix: the workflow publishes
+// publish-image.yml pushes wardynd:sha-<commit>. It used to run on every push
+// to main, in parallel with CI, so red commits were published. These two tests pin the fix: the workflow publishes
 // only after scripts/ci-green-for-sha.sh says CI passed on the commit, and that
 // script says "not green" for every shape of a red, pending or foreign run.
 

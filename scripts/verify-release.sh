@@ -134,6 +134,8 @@ else echo "FAIL latest release: ${latest:-none} (want $highest, the highest publ
 # :latest on every image release.yml floats is that same final's image (anonymous reads: DOCKER_CONFIG is empty).
 for img in $FLOATS; do
   [ -n "$highest" ] || break
+  # wardynd joined the float in 0.12.3; before that final is published its :latest is still a build of main (#4194).
+  [ "$img" != wardynd ] || [ "$(printf '%s\n' "${highest#v}" 0.12.3 | sort -V | head -1)" = 0.12.3 ] || continue
   dl=$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/$img:latest" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
   dh=$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/$img:${highest#v}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
   if [[ -n "$dh" && "$dl" == "$dh" ]]; then echo "OK   $img:latest is $highest's image ($dh)"

@@ -4,7 +4,7 @@ name: Release images
 # (keyless), plus a signed-release SBOM — on every vX.Y.Z tag push
 # (RELEASING.md's tagging convention). This is the "release" half of image
 # publishing; .github/workflows/publish-image.yml remains the CONTINUOUS half
-# (wardynd only, :latest + :sha-<commit> after CI passes on main) — the two no
+# (wardynd only, :sha-<commit> after CI passes on main) — the two no
 # longer overlap: publish-image.yml's own tags trigger was removed in the same
 # change that added this file (a v* push used to fire BOTH workflows, racing
 # to push the identical wardynd:X.Y.Z ref, one signed one not — see that
@@ -690,8 +690,9 @@ jobs:
           # tag every matrix row pushes below satisfies. The `:latest` the float-latest job keeps on these rows
           # is the fallback for a build with no version string (agentImageTag
           # returns "latest" only then); pushing it keeps that last-resort tag
-          # pullable too. wardynd/wardyn-proxy don't need it: the Helm chart pins
-          # their tag to .Chart.AppVersion (the release semver).
+          # pullable too. wardynd floats as well, so a person who pulls :latest
+          # gets a release. wardyn-proxy does not: the Helm chart pins its tag to
+          # .Chart.AppVersion (the release semver).
           # agent-claude-code is NOT published, deliberately. It bundles Anthropic's
           # Claude Code CLI, which is not open-source: the package declares
           # "SEE LICENSE IN README.md" and neither that file nor a LICENSE ships in
@@ -1089,6 +1090,7 @@ jobs:
         include:
           - name: wardynd
             dockerfile: deploy/compose/Dockerfile.wardynd
+            float-latest: "true"
             # RELEASE_BUILD=true stamps version.releaseBuild (internal/version)
             # via the Dockerfile's own -ldflags -X, so the wardynd baked into this
             # image reports the bare release, not `<version>+<commit>` — this job
@@ -1579,6 +1581,7 @@ jobs:
           dockerfile: deploy/compose/Dockerfile.runnerd
         - name: wardynd
           dockerfile: deploy/compose/Dockerfile.wardynd
+          float-latest: "true"
         - name: wardynd-fips
           dockerfile: deploy/compose/Dockerfile.wardynd
     steps:

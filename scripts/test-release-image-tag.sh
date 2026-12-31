@@ -87,7 +87,7 @@ runbase true
 [ "$(cat "$WORK/out")" = "ref=ghcr.io/cjohnstoniv/agent-base:latest" ] || fail "dry run base ref: $(cat "$WORK/out")"
 ! grep -q cosign "$WORK/stublog" || fail "a dry run verified a signature it cannot have"
 
-# publish-image.yml: :latest moves forward only, and a branch run never writes a release tag.
+# publish-image.yml: a branch run writes only the per-commit tag, never :latest (release.yml's float-latest job owns it) or a release tag.
 PI="$ROOT/.github/workflows/publish-image.yml"
 awk '
   /^      - name: Compute image tags$/ { want = 1; next }
@@ -98,43 +98,29 @@ awk '
 [ -s "$WORK/tags.sh" ] || fail "no 'Compute image tags' step in publish-image.yml"
 grep -Eq '^    concurrency:$' "$PI" && grep -q 'group: publish-image$' "$PI" && grep -q 'cancel-in-progress: false' "$PI" \
   || fail "publish-image.yml has no non-cancelling concurrency group on the publish job"
-cat > "$WORK/stub/git" <<'STUB'
-#!/usr/bin/env bash
-[ "$1 $2 $3" = "ls-remote origin refs/heads/main" ] || { echo "unexpected git $*" >&2; exit 99; }
-[ -z "${TIP:-}" ] || printf '%s\trefs/heads/main\n' "$TIP"
-STUB
-chmod +x "$WORK/stub/git"
 sha=1111111111111111111111111111111111111111
-newer=2222222222222222222222222222222222222222
-runtags() { # TIP [REF_TYPE] -> sets out, rc
+runtags() { # [REF_TYPE] -> sets out, rc
   out="$WORK/out"; : >"$out"; rc=0
-  PATH="$WORK/stub:$PATH" TIP="$1" REF_TYPE="${2:-branch}" REF_NAME="${REFN:-main}" SHA="$sha" GITHUB_OUTPUT="$out" bash "$WORK/tags.sh" >"$WORK/stdout" 2>&1 || rc=$?
+  PATH="$WORK/stub:$PATH" REF_TYPE="${1:-branch}" REF_NAME="${REFN:-main}" SHA="$sha" GITHUB_OUTPUT="$out" bash "$WORK/tags.sh" >"$WORK/stdout" 2>&1 || rc=$?
 }
-runtags "$sha"
-[ "$rc" -eq 0 ] && grep -q 'wardynd:latest$' "$out" || fail "main's tip did not get :latest (rc $rc): $(cat "$WORK/stdout")"
-runtags "$newer"
-[ "$rc" -eq 0 ] || fail "a stale commit failed the step instead of skipping :latest (rc $rc)"
-! grep -q 'wardynd:latest$' "$out" || fail "a commit that is not main's tip was given :latest"
-grep -q "wardynd:sha-1111111$" "$out" || fail "the sha tag was dropped for a stale commit"
-runtags ""
-[ "$rc" -ne 0 ] || fail "an unreadable main tip still published"
+! grep -v '^[[:space:]]*#' "$PI" | grep -q ':latest' || fail "publish-image.yml names :latest outside a comment; only release.yml's float-latest job may move it"
 # A dispatch takes no input, so a run on a branch has no way to name another tag.
 [ "$(yq -r '.on.workflow_dispatch.inputs // {} | length' "$PI")" -eq 0 ] || fail "publish-image.yml's dispatch takes an input: a branch run could publish current code under a release tag"
 # A tag ref: only a 0.0.x to 0.4.x one publishes; release.yml owns the rest (v0.10.0, v0.10.0-rc.18 would write 0.10.0 / 0.10.0-rc.18).
 for badref in v0.10.0 v0.10.0-rc.18 v0.5.1 v1.0.0 nightly; do
-  REFN="$badref" runtags "$sha" tag
+  REFN="$badref" runtags tag
   [ "$rc" -ne 0 ] || fail "tag ref $badref was published by publish-image.yml"
   ! grep -q . "$out" || fail "tag ref $badref wrote tags before refusing: $(cat "$out")"
 done
-REFN=v0.4.4 runtags "$sha" tag
+REFN=v0.4.4 runtags tag
 [ "$rc" -eq 0 ] && grep -q 'wardynd:0.4.4$' "$out" || fail "tag ref v0.4.4 was refused (rc $rc)"
 ! grep -q 'wardynd:latest$' "$out" || fail "a tag ref was given :latest"
 
 # The per-commit image carries the commit it was built from: the tags step outputs it (empty on a tag ref, which keeps
 # the bare version), the build passes it as the REVISION build arg, and a later step runs the pushed image and checks it.
-runtags "$sha"
+runtags
 grep -qx "revision=$sha" "$out" || fail "a branch build did not output revision=$sha: $(cat "$out")"
-REFN=v0.4.4 runtags "$sha" tag
+REFN=v0.4.4 runtags tag
 grep -qx 'revision=' "$out" || fail "a tag ref did not output an empty revision: $(cat "$out")"
 grep -Eq '^            REVISION=\$\{\{ steps\.tags\.outputs\.revision \}\}$' "$PI" || fail "publish-image.yml does not pass REVISION from the tags step to the build"
 grep -q '^      - name: Check the image reports its revision$' "$PI" || fail "publish-image.yml has no step that checks the built image's revision"
@@ -149,10 +135,9 @@ grep -q 'run_in_image /host/wardyn-linux-amd64' "$PI" || fail "the image check d
 # pushes by digest under no name. The sign and retag steps' own scripts run here with docker and cosign stubbed: the
 # signature goes on the built digest, each name is then pointed at that digest and read back, and a failed signature,
 # a failed copy or a name that resolves to another digest fails the step.
-runtags "$sha"
+runtags
 names="$(awk '/^tags<<TAGEOF$/ { on = 1; next } /^TAGEOF$/ { on = 0 } on' "$out")"
-[ "$names" = "ghcr.io/cjohnstoniv/wardynd:sha-1111111
-ghcr.io/cjohnstoniv/wardynd:latest" ] || fail "the tags step does not list the per-commit tag and then :latest for main's tip: $(cat "$out")"
+[ "$names" = "ghcr.io/cjohnstoniv/wardynd:sha-1111111" ] || fail "the tags step does not list exactly the per-commit tag for a branch run (rc $rc): $(cat "$out")"
 step_line() { grep -n "^      - name: $1\$" "$PI" | head -1 | cut -d: -f1 || true; }
 b_line="$(grep -n '^        id: build$' "$PI" | head -1 | cut -d: -f1 || true)"
 c_line="$(step_line 'Check the image reports its revision')"
@@ -208,9 +193,7 @@ pub sign.sh COSIGN_FAIL=1
 [ "$rc" -ne 0 ] || fail "the sign step carried on past a failed signature"
 pub retag.sh
 [ "$rc" -eq 0 ] && [ "$(cat "$WORK/publog")" = "docker buildx imagetools create --tag ghcr.io/cjohnstoniv/wardynd:sha-1111111 $signed
-docker buildx imagetools inspect ghcr.io/cjohnstoniv/wardynd:sha-1111111 --format {{.Manifest.Digest}}
-docker buildx imagetools create --tag ghcr.io/cjohnstoniv/wardynd:latest $signed
-docker buildx imagetools inspect ghcr.io/cjohnstoniv/wardynd:latest --format {{.Manifest.Digest}}" ] \
+docker buildx imagetools inspect ghcr.io/cjohnstoniv/wardynd:sha-1111111 --format {{.Manifest.Digest}}" ] \
   || fail "the retag step does not point each name at the signed digest and read it back (rc $rc): $(cat "$WORK/publog")"
 pub retag.sh CREATE_FAIL=1
 [ "$rc" -ne 0 ] || fail "the retag step carried on past a failed copy"
@@ -496,15 +479,6 @@ if [ "$REF_TYPE" = "tag" ] && ! [[ "${REF_NAME#v}" =~ $backfill ]]; then
 echo "::error::refusing to publish tag ref ${REF_NAME}: release.yml owns release image tags; only 0.0.x to 0.4.x backfills run here"; exit 1
 fi
 tags=("ghcr.io/cjohnstoniv/wardynd:sha-${SHA::7}")
-if [ "$REF_TYPE" = "branch" ] && [ "$REF_NAME" = "main" ]; then
-tip="$(git ls-remote origin refs/heads/main | cut -f1)"
-[ -n "$tip" ] || { echo "::error::could not read main's tip"; exit 1; }
-if [ "$tip" = "$SHA" ]; then
-tags+=("ghcr.io/cjohnstoniv/wardynd:latest")
-else
-echo "::notice::$SHA is not main's tip ($tip); not moving :latest"
-fi
-fi
 if [ "$REF_TYPE" = "tag" ]; then
 tags+=("ghcr.io/cjohnstoniv/wardynd:${REF_NAME#v}")
 fi
@@ -925,6 +899,12 @@ fl_err 18 "agent-codex-cli:0.11.1: no such image"; fl_copies 18
 fl_case2; : >"$FL/releases.fail"; fl_run false v0.10.9 agent-base; fl_rc 19 1; fl_err 19 "release list"; fl_copies 19
 # 20 an unreadable :latest fails closed
 fl_case2; echo 500 >"$FL/reg/agent-base/latest.code"; fl_run false v0.11.1 agent-base; fl_rc 20 1; fl_copies 20
+# 21 the first final to float an image whose :latest named a main build, which no release tag names: it moves with the rest
+fl_case2; fl_image agent-codex-cli 0.11.1 "$D5"; fl_latest agent-codex-cli "$D4"; fl_run false v0.11.1 agent-base agent-codex-cli; fl_rc 21 0
+fl_copies 21 "$(fl_copy_line agent-base "$D3")" "$(fl_copy_line agent-codex-cli "$D5")"
+# 22 a failed-only rerun of that job, after one of the two copies landed: only the other is copied
+fl_latest agent-codex-cli "$D4"; rm -f "$FL/copies"; fl_run false v0.11.1 agent-base agent-codex-cli; fl_rc 22 0
+fl_copies 22 "$(fl_copy_line agent-codex-cli "$D5")"
 
 # The wiring in release.yml. (The two ui-sandbox jobs share their steps by a YAML anchor, so the one allowed line is read twice: sort -u.)
 # The group is the shared one only for a run that can write (preflight-green's writer step decides; test-repo-guards.sh guard 38 runs it).
@@ -939,7 +919,7 @@ done
 [ "$(yq -r '.jobs["float-latest"].steps[-1].env.DRY_RUN' "$WF")" = "\${{ inputs.dry_run == true || !startsWith(github.ref, 'refs/tags/v') }}" ] || fail "the float-latest step's DRY_RUN is not the tag-ref and dry_run guard"
 yq -r '.jobs["float-latest"].steps[-1].run' "$WF" >"$FL/step.sh"
 grep -qF 'scripts/float-latest.sh "$REF_NAME"' "$FL/step.sh" || fail "the float-latest step does not run scripts/float-latest.sh with REF_NAME"
-[ "$(yq -r '.jobs.promote.env.IMAGES' "$WF" | yq -r '.[] | select(.["float-latest"] == "true") | .name' | sort | tr '\n' ' ')" = "agent-aws-sso agent-base agent-codex-cli " ] || fail "the promote rows that float :latest are not agent-aws-sso agent-base agent-codex-cli"
+[ "$(yq -r '.jobs.promote.env.IMAGES' "$WF" | yq -r '.[] | select(.["float-latest"] == "true") | .name' | sort | tr '\n' ' ')" = "agent-aws-sso agent-base agent-codex-cli wardynd " ] || fail "the promote rows that float :latest are not agent-aws-sso agent-base agent-codex-cli wardynd"
 others="$(yq -r '.jobs | to_entries | .[] | select(.key != "float-latest") | .value.steps[]? | (.run // ""), (.with.tags // "")' "$WF" | grep -v '^[[:space:]]*#' | grep ':latest' | sed 's/^[[:space:]]*//' | sort -u || true)"
 [ "$others" = 'echo "ref=ghcr.io/cjohnstoniv/${BASE_NAME}:latest" >> "$GITHUB_OUTPUT"' ] || fail "a job other than float-latest writes :latest: [$others]"
 

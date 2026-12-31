@@ -4,7 +4,7 @@
 - This page is how you check that yourself, without trusting this page.
 
 > [!IMPORTANT]
-> Wardyn also publishes a *continuous* lane, on different terms — see ["The continuous lane"](#the-continuous-lane) before you verify a `:latest` or `:sha-…` tag with anything on this page.
+> Wardyn also publishes a *continuous* lane, on different terms — see ["The continuous lane"](#the-continuous-lane) before you verify a `:sha-…` tag with anything on this page.
 
 - Nothing here needs an account, a token, or a GitHub login, except the two `gh` commands: the build-provenance check in [step 3](#3-verify-the-build-provenance) and the asset download in [step 5](#5-verify-the-release-assets).
 
@@ -224,16 +224,16 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 ## The continuous lane
 
 - Everything above is about **release** images — the ten `vX.Y.Z`-tagged images `release.yml` publishes.
-- A second lane publishes each push to `main` once CI passes on it: [`.github/workflows/publish-image.yml`](../.github/workflows/publish-image.yml) builds `wardynd` alone and pushes `ghcr.io/cjohnstoniv/wardynd:sha-<short-sha>`. It runs the version command for the two amd64 CLIs in the image, checks that every regular file copied out of each architecture's image contains the revision text, and signs that digest. Only then does `ghcr.io/cjohnstoniv/wardynd:latest` move to it.
+- A second lane publishes each push to `main` once CI passes on it: [`.github/workflows/publish-image.yml`](../.github/workflows/publish-image.yml) builds `wardynd` alone and pushes `ghcr.io/cjohnstoniv/wardynd:sha-<short-sha>`. It runs the version command for the two amd64 CLIs in the image, checks that every regular file copied out of each architecture's image contains the revision text, and signs that digest before the tag names it. `wardynd:latest` is not in this lane: from 0.12.3 it names the newest final release.
 
 Those tags are **signed but not attested**, and their signature is under a different identity:
 
-- **Signed.** The workflow runs `cosign sign --yes` on the pushed digest, keyless, before `:latest` or any other name moves to it.
+- **Signed.** The workflow runs `cosign sign --yes` on the pushed digest, keyless, before any name moves to it.
 - **No SBOM, no provenance.** It runs no `cosign attest` and no `attest-build-provenance` step, so §2 and §3 above have nothing to fetch for these tags — `cosign verify-attestation` finds no attestation, which is the expected answer, not a tampering signal.
 - **A different certificate identity.** The identity every command on this page uses is pinned to `release.yml@refs/tags/v${WARDYN_VERSION}` and structurally cannot match a `main`-push signature. Verify a continuous tag with its own:
 
   ```sh
-  cosign verify ghcr.io/cjohnstoniv/wardynd:latest \
+  cosign verify ghcr.io/cjohnstoniv/wardynd:sha-<short-sha> \
     --certificate-identity-regexp '^https://github\.com/cjohnstoniv/wardyn/\.github/workflows/publish-image\.yml@refs/heads/main$' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```

@@ -398,7 +398,7 @@ if [ -f "$DESKTOP_INSTALL" ]; then
   grep -qF 'is a MUTABLE tag, not a digest' "$DESKTOP_INSTALL" \
     || { echo "FAIL: $DESKTOP_INSTALL no longer warns that a non-digest WARDYN_INSTALL_IMAGE floats. It runs AS ROOT, with a signature nothing in that lane verifies, to mint the device's age identity, and no pin gate can catch a \`docker run\` in a shell script — the warning is the only control there is (F113/F184)." >&2; fail=1; }
   ! grep -nE 'wardynd:latest' "$DESKTOP_INSTALL" ./deploy/desktop/wardyn-desktop.sh ./scripts/lib/common.sh \
-    || { echo "FAIL: the desktop tier names wardynd:latest, which main moves several times a day; use WARDYN_RELEASE_WARDYND_IMAGE." >&2; fail=1; }
+    || { echo "FAIL: the desktop tier names wardynd:latest, which moves with every release; use WARDYN_RELEASE_WARDYND_IMAGE." >&2; fail=1; }
 fi
 
 if ((fail)); then

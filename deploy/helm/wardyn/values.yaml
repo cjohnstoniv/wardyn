@@ -6,12 +6,12 @@ nameOverride: ""
 fullnameOverride: ""
 
 image:
-  # wardynd images are published to ghcr: every push to main → :latest +
+  # wardynd images are published to ghcr: every push to main →
   # :sha-<7> (publish-image.yml); every vX.Y.Z release tag → the bare semver
   # (release.yml, matching .Chart.AppVersion). The empty tag below resolves to
   # .Chart.AppVersion — available on ghcr once that version's tag has been
   # pushed.
-  # Until then, or with a private registry: --set image.tag=latest, or build +
+  # Until then, or with a private registry: --set image.tag=sha-<7>, or build +
   # push your own (README.md "Build and push wardynd" has the exact commands).
   repository: ghcr.io/cjohnstoniv/wardynd
   pullPolicy: IfNotPresent
