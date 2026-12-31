@@ -645,6 +645,23 @@ func TestSendGitScript_AResumedSendKeepsStagedWork(t *testing.T) {
 	}
 }
 
+// An index git diff cannot read is not reported as staged changes: the send fails with git's own words.
+func TestSendGitScript_AFailedIndexCheckIsNotStagedWork(t *testing.T) {
+	g := newGitRig(t)
+	dir := g.box(t.TempDir())
+	g.cut(dir, "reset")
+	g.run(dir, "reset", "-q") // an index for the check to read
+	hook := filepath.Join(t.TempDir(), "break-index.sh")
+	g.write(filepath.Dir(hook), filepath.Base(hook), "echo 'not an index' >"+cliutil.ShellQuote(filepath.Join(dir, ".git", "index"))+"\n")
+	out, errs, rc := g.send(dir, "HOOK_GIT=diff", "HOOK_SH="+hook)
+	if rc == 0 || out != "" || strings.Contains(errs, gitStaged) || !strings.Contains(errs, gitUnfinished) {
+		t.Fatalf("send: out %q rc %d stderr %q; want a failed send that does not say the index holds staged changes", out, rc, errs)
+	}
+	if h := g.run(dir, "rev-parse", "HEAD"); h != g.head || !exists(filepath.Join(dir, sendGitIncomplete)) {
+		t.Errorf("HEAD %s, marker %v; want %s and the marker kept", h, exists(filepath.Join(dir, sendGitIncomplete)), g.head)
+	}
+}
+
 // A send cut before its index step, then a rewritten laptop branch: the next
 // send keeps the commit the cut send checked out and gives it its index.
 func TestSendGitScript_ARewrittenBranchAfterACutStillGetsAnIndex(t *testing.T) {

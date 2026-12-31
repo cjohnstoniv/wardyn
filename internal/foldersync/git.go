@@ -533,8 +533,10 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"s= && if { h=$(git rev-parse -q --verify 'HEAD^{commit}') && { ! git merge-base --is-ancestor \"$h\" \"$t\" || ! git symbolic-ref -q HEAD >/dev/null; }; } || " +
 		"{ p=$(git symbolic-ref -q HEAD) && [ \"$p\" != " + ref + " ] && o=$(git rev-parse -q --verify " + ref + ") && ! git merge-base --is-ancestor \"$o\" \"$t\" && s=$p; }; then " +
 		"{ [ -z \"$s\" ] || [ \"$(git symbolic-ref -q HEAD)\" = \"$s\" ]; } && git update-ref " + laptop + " \"$t\" && { [ -e .git/index ] || [ -z \"$h\" ] || idx; } && out=existing; " +
-		"else if [ -e .git/index ] && ! git diff --cached --quiet --ignore-submodules=none; then echo " + cliutil.ShellQuote(gitStaged) + " >&2; exit 1; fi; " +
-		"p=$(git symbolic-ref -q HEAD) && { [ \"$p\" = " + ref + " ] || { git symbolic-ref HEAD " + ref + " && " +
+		// git diff answers 1 for a difference; any other failure is git's own, not staged changes.
+		"else r=0; [ ! -e .git/index ] || git diff --cached --quiet --ignore-submodules=none || r=$?; " +
+		"if [ \"$r\" = 1 ]; then echo " + cliutil.ShellQuote(gitStaged) + " >&2; exit 1; fi; " +
+		"[ \"$r\" = 0 ] && p=$(git symbolic-ref -q HEAD) && { [ \"$p\" = " + ref + " ] || { git symbolic-ref HEAD " + ref + " && " +
 		"{ [ \"$(git rev-parse -q --verify \"$p\" || :)\" = \"$h\" ] || { git symbolic-ref HEAD \"$p\" && idx; false; }; }; }; } && " +
 		"o=$(git rev-parse -q --verify " + ref + " || :) && " +
 		"{ [ -z \"$o\" ] || git merge-base --is-ancestor \"$o\" \"$t\"; } && git update-ref " + ref + " \"$t\" \"$o\" && " +
