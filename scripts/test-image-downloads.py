@@ -245,6 +245,7 @@ class NpmPackages(unittest.TestCase):
     def test_npm_refused(self):
         for name, text in {
             "by_version": "RUN npm install -g a@1",
+            "by_path": "RUN /usr/local/bin/npm install -g a@1",
             "add_by_version": "RUN set -eu; npm add --global a@1",
             "npx": "RUN npx a@1",
             "quoted": 'RUN sh -c "npm install -g a@1"',

@@ -604,7 +604,7 @@ JSON
     is what triggers it.
   - It also attests a per-digest CycloneDX SBOM and build
     provenance, publishes the Helm charts `wardyn` and (from 0.11.0-rc.8) `wardyn-runnerd` to `oci://ghcr.io/cjohnstoniv/charts`, each cosign-signed by digest,
-    - and uploads the SBOMs, notices, `docker-compose.yaml`, `install.sh`, `install-cli.sh` and `install-cli.ps1` (each stamped with the tag's version), the six `wardyn-<os>-<arch>`
+    - and uploads the SBOMs, notices, `install.sh`, `install-cli.sh` and `install-cli.ps1` (each stamped with the tag's version), `docker-compose.yaml`, the six `wardyn-<os>-<arch>`
       CLI binaries (`.exe` on Windows), the four `wardyn-runnerd-<os>-<arch>` runner binaries,
       `wardyn-runner-units.tar.gz`, `wardyn-licenses.tar.gz`, `wardyn-runnerd.pkg` and a cosign-signed `SHA256SUMS` to the Release —
     - failing if any asset did not land (the required set is the `for want in …`

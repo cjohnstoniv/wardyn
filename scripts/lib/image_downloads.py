@@ -662,12 +662,17 @@ def shell_commands(tokens):
         command = []
 
 
+def npm_by_name(words):
+    """words with a path to npm, pnpm or npx that has arguments after it cut to the program's name."""
+    return [re.sub(r"^.*/(p?npm|npx)$", r"\1", word) for word in words[:-1]] + words[-1:]
+
+
 def check_npm(body, args):
     tokens = tokenize(body)
     for token in tokens:
         if re.search(r"\bp?npm\s+(\S+\s+)*(install|i|add|pack|fetch|exec)\b|\bnpx\s", token.value):
             raise ValueError("a package install inside a quoted command or substitution is unverified; run it as its own command")
-    commands = [(at, words) for at, words in shell_commands(tokens) if words[0] not in {"echo", "printf"}]
+    commands = [(at, npm_by_name(words)) for at, words in shell_commands(tokens) if words[0] not in {"echo", "printf"}]
     npm = [(at, words[words.index("npm") + 1:]) for at, words in commands if "npm" in words]
     for _, words in commands:
         if "npx" in words or ("npm" in words and "exec" in words):
