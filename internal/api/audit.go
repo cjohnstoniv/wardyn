@@ -400,9 +400,9 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 // filter names is recorded as the stored subject when the sealing layer resolved one, not by name.
 func auditExportAsked(r *http.Request, f store.AuditFilter) (asked map[string]string, target string) {
 	asked, target = map[string]string{}, "events"
-	for _, p := range auditNarrowingParams {
-		if v := r.URL.Query().Get(p); v != "" {
-			asked[p] = v
+	for p, v := range r.URL.Query() {
+		if slices.Contains(auditNarrowingParams, p) && v[0] != "" {
+			asked[p] = v[0]
 		}
 	}
 	if f.ActorAlt != "" {

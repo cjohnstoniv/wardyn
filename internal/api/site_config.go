@@ -561,6 +561,11 @@ func carryForwardUnnamedSiteConfigFields(cfg *types.SiteConfig, existing types.S
 		wp.GitPatBrokerEnabled = nil
 		cfg.WorkspaceProviders = &wp
 	}
+	// runner_resident_sandbox is dropped here, not refused: a file re-applied on every boot must keep applying.
+	if i := dropNewResidentSandbox(cfg.WorkspaceProviders, storedWorkspaceProviders(existing)); i >= 0 {
+		slog.Warn("wardyn: site config: runner_resident_sandbox has no effect in this version and was not stored",
+			slog.Int("git_row", i))
+	}
 }
 
 // validateSiteConfigBody runs PUT /site-config's shape checks on the normalized body, in order;
@@ -697,11 +702,6 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	carryForwardUnnamedSiteConfigFields(&cfg, existing, present)
-	// Dropped, not refused, at this door: a file re-applied on every boot must keep applying.
-	if i := dropNewResidentSandbox(cfg.WorkspaceProviders, storedWorkspaceProviders(existing)); i >= 0 {
-		slog.WarnContext(r.Context(), "wardyn: site config: runner_resident_sandbox has no effect in this version and was not stored",
-			slog.Int("git_row", i))
-	}
 	if !s.admitGovernanceMaxDepth(w, r, &cfg, existing) { // under the lock, after the carry-forward
 		return
 	}
