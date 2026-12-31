@@ -103,7 +103,7 @@ runtags() { # [REF_TYPE] -> sets out, rc
   out="$WORK/out"; : >"$out"; rc=0
   PATH="$WORK/stub:$PATH" REF_TYPE="${1:-branch}" REF_NAME="${REFN:-main}" SHA="$sha" GITHUB_OUTPUT="$out" bash "$WORK/tags.sh" >"$WORK/stdout" 2>&1 || rc=$?
 }
-! grep -v '^[[:space:]]*#' "$PI" | grep -q ':latest' || fail "publish-image.yml names :latest outside a comment; only release.yml's float-latest job may move it"
+! grep -v '^[[:space:]]*#' "$PI" | grep ':latest' >/dev/null || fail "publish-image.yml names :latest outside a comment; only release.yml's float-latest job may move it"
 # A dispatch takes no input, so a run on a branch has no way to name another tag.
 [ "$(yq -r '.on.workflow_dispatch.inputs // {} | length' "$PI")" -eq 0 ] || fail "publish-image.yml's dispatch takes an input: a branch run could publish current code under a release tag"
 # A tag ref: only a 0.0.x to 0.4.x one publishes; release.yml owns the rest (v0.10.0, v0.10.0-rc.18 would write 0.10.0 / 0.10.0-rc.18).

@@ -66,6 +66,7 @@ declare -A ALLOWLIST=(
   ["ui/src/app/components/screens/walls/citadel-hud.test.tsx"]=2 # ordering and label only: created_at orders the runs (org-model.ts) and as_of keys the snapshot, never compared to the clock
   ["ui/src/app/components/screens/walls/canvas/scale-build.test.ts"]=1 # passthrough only: a beat's t, carried into the scene, never compared to the clock
   ["internal/api/uigateway_record_test.go"]=1 # injected clock only: srv.cfg.Now starts here and steps a second per call, never compared to the wall clock
+  ["internal/api/auditspool_spool_id_test.go"]=2 # passthrough only: the time in a spool line, replayed as given, never compared to the clock
   ["internal/recording/rfb_test.go"]=4 # injected clock only: the recorder's clock starts here and the test advances it, never compared to the wall clock
   ["internal/api/drive_place_fence_test.go"]=6 # injected clock and passthrough only: gaClock and f.now are the fence's own clock, and BackendStart is a backend row's start echoed back, never compared to the wall clock
   ["internal/egress/proxy/git_broker_policy_window_test.go"]=1 # passthrough only: the minted token's expires_at in a canned broker answer, never compared to the clock
