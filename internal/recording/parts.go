@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 
+	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -69,7 +70,8 @@ func StoredLogMarker(marker []byte) []byte {
 var logSoFarMarker = regexp.MustCompile(`\n\[wardyn-rec: the log so far, [0-9]+ bytes, uploaded while the agent was running\]\n\z`)
 
 // interimLen is how many bytes of b, an upload of size n that ends in tail, are the recording itself: all but a last
-// line that marks a log cut or so far. A later upload of the same recording begins with those bytes.
+// line that marks a log cut or so far, and a mask placeholder right before that line: the cut may have split a secret
+// that the later upload masks whole, or shows to be none. A later upload of the same recording begins with those bytes.
 func interimLen(tail []byte, n int64) int64 {
 	at := LogCutAt(tail)
 	if loc := logSoFarMarker.FindIndex(tail); loc != nil {
@@ -78,8 +80,11 @@ func interimLen(tail []byte, n int64) int64 {
 	if at < 0 {
 		return n
 	}
-	return n - int64(len(tail)-at)
+	return n - int64(len(tail)-len(bytes.TrimSuffix(tail[:at], secretmask.Placeholder())))
 }
+
+// interimTailMax is how much of an upload's end interimLen needs.
+var interimTailMax = LogCutMarkerMax + len(secretmask.Placeholder())
 
 // PartSuffix is the cast-key suffix part n (n >= 2) of a run's cast is stored
 // under. It cannot collide with an attach session's suffix, which is a UUID.

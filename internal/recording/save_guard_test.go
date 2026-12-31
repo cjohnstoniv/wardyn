@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,6 +137,9 @@ func guardContract(t *testing.T, s recording.Store, wantTx bool) {
 	for body, want := range map[string]bool{
 		"a\n": true, "a\nb\n": true, "a\nb\nc\n": false, "b\n": false,
 		"a\n" + soFar: true, "a\n" + string(recording.StoredLogMarker([]byte(soFar))): true, "x\n" + soFar: false,
+		// The cut masked its last bytes, which may begin a secret; the final log shows what they were.
+		"a\n<secret-hidden>" + soFar: true, "x\n<secret-hidden>" + soFar: false, "a\n<secret-hidden>": false,
+		"a\n<secret-hidden>" + recording.LogCutMarker(math.MaxInt64, math.MaxInt64): true,
 	} {
 		g := &noteGuard{earlier: true}
 		if err := logSave(g, body); err != nil || g.same != want {

@@ -396,7 +396,7 @@ func sameCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, 
 
 // beginsCastTx reports, in tx, whether key's bytes begin with data, less its interim marker (interimLen).
 func beginsCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, error) {
-	data = data[:interimLen(data[max(len(data)-LogCutMarkerMax, 0):], int64(len(data)))]
+	data = data[:interimLen(data[max(len(data)-interimTailMax, 0):], int64(len(data)))]
 	sum := sha256.Sum256(data)
 	var begins bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recordings

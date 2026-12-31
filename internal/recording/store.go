@@ -282,7 +282,7 @@ func sameFile(root *os.Root, name string, staged *os.File, earlier bool) (bool, 
 	}
 	size := si.Size()
 	if earlier {
-		tail := make([]byte, min(size, int64(LogCutMarkerMax)))
+		tail := make([]byte, min(size, int64(interimTailMax)))
 		if _, err := staged.ReadAt(tail, size-int64(len(tail))); err != nil {
 			return false, err
 		}
