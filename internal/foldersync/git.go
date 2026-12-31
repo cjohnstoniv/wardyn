@@ -479,7 +479,9 @@ const (
 // A send that took <branch> for the sandbox's reads HEAD again first and
 // fails if it moved: a newer send writes HEAD, then <branch>.
 // Otherwise, before HEAD or a branch is written, an index that differs from
-// HEAD ends the send: it may hold staged work, which idx would drop. A send
+// HEAD ends the send: it may hold staged work, which idx would drop. The check
+// and idx are separate git commands, so what the sandbox stages between them
+// is unstaged. A send
 // cut after it moved the branch leaves such an index too; git reset in the
 // sandbox clears both.
 // HEAD is otherwise written only when it is on another branch; if that branch
