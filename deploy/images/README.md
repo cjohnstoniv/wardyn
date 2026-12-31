@@ -181,6 +181,7 @@ Two details are load-bearing, and copying a shortened form silently drops them:
 
 - Claude's native download pins the manifest before reading the binary's hash.
 - The default version has a baked manifest pin; alternate exact versions require `CLAUDE_MANIFEST_SHA256`.
+- npm packages (npm, pnpm, Codex, Claude Code) are downloaded with `npm pack`, checked by sha256, then installed offline without install scripts. Bump the version and its hashes together. Another `CLAUDE_CODE_VERSION` installs by version, unchecked, and the build log says so.
 - Native downloads refuse `stable`/`latest`; npm and host-staged binaries retain their version/channel behavior.
 - See [native installs](../../docs/adoption/corp-image-authoring.md#native-binary-agent-installs-opt-in-when-public-npm-is-blocked).
 

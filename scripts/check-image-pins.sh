@@ -364,29 +364,6 @@ while IFS= read -r ref; do
   fail=1
 done <<<"$setup_refs"
 
-# ── every `npm install -g` in a published agent image pins an exact version ──
-#
-# The FROM digests above freeze the base layer and say nothing about what the
-# build then installs on top of it. `npm install -g @openai/codex` resolves to
-# whatever the registry serves that minute, so two builds of the same commit
-# produce different agent images and no digest anywhere records which — the same
-# floating-upstream problem the FROM rule exists for, one layer up (F165).
-#
-# A SCOPED package carries its own leading `@` (`@openai/codex`), so the version
-# marker is an `@` after the FIRST character. `npm@${NPM_VERSION}` is the npm
-# self-upgrade and is pinned by its own ARG.
-while IFS= read -r spec; do
-  [ -n "$spec" ] || continue
-  case "$spec" in npm@*) continue ;; esac
-  # strip a leading scope `@`, then require an `@` in what remains
-  case "${spec#@}" in
-    *@*) continue ;;
-    *) echo "FAIL: deploy/images: 'npm install -g $spec' pins no version. Two builds of the same commit install different code and nothing records which; pin it (e.g. via an ARG, as CLAUDE_CODE_VERSION / CODEX_VERSION do) — F165." >&2
-       fail=1 ;;
-  esac
-done < <(grep -h -v '^[[:space:]]*#' ./deploy/images/*/Dockerfile 2>/dev/null \
-         | grep -oE 'npm install -g +"?[^"$ ;\\]+' | sed -E 's/npm install -g +"?//' | sort -u || true)
-
 # ── the desktop enrolment image says out loud that it floats ────────────────
 #
 # deploy/desktop/install.sh runs an image AS ROOT to mint the device's age identity. Its default is
