@@ -230,6 +230,7 @@ case "$3" in
     f="$REG/$(tr '/:' '__' <<<"$4")"
     [ -z "${READ_FAIL:-}" ] || { echo "ERROR: $4: unexpected status: 503" >&2; exit 1; }
     [ -f "$f" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
+    [ -z "${REREAD_FAIL:-}" ] || { echo "ERROR: $4: unexpected status: 503" >&2; exit 1; }
     # LAG: how many reads after a write still say "not found", as a registry catching up does.
     late="$(cat "$f.late" 2>/dev/null || echo 0)"
     [ "$late" -ge "${LAG:-0}" ] || { echo $((late + 1)) >"$f.late"; echo "ERROR: $4: not found" >&2; exit 1; }
@@ -287,6 +288,12 @@ for j in proxy-image agent-images images images-ui-sandbox images-ui-sandbox-sig
   rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" LAG=10 TAG_READ_DELAY=0
   [ "$rc" -ne 0 ] && grep -qF "$xtag was written, but the registry still does not show it" "$WORK/pubout" && ! grep -q 'never moved' "$WORK/pubout" \
     || fail "release.yml's $j does not stop on, and name, a tag it never read back (rc $rc): $(cat "$WORK/pubout")"
+  # Only that answer is asked again: an unreadable registry stops at once, and a read before a write is made once.
+  rm -f "$REGDIR"/*
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" REREAD_FAIL=1 TAG_READ_DELAY=0
+  [ "$rc" -ne 0 ] && [ "$(grep -c 'imagetools inspect' "$WORK/publog")" -eq 2 ] || fail "release.yml's $j read an unreadable registry again after its write (rc $rc): $(cat "$WORK/publog")"
+  rel rel-keep.sh TAG="$xtag" BUILT="$digest" LAG=1 TAG_READ_DELAY=0
+  [ "$rc" -eq 0 ] && [ "$(grep -c 'imagetools inspect' "$WORK/publog")" -eq 1 ] || fail "release.yml's $j read a tag it did not write more than once (rc $rc): $(cat "$WORK/publog")"
   rm -f "$REGDIR"/*
   rel rel-keep.sh TAG="$xtag" BUILT="$digest" READ_FAIL=1
   [ "$rc" -ne 0 ] || fail "release.yml's $j took an unreadable registry for a missing tag"
