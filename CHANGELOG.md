@@ -34,7 +34,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The guide to a runner's lost connection said that a run's network is stopped when its token lapses. Since 0.11.0 it is paused, and comes back by itself after a reconnect within a day.
 - A run whose runner never received its task, because the server stopped while it was starting the run, now ends and its sandbox is removed (#4907).
 - A queued run waits, instead of failing, while its runner reconnects and recording is required.
-- A log upload from during a run no longer replaces the final log when it arrives late.
+- A log upload from during a run no longer replaces the final log when it arrives late. One at the 64 MiB upload limit still can.
 - The list of governance requests reads your own requests first, so other people's no longer push them out.
 - Pausing a Windows VM run is refused. A pause would freeze it under a person at its desktop (#4561).
 - An audit event without an id is no longer stored again each time the audit spool is replayed, and a spool emptied and filled again by another process is read from its start. When the spool's cursor file stops the drain, the log names that file.

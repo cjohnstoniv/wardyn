@@ -664,6 +664,8 @@ def shell_commands(tokens):
 
 def npm_by_name(words):
     """words with a path to npm, pnpm or npx that has arguments after it cut to the program's name."""
+    if words[0] == "install":  # the coreutils one: its paths are files
+        return words
     return [re.sub(r"^.*/(p?npm|npx)$", r"\1", word) for word in words[:-1]] + words[-1:]
 
 

@@ -237,6 +237,7 @@ class NpmPackages(unittest.TestCase):
             "and_chain": f"{self.ARG}RUN {self.PACK} && {self.CHECK} && {self.INSTALL}",
             "literal_hash": f"RUN set -eu; {self.PACK}; {self.CHECK.replace('$SUM', HASH)}; tar -xzf /tmp/a-1.tgz",
             "pnpm": "RUN pnpm install --frozen-lockfile --offline --ignore-scripts",
+            "cache_directories": "RUN install -d /home/agent/.cache/npm /home/agent/.cache/go",
             "no_install": "RUN npm --version && npm config set registry https://example.invalid",
         }.items():
             with self.subTest(name):
