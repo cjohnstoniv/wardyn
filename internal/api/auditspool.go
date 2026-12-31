@@ -270,15 +270,6 @@ func (a *AuditSpool) Append(ev types.AuditEvent) error {
 	return a.appendLine(context.Background(), ev, false)
 }
 
-// spoolLine is one line of the spool: the event, flat, and, for an event of a decision post, DecisionReplay.
-// The mark is additive: a line without it, or the line of an older binary, is a plain event. An older binary
-// that drains a marked line ignores the field and replays it through the generic read-back, as it did before
-// the mark existed.
-type spoolLine struct {
-	types.AuditEvent
-	DecisionReplay bool `json:"decision_replay,omitempty"`
-}
-
 // AppendCtx is Append for an event written under ctx: an event of a decision post (store.WithDecisionReplay)
 // keeps that on disk, so the drain looks it up by run and id within the window, not by id and time. A wait for the
 // file lock does not end with ctx: a client that hangs up must not cost the row, and spoolLockWait bounds the wait.
@@ -287,7 +278,11 @@ func (a *AuditSpool) AppendCtx(ctx context.Context, ev types.AuditEvent) error {
 }
 
 func (a *AuditSpool) appendLine(ctx context.Context, ev types.AuditEvent, decision bool) error {
-	b, err := json.Marshal(spoolLine{AuditEvent: ev, DecisionReplay: decision})
+	if ev.ID == uuid.Nil {
+		// The store finds a replayed event by its id: one without would be stored again at every replay.
+		ev.ID = uuid.New()
+	}
+	b, err := json.Marshal(spoolLine{SpoolID: uuid.NewString(), AuditEvent: ev, DecisionReplay: decision})
 	if err != nil {
 		return err
 	}

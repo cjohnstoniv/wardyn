@@ -263,9 +263,21 @@ func (a *AuditSpool) catchUp(size int64) (replaced bool) {
 	return false
 }
 
-// markStart records how the file and its waiting lines start. One emptied in place that has grown past counted again starts with another
-// line, whose id and time come first, which its size alone does not show; an append changes nothing there. Bytes that
-// cannot be read leave no mark.
+// spoolLine is one line of the spool: the event, flat, and, for an event of a decision post, DecisionReplay.
+// The mark is additive: a line without it, or the line of an older binary, is a plain event. An older binary
+// that drains a marked line ignores the field and replays it through the generic read-back, as it did before
+// the mark existed. SpoolID is new for every append and first in the line, so a file emptied and filled again never
+// starts as it did before (spoolStart), even with the same event. Nothing reads it back: an older binary ignores it,
+// and an older line has none.
+type spoolLine struct {
+	SpoolID string `json:"spool_id,omitempty"`
+	types.AuditEvent
+	DecisionReplay bool `json:"decision_replay,omitempty"`
+}
+
+// markStart records how the file and its waiting lines start. One emptied in place that has grown past counted again
+// starts with another line, whose SpoolID comes first, which its size alone does not show; an append changes nothing
+// there. Bytes that cannot be read leave no mark.
 func (a *AuditSpool) markStart() {
 	sum, ok := spoolStart(a.f, a.counted, a.consumed)
 	if !ok {
@@ -313,7 +325,8 @@ func (a *AuditSpool) compactedAway(size int64) bool {
 var errSpoolStartUnread = errors.New("audit spool: the start of the file cannot be read")
 
 // spoolStart digests the first size bytes of f and the ones before cursor, spoolCursorAnchor of each at most: new
-// content can repeat its first line, and then differs before the cursor. A variable, so a test can fail it.
+// content an older binary wrote has no SpoolID and can repeat its first line, and then mostly differs before the
+// cursor. A variable, so a test can fail it.
 var spoolStart = func(f io.ReaderAt, size, cursor int64) (sum [sha256.Size]byte, ok bool) {
 	start, done := make([]byte, min(size, spoolCursorAnchor)), make([]byte, min(cursor, spoolCursorAnchor))
 	if _, err := f.ReadAt(start, 0); err != nil {
