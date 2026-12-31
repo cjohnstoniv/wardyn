@@ -640,11 +640,9 @@ func TestSync_AFileGrowingAfterItWasRead(t *testing.T) {
 	}
 }
 
-// A cancel while a copy that grew is being checked ends the pass as cancelled, not as a changed file.
-func TestSync_ACancelDuringTheCopysCheckIsNotAChange(t *testing.T) {
-	sy, box, root := pipeSyncer(t, true)
-	putSyncFile(t, filepath.Join(root, "a.txt"), "first", 0o644)
-	pass(t, sy)
+// A cancel while a copy that grew is being checked ends as a cancel, not as a changed file.
+func TestFetch_ACancelDuringTheCopysCheckIsNotAChange(t *testing.T) {
+	sy, box, _ := pipeSyncer(t, true)
 	near, far := net.Pipe()
 	srv, err := sftp.NewServer(far)
 	if err != nil {
@@ -663,11 +661,14 @@ func TestSync_ACancelDuringTheCopysCheckIsNotAChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sy.Client.Close() })
-	rep, err := sy.Pass(ctx)
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v, want the cancel", err)
+	listed, err := os.Stat(b)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if rep != nil && len(rep.Refused) != 0 {
-		t.Errorf("refused = %+v, want nothing listed as changed", rep.Refused)
+	rep := NewReport()
+	var pulled int64
+	_, tmp, err := sy.fetch(ctx, "a.txt", "a.txt", listed, 0o644, rep, &pulled)
+	if tmp != nil || !errors.Is(err, context.Canceled) || len(rep.Refused) != 0 {
+		t.Errorf("tmp %v, err %v, refused %+v: want the cancel and nothing listed", tmp, err, rep.Refused)
 	}
 }
