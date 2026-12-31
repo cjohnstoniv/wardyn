@@ -720,7 +720,7 @@ test.describe("providers — how people connect to Azure DevOps (#1428)", () => 
     await resetProviders(page);
   });
 
-  test("a minted-token row can allow tokens on a person's own runner, and the sandbox choice needs that first", async ({ page }) => {
+  test("a minted-token row can allow tokens on a person's own runner, and never in the sandbox", async ({ page }) => {
     const minted = {
       id: "azure_devops",
       kind: "azure_devops",
@@ -738,15 +738,13 @@ test.describe("providers — how people connect to Azure DevOps (#1428)", () => 
     const row = page.getByTestId("provider-row-azure_devops");
     const runner = row.getByRole("switch", { name: ADO_ENTRA_EDITOR.RUNNER_TOGGLE });
     const sandbox = row.getByRole("switch", { name: ADO_ENTRA_EDITOR.SANDBOX_TOGGLE });
-    await expect(sandbox).toBeDisabled();
     await runner.click();
-    await sandbox.click();
+    await expect(sandbox).toHaveCount(0);
     await saveProviders(page);
-    expect((sent!.git[0].entra as Record<string, unknown>)).toEqual(expect.objectContaining({ runner_resident: true, runner_resident_sandbox: true }));
+    expect((sent!.git[0].entra as Record<string, unknown>)).toEqual(expect.objectContaining({ runner_resident: true }));
+    expect((sent!.git[0].entra as Record<string, unknown>).runner_resident_sandbox).toBeFalsy();
 
-    // Turning the runner choice off takes the sandbox choice with it.
     await runner.click();
-    await expect(sandbox).toBeDisabled();
     await saveProviders(page);
     expect((sent!.git[0].entra as Record<string, unknown>).runner_resident).toBeFalsy();
     expect((sent!.git[0].entra as Record<string, unknown>).runner_resident_sandbox).toBeFalsy();
