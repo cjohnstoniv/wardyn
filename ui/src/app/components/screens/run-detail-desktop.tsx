@@ -193,7 +193,7 @@ export function DesktopCard({ run, macOS: given }: { run: RunDetail; macOS?: Mac
         )}
         {/* A local window's own lines are its section's; the Mac's lines name the Mac. */}
         {!background && viewOnly && !localOpen && (
-          <p className="mt-2 text-meta leading-relaxed text-muted-foreground">{windowWay ? MAC_WINDOW.watchLine : DESKTOP.observeOnlyMacOS}</p>
+          <p className="mt-2 text-meta leading-relaxed text-muted-foreground">{windowState === "open" ? MAC_WINDOW.watchLine : DESKTOP.observeOnlyMacOS}</p>
         )}
         {/* A window refusal sits under the line above: the browser can still watch, and this says why no window opens. */}
         {running && !asHelper && <MacWindowRefusal run={run} />}
