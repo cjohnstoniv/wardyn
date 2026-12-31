@@ -27,6 +27,10 @@ func (a *AuditSpool) consumedPath() string { return a.path + ".consumed" }
 // than returned so the cost is visible without being fatal.
 func (a *AuditSpool) saveSpoolCursor() { _ = a.writeSpoolCursor(a.consumed) }
 
+// errSpoolCursorStuck ends a pass that could not empty or rewrite the spool: its saved cursor could be neither
+// written nor deleted.
+var errSpoolCursorStuck = errors.New("audit spool: the cursor cannot be reset")
+
 // resetSpoolCursor takes the saved offset back before a caller empties or replaces the file it describes: left there,
 // it could hide the first lines of the next content. A full volume takes no new cursor, so the old one is then deleted.
 func (a *AuditSpool) resetSpoolCursor() error {
@@ -34,7 +38,7 @@ func (a *AuditSpool) resetSpoolCursor() error {
 		return nil
 	}
 	if err := os.Remove(a.consumedPath()); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("audit spool: reset the cursor: %w", err)
+		return fmt.Errorf("%w: %w", errSpoolCursorStuck, err)
 	}
 	return nil
 }

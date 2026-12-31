@@ -485,12 +485,13 @@ func tailExportFrom(ctx context.Context, path string, mapper mapLiner, sink *eve
 				continue
 			}
 			// Rotated or truncated: the new file is read from its start, however late it appears.
-			if next, is := rotated(place.opened, place.pos, path); is {
+			if next, renamed, is := rotated(place.opened, place.pos, path); is {
 				// Kept open from here: by the end of the read below the path can name the file after this one.
 				place.successor = next
 				// A renamed file may have been written to since the read above, so it is read to its end once
-				// more. One truncated in place no longer holds what was read, and is not.
-				if same, herr := place.holds(place.f); !drained && same && herr == nil {
+				// more. One truncated in place is not, even when it was filled again with the same bytes: all of
+				// it is read from the start next.
+				if same, herr := place.holds(place.f); renamed && !drained && same && herr == nil {
 					drained = true
 					continue
 				}
@@ -720,25 +721,36 @@ func processLine(line []byte, mapper mapLiner, sink *eventSink) {
 // old check would keep polling the orphaned, no-longer-written old inode
 // forever while new data piles up under the same path. Comparing inode
 // numbers (stable across a rename) catches that case too.
-// next is the file that was judged, open, so a rename right after cannot put another in its place; nil when it could
-// not be opened, and it is then judged by its name.
-func rotated(opened os.FileInfo, pos int64, path string) (next *os.File, is bool) {
+// next is the file that was judged, open, so a rename right after cannot put another in its place; nil when it is
+// there but could not be opened, and it is then judged by its name. renamed says it is another file than the open
+// one, not that one truncated in place.
+func rotated(opened os.FileInfo, pos int64, path string) (next *os.File, renamed, is bool) {
 	var fi os.FileInfo
-	next, err := os.Open(path)
+	next, err := openExport(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		// The gap of a rename. The file may be there by now, and must be held open once it is noticed.
+		next, err = openExport(path)
+	}
 	if err == nil {
 		fi, err = next.Stat()
-	} else {
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		fi, err = os.Stat(path)
 	}
 	// On an error the file is gone momentarily; keep our handle and retry.
-	if err == nil && (fi.Size() < pos || inode(fi) != inode(opened)) {
-		return next, true
+	if err == nil {
+		renamed = inode(fi) != inode(opened)
+		if renamed || fi.Size() < pos {
+			return next, renamed, true
+		}
 	}
 	if next != nil {
 		_ = next.Close()
 	}
-	return nil, false
+	return nil, false, false
 }
+
+// openExport is the open rotated judges the export by; a variable so a test can fail it.
+var openExport = os.Open
 
 // inode extracts the inode number from a os.Stat/os.File.Stat result. Returns
 // 0 (a no-op comparison) if the platform doesn't expose *syscall.Stat_t.
