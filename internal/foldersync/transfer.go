@@ -220,6 +220,7 @@ func (sy *Syncer) pull(ctx context.Context, rel string, r os.FileInfo, walked *s
 	if !kept {
 		return sy.listedConflict(ctx, rel, r, rep, pulled)
 	}
+	sy.listFirstPart(rep, rel)
 	rep.Pulled = append(rep.Pulled, rel)
 	return nil
 }
@@ -247,6 +248,14 @@ func (sy *Syncer) refuseChanged(rep *Report, rel, reason string) {
 	if sy.Opts.RunnerPass {
 		rep.unsynced(rel)
 		rep.notPreserved("bring back " + rel + ": it changed while it was read")
+	}
+}
+
+// listFirstPart lists rel, whose bytes are now on the laptop, if the sandbox had appended to it by the time they
+// were read. A write a local save stopped brought nothing back, and is not listed here.
+func (sy *Syncer) listFirstPart(rep *Report, rel string) {
+	if rep.growing[rel] {
+		sy.refuseChanged(rep, rel, "still growing: only its first part was brought back")
 	}
 }
 
@@ -299,15 +308,17 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 	case serr != nil:
 		err = sy.keptFailed(ctx, rep, rel, "stat in the sandbox", serr)
 	case !now.Mode().IsRegular() || (n != r.Size() || remoteSide(now) != remoteSide(r)) && !sy.grewOnly(rel, tmp, n, r, now):
-		// Short or rewritten since it was listed: the bytes may be part of a file.
+		// Short or rewritten since it was listed: the bytes may be part of a file. A cancel cuts the check's own
+		// read, which says nothing about the file.
+		if cerr := ctx.Err(); cerr != nil {
+			now, err = nil, sy.keptFailed(ctx, rep, rel, "check the copy of", cerr)
+		}
 	default:
 		if err = tmp.Chmod(mode); err != nil {
 			now, err = nil, sy.keptFailed(ctx, rep, rel, "set the local mode", err)
 			break
 		}
-		if n < now.Size() {
-			sy.refuseChanged(rep, rel, "still growing: only its first part was brought back")
-		}
+		rep.growing[rel] = n < now.Size() // listed by listFirstPart once these bytes are on the laptop
 		if n != now.Size() {
 			now = r
 		}

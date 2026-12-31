@@ -25,6 +25,8 @@ let mockKnows = true;
 let mockPending: ApprovalRequest[] = [];
 // When set, the next PENDING read is held until this promise settles.
 let mockPendingGate: Promise<void> | null = null;
+// The rows the last PENDING read answered with.
+let servedPending: ApprovalRequest[] = [];
 let mockWaiting: ApprovalRequest[] = [];
 let mockTruncated = false;
 let mockDecided: Partial<Record<string, ApprovalRequest[]>> = {};
@@ -37,6 +39,7 @@ vi.mock("../../lib/api/approvals", () => ({
       if (state !== "PENDING") return mockDecided[state] ?? [];
       // The rows as they stood when the read was asked for; a held read answers with those once it is released.
       const rows = mockPending;
+      servedPending = rows;
       const gate = mockPendingGate;
       mockPendingGate = null;
       if (gate) await gate;
@@ -308,8 +311,13 @@ const expectGone = () => {
       const dialog = await screen.findByRole("dialog");
       mockPending = [others("b1")];
       await pollOnce();
+      // The Pending read saw the uncapped row, and the Waiting one still caps the dialog.
+      expect(servedPending).toBe(mockPending);
       expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      mockWaiting = [others("b1")];
+      await pollOnce();
+      expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeEnabled();
     });
 
     it("cannot be submitted when the request is in neither list any more", async () => {

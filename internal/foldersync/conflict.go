@@ -97,6 +97,7 @@ func (sy *Syncer) conflict(ctx context.Context, rel string, l syncFile, r os.Fil
 			return sy.keptFailed(ctx, rep, rel, "keep the local file", err)
 		}
 		if kept {
+			sy.listFirstPart(rep, rel)
 			if tmp != nil { // nothing was brought back: the budget is for the files still owed
 				*pulled -= r.Size()
 				rep.BytesIn -= r.Size()
@@ -246,6 +247,7 @@ func (sy *Syncer) keepConflict(ctx context.Context, rel string, r os.FileInfo, t
 		sy.State.Kept = map[string]KeptCopy{}
 	}
 	sy.State.Kept[rel] = KeptCopy{Remote: remoteSide(r), Name: name, Local: side}
+	sy.listFirstPart(rep, rel)
 	if !existed { // a copy already there is no progress, or a retry could count it forever
 		rep.Kept = append(rep.Kept, rel)
 	}

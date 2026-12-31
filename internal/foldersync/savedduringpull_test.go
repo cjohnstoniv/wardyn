@@ -559,3 +559,29 @@ func TestCopyToTrash_AFolderNamedLikeAKeptFile(t *testing.T) {
 		t.Errorf("said %q, want it to name %s", said.String(), want)
 	}
 }
+
+// A kept name as long as the filesystem takes is cut, at a rune boundary, to make room for its number.
+func TestCopyToTrash_ANameAtTheLongestLength(t *testing.T) {
+	dir, trash := t.TempDir(), t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	long := strings.Repeat("é", 127) + "x" // 255 bytes, so the cut for ".2" falls inside a rune
+	numberedName := strings.Repeat("é", 126) + ".2"
+	putSyncFile(t, filepath.Join(dir, long), "the file", 0o644)
+	for _, want := range []string{long, numberedName} {
+		if kept, err := copyToTrash(root, long, trash); err != nil || kept != filepath.Join(trash, want) {
+			t.Fatalf("kept = %q, %v; want %s", kept, err, want)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, long)); err != nil {
+		t.Fatal(err)
+	}
+	putSyncFile(t, filepath.Join(dir, long, "b"), "in the folder", 0o644)
+	kept, err := copyToTrash(root, long+"/b", trash)
+	if err != nil || kept != filepath.Join(trash, strings.Repeat("é", 126)+".3", "b") {
+		t.Errorf("kept = %q, %v; want it under the cut name .3", kept, err)
+	}
+}

@@ -263,18 +263,21 @@ export function EntraEditor({
                 {operator && <span className="block text-meta text-muted-foreground">{E.RUNNER_TOGGLE_HINT}</span>}
               </span>
             </div>
-            <div className="mt-4 flex items-start gap-2.5">
-              <Switch
-                checked={cfg.runner_resident_sandbox === true}
-                disabled={!operator || cfg.runner_resident !== true}
-                label={E.SANDBOX_TOGGLE}
-                onChange={(on) => set({ runner_resident_sandbox: on ? true : undefined })}
-              />
-              <span>
-                <span className="block text-body font-medium text-foreground">{E.SANDBOX_TOGGLE}</span>
-                {operator && <span className="block text-meta text-muted-foreground">{E.SANDBOX_TOGGLE_HINT}</span>}
-              </span>
-            </div>
+            {/* It has no effect, and the server refuses to turn it on: shown only where it was stored on, to turn it off. */}
+            {cfg.runner_resident_sandbox === true && (
+              <div className="mt-4 flex items-start gap-2.5">
+                <Switch
+                  checked
+                  disabled={!operator}
+                  label={E.SANDBOX_TOGGLE}
+                  onChange={() => set({ runner_resident_sandbox: undefined })}
+                />
+                <span>
+                  <span className="block text-body font-medium text-foreground">{E.SANDBOX_TOGGLE}</span>
+                  {operator && <span className="block text-meta text-muted-foreground">{E.SANDBOX_TOGGLE_HINT}</span>}
+                </span>
+              </div>
+            )}
             {/* The server honours it only on a minted row (localADOGrantOrigin); a bearer row would save it and ignore it. */}
             {tokenMode === "minted_pat" && (
               <div className="mt-4 flex items-start gap-2.5">

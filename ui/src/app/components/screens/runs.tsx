@@ -327,6 +327,8 @@ export function RunsScreen() {
   const noMatch = status === "ready" && !trueEmpty && shownRuns.length === 0 && (nothingHidden || activeFilter || filters.segment !== "all");
   // A segment's own empty state (Services is the approved one): none of that shape, and no other filter or hidden
   // run to blame.
+  // The hidden counts cover every segment unless the server read this one alone (Services), so only then are they shown.
+  const agedNoteCounts = filters.segment === "all" || !!serviceRuns;
   // A first page that was cut short cannot say the segment is empty: the run it wants may be on a later page.
   const segmentEmpty = noMatch && filters.segment !== "all" && !activeFilter && nothingHidden && !truncated ? SEGMENT_EMPTY[filters.segment] : undefined;
   const segmentPartial = noMatch && filters.segment !== "all" && truncated;
@@ -434,8 +436,7 @@ export function RunsScreen() {
                   </Button>
                 }
               />
-              {/* The hidden counts cover every segment unless the server read this one alone (Services). */}
-              {(filters.segment === "all" || serviceRuns) && (
+              {agedNoteCounts && (
                 <div className="px-4 pb-4 text-center">
                   <RunsAgedNote
                     older={hiddenOlder}
@@ -478,13 +479,15 @@ export function RunsScreen() {
                 ))
               )}
 
-              <RunsAgedNote
-                older={hiddenOlder}
-                killed={hiddenKilled}
-                endedWithin={filters.endedWithin}
-                onShow30={() => setFilters({ ...filters, endedWithin: "30d" })}
-                onIncludeKilled={() => setFilters({ ...filters, includeKilled: true })}
-              />
+              {agedNoteCounts && (
+                <RunsAgedNote
+                  older={hiddenOlder}
+                  killed={hiddenKilled}
+                  endedWithin={filters.endedWithin}
+                  onShow30={() => setFilters({ ...filters, endedWithin: "30d" })}
+                  onIncludeKilled={() => setFilters({ ...filters, includeKilled: true })}
+                />
+              )}
               {truncated && <p className="text-meta text-muted-foreground">{runsTruncatedNote(LIST_LIMIT)}</p>}
             </div>
           )}

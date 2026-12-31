@@ -13,6 +13,7 @@ import type { Workload } from "../../lib/types/workloads";
 import { LIST_LIMIT } from "../../lib/api/core";
 import { OperatorProvider } from "../wardyn/operator-context";
 import { STALE_NOTE, STATES } from "../wardyn/states";
+import { WORKLOADS } from "../wardyn/copy/workloads";
 import { WorkloadsScreen } from "./workloads";
 
 const listMock = vi.fn();
@@ -295,14 +296,14 @@ describe("Workload drawer", () => {
     listMock.mockImplementation(async () => fullPage());
     renderScreen("/workloads?workload=far-away&owner=service%3Afar");
     await screen.findByRole("dialog");
-    expect(screen.queryByText(STALE_NOTE)).toBeNull();
+    expect(screen.queryByText(WORKLOADS.STALE_ONE)).toBeNull();
     await refocus();
     // The drawer is modal, so the note and its Retry are in it.
     const drawer = within(screen.getByRole("dialog"));
-    expect(await drawer.findByText(STALE_NOTE)).toBeInTheDocument();
+    expect(await drawer.findByText(WORKLOADS.STALE_ONE)).toBeInTheDocument();
     getMock.mockResolvedValue(wl({ name: "far-away", owner: "service:far" }));
     await userEvent.click(drawer.getByRole("button", { name: STATES.RETRY }));
-    await waitFor(() => expect(drawer.queryByText(STALE_NOTE)).toBeNull());
+    await waitFor(() => expect(drawer.queryByText(WORKLOADS.STALE_ONE)).toBeNull());
   });
 
   it("a reason the console does not tell reads as the server's own sentence", async () => {

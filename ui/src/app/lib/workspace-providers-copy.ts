@@ -392,8 +392,8 @@ export const ADO_ENTRA_EDITOR = {
   REST_TOGGLE_HINT:
     "Off restricts every run on this row to git only — clone and push. On allows the capabilities below through the same proxy gate.",
   // A token Wardyn creates can stay in a self-hosted runner's keystore for the run (row.entra.runner_resident),
-  // and a second switch (runner_resident_sandbox, which needs the first) is stored and audited but has no effect in
-  // this version: no run reads it. Off by default.
+  // and a second switch (runner_resident_sandbox) has no effect in this version: no run reads it, the server refuses
+  // to turn it on, and it shows only where it was stored on. Off by default.
   RUNNER_TOGGLE: "Allow tokens to be held on a person's own runner",
   RUNNER_TOGGLE_HINT:
     "Off by default. Lets the runner's proxy hold a token Wardyn mints for a run, in its memory only, where the delivery policy also allows it. Saved and audited.",

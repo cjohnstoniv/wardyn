@@ -106,6 +106,8 @@ export function WorkloadsScreen() {
       }),
     );
   }, [rows, offPage, openName, openOwner]);
+  // Only the one workload's own read failed: the list behind it is current.
+  const staleNote = failed ? undefined : W.STALE_ONE;
   const selected = listed ?? (full && linked && sameWorkload(linked, openName, openOwner) ? linked : null);
   const open = (w: Workload | null) => setParams(w ? { workload: w.name, owner: w.owner } : {}, { replace: true });
   // A name-only link takes the owner it first resolved to, so a poll never moves the open drawer to another owner's.
@@ -187,7 +189,7 @@ export function WorkloadsScreen() {
     <PageContainer width="list" className="space-y-5 pb-24">
       <PageHeader title={W.TITLE} />
       <div className="overflow-hidden rounded-xl border border-border bg-card">
-        {rows && (failed || linkedFailed) && <StaleNote onRetry={load} />}
+        {rows && (failed || linkedFailed) && <StaleNote onRetry={load}>{staleNote}</StaleNote>}
         {body}
       </div>
       {/* Keyed, so an open delete confirmation never carries over to another workload. */}
@@ -199,6 +201,7 @@ export function WorkloadsScreen() {
         onClose={() => open(null)}
         onChanged={load}
         stale={!!failed || linkedFailed}
+        staleNote={staleNote}
       />
     </PageContainer>
   );
