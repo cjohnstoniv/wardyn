@@ -218,24 +218,90 @@ func TestFolder_RefusesAHiddenFolderUnlessItIsInsideANamedRoot(t *testing.T) {
 	}
 }
 
-func TestStartupFolder(t *testing.T) {
-	for _, c := range []struct{ root, rel, home, goos, want string }{
-		{"/Users/ana", "Library", "/Users/ana", "darwin", "Library"},
-		{"/Users/ana", "library/LaunchAgents", "/Users/ana", "darwin", "library"},
-		{"/Users", "bo/Library/LaunchAgents", "/Users/ana", "darwin", "Library"},
-		{"/", "Users/ana/Library", "", "darwin", "Library"},
-		{"/Volumes/x/ana", "Library", "/Volumes/x/ana", "darwin", "Library"},
-		{"/Users/ana", "game/Library", "/Users/ana", "darwin", ""},
-		{"/Users/ana/Library", "Notes", "/Users/ana", "darwin", ""},
-		{"/home/ana", "Library", "/home/ana", "linux", ""},
-		{"/home/ana", ".config", "/home/ana", "linux", ".config"},
-		{"/home/ana", "code/.git/hooks", "/home/ana", "linux", ".git"},
-		{"/home/ana", ".", "/home/ana", "linux", ""},
-		{"/home/ana", "code/a.b", "/home/ana", "linux", ""},
-	} {
-		if got := startupFolder(c.root, c.rel, c.home, c.goos); got != c.want {
-			t.Errorf("startupFolder(%q, %q, %q, %s) = %q, want %q", c.root, c.rel, c.home, c.goos, got, c.want)
+// judgeAs makes s judge paths as on a Mac whose /Users is the folder users, or as on another system when empty.
+func judgeAs(s *Server, users string) *Server {
+	s.users = users
+	return s
+}
+
+// A home folder, and a folder above one, carries the hidden folders and the Library in it: neither is passed
+// or surveyed when a root sits above it. A folder inside the home is.
+func TestFolder_RefusesAHomeFolderAndWhatHoldsIt(t *testing.T) {
+	top := home(t)
+	users := filepath.Join(top, "Volumes", "Users")
+	for _, d := range []string{"ana/code", "ana/.config/autostart", "bo/code", "Shared/work"} {
+		put(t, filepath.Join(users, d, "x"), "x")
+	}
+	t.Setenv("HOME", filepath.Join(users, "ana"))
+	check := func(s *Server, p string, want bool) {
+		t.Helper()
+		_, err := s.list(context.Background(), runnerwire.ListFoldersArgs{Path: p, Survey: true})
+		dir, ferr := s.folder(p)
+		if ferr == nil {
+			_ = dir.Close()
 		}
+		if want != refused(err) || want != refused(ferr) || !want && (err != nil || ferr != nil) {
+			t.Errorf("%s with users %q: survey err = %v, pass err = %v, want refused %v", p, s.users, err, ferr, want)
+		}
+	}
+	for _, s := range []*Server{judgeAs(newServer(t, top), ""), judgeAs(newServer(t, top), users)} {
+		check(s, filepath.Dir(users), true)
+		check(s, users, true)
+		check(s, filepath.Join(users, "ana"), true)
+		check(s, filepath.Join(users, "bo"), s.users != "")
+		check(s, filepath.Join(users, "ana", "code"), false)
+		check(s, filepath.Join(users, "bo", "code"), false)
+		check(s, filepath.Join(users, "Shared"), false)
+	}
+}
+
+// On a Mac the Library of a home folder is refused, under any path that names the same home folder. A Library
+// elsewhere is a plain folder, and so is one on another system.
+func TestFolder_RefusesTheLibraryOfAMacHome(t *testing.T) {
+	top := home(t)
+	users, ana := filepath.Join(top, "Users"), filepath.Join(top, "Volumes", "x", "ana")
+	for _, p := range []string{filepath.Join(ana, "Library", "LaunchAgents"), filepath.Join(ana, "game", "Library"), filepath.Join(users, "bo", "Library")} {
+		put(t, filepath.Join(p, "x"), "x")
+	}
+	t.Setenv("HOME", ana)
+	mac := judgeAs(newServer(t, top, ana), users)
+	for p, want := range map[string]bool{
+		filepath.Join(ana, "Library"):                 true,
+		filepath.Join(ana, "Library", "LaunchAgents"): true,
+		filepath.Join(users, "bo", "Library"):         true,
+		filepath.Join(ana, "game", "Library"):         false,
+	} {
+		if _, err := mac.list(context.Background(), runnerwire.ListFoldersArgs{Path: p, Survey: true}); refused(err) != want {
+			t.Errorf("a survey of %s on a Mac: err = %v, want refused %v", p, err, want)
+		}
+		if dir, err := mac.folder(p); refused(err) != want {
+			t.Errorf("a pass of %s on a Mac: err = %v, want refused %v", p, err, want)
+		} else if err == nil {
+			_ = dir.Close()
+		}
+	}
+	other := judgeAs(newServer(t, top), "")
+	if _, err := other.list(context.Background(), runnerwire.ListFoldersArgs{Path: filepath.Join(ana, "Library"), Survey: true}); err != nil {
+		t.Errorf("a folder named Library on another system was refused: %v", err)
+	}
+	// A second path to the same home, as /System/Volumes/Data gives on a Mac.
+	alias := filepath.Join(t.TempDir(), "data")
+	if err := os.Symlink(filepath.Dir(ana), alias); err != nil {
+		t.Fatal(err)
+	}
+	if got := mac.startupFolder(alias, "ana/library/LaunchAgents"); got != "library" {
+		t.Errorf("startupFolder through a second path = %q, want library", got)
+	}
+	if !mac.holdsHome(filepath.Join(alias, "ana")) || !mac.holdsHome("/System/Volumes") {
+		t.Error("a second path to a home folder, or a folder above that path, was not taken for one that holds a home")
+	}
+}
+
+// A credential folder is refused as one, in a pass as in a survey, though its name starts with a dot.
+func TestFolder_NamesCredentialsFirst(t *testing.T) {
+	h := home(t)
+	if _, err := newServer(t, h).folder(filepath.Join(h, "code", ".ssh")); !refused(err) || !strings.Contains(err.Error(), "holds credentials") {
+		t.Errorf("a pass of .ssh: err = %v, want the credentials refusal", err)
 	}
 }
 

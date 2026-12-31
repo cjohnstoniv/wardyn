@@ -26,6 +26,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -78,8 +79,9 @@ type Server struct {
 	// handles are the roots, opened once by New and closed when ctx ends: every folder is opened from
 	// its root's handle, never again by its path.
 	handles []*os.Root
-	// userHome is the home folder of the runner's user, resolved; empty when it has none.
-	userHome string
+	// homes is homeFolders. users is the folder of everyone's home folders on macOS, and empty elsewhere.
+	homes []string
+	users string
 
 	// Clock turns the organisation's deadline for a pass into time left here: srvclock.Clock does it
 	// from the authenticated hello. Nil, or no reading yet, reads every deadline as absent.
@@ -108,8 +110,9 @@ func New(ctx context.Context, roots []string, stateDir string) (*Server, error) 
 		return nil, errors.New("folders: no root folder")
 	}
 	s := &Server{ctx: ctx, stateDir: filepath.Join(stateDir, "folders"), passes: map[uint32]*pass{}, byRun: map[uuid.UUID]bool{}}
-	if h, err := os.UserHomeDir(); err == nil {
-		s.userHome, _ = filepath.EvalSymlinks(h)
+	s.homes = homeFolders()
+	if runtime.GOOS == "darwin" {
+		s.users = "/Users"
 	}
 	// A root refused below closes every root opened before it.
 	built := false
@@ -186,7 +189,7 @@ func (s *Server) closeRoots() {
 
 // credentialUnder is Options.Credential for every pass and survey of dir: a path inside the chosen folder
 // that is or goes through a credential folder never crosses either way. It is judged with dir in front, so
-// a folder such as ~/Library or ~/.config leaves out Keychains, gh and gcloud under it, as a deeper pass does.
+// a folder named Library leaves out Keychains under it, as a pass of the folder above does.
 func credentialUnder(dir string) func(rel string) bool {
 	return func(rel string) bool { return runner.DeniedUserSegmentUnder(dir, rel) != "" }
 }
@@ -221,18 +224,27 @@ func (s *Server) Call(ctx context.Context, peer *runnerwire.Peer, id uint32, met
 
 // folder checks p, a path the organisation named, and returns it opened (browsable).
 func (s *Server) folder(p string) (*os.Root, error) {
-	if err := s.sendable(p); err != nil {
+	dir, err := s.browsable(p)
+	if err != nil {
 		return nil, err
 	}
-	return s.browsable(p)
+	if err := s.sendable(p); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
 }
 
-// sendable refuses a path that may be browsed but never sent: a root itself, and a folder a login
-// starts programs from (startupFolder). It holds for a pass and for the survey before one. The rule
-// counts from the root, so a person can still name such a folder as a root and share what is in it.
+// sendable refuses a path that browsable accepts but that is never sent: a root itself, a home folder
+// or a folder above one (holdsHome), and a folder a login starts programs from (startupFolder). It
+// holds for a pass and for the survey before one. The last rule counts from the root, so a person can
+// still name such a folder as a root and share the folders in it.
 func (s *Server) sendable(p string) error {
 	if slices.Contains(s.roots, p) {
 		return runnerwire.Refuse("a whole shared folder is never sent: choose a folder inside it")
+	}
+	if s.holdsHome(p) {
+		return runnerwire.Refuse("a home folder, or a folder above one, is never sent: choose a folder inside it")
 	}
 	refused := ""
 	for _, r := range s.roots {
@@ -240,35 +252,90 @@ func (s *Server) sendable(p string) error {
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		seg := startupFolder(r, rel, s.userHome, runtime.GOOS)
+		seg := s.startupFolder(r, rel)
 		if seg == "" {
 			return nil
 		}
 		refused = seg
 	}
-	if refused != "" {
-		return runnerwire.Refuse("a folder that is or is inside %s is never sent: programs start from hidden folders and from a Mac's Library", refused)
-	}
-	return nil // outside every root: browsable refuses it
+	return runnerwire.Refuse("a folder that is or is inside %s is never sent: programs start from hidden folders and from a Mac's Library", refused)
 }
 
 // startupFolder is the first name in rel, a path below root, that is a hidden folder or, on macOS, the
 // Library of a home folder; empty when there is none. Autostart entries, systemd user units and
 // LaunchAgents live there, so what a run changed must never be written into one. A Library anywhere
-// else is a plain folder, as in many projects. The names are compared without case: macOS ignores it.
-func startupFolder(root, rel, userHome, goos string) string {
+// else is a plain folder, as in many projects.
+func (s *Server) startupFolder(root, rel string) string {
 	at := root
 	for _, name := range strings.Split(filepath.ToSlash(rel), "/") {
 		if strings.HasPrefix(name, ".") && name != "." {
 			return name
 		}
-		if goos == "darwin" && strings.EqualFold(name, "Library") &&
-			(strings.EqualFold(at, userHome) || strings.EqualFold(filepath.Dir(at), "/Users")) {
+		if s.users != "" && strings.EqualFold(name, "Library") && s.isHome(at) {
 			return name
 		}
 		at = filepath.Join(at, name)
 	}
 	return ""
+}
+
+// isHome reports whether dir is a home folder: the runner's user's or, on macOS, any in /Users but Shared.
+func (s *Server) isHome(dir string) bool {
+	return slices.ContainsFunc(s.homes, func(h string) bool { return sameDir(dir, h) }) ||
+		s.users != "" && sameDir(filepath.Dir(dir), s.users) && !strings.EqualFold(filepath.Base(dir), "Shared")
+}
+
+// holdsHome reports whether p is a home folder or a folder above one: what a login starts programs from
+// would cross with it. macOS also shows the volume that holds /Users at /System/Volumes/Data.
+func (s *Server) holdsHome(p string) bool {
+	if s.isHome(p) {
+		return true
+	}
+	below := s.homes
+	if s.users != "" {
+		below = append(slices.Clone(below), s.users, "/System/Volumes/Data")
+	}
+	for _, d := range below {
+		for ; ; d = filepath.Dir(d) {
+			if sameDir(p, d) {
+				return true
+			}
+			if d == filepath.Dir(d) {
+				break
+			}
+		}
+	}
+	return false
+}
+
+// sameDir compares the directories, not their paths: macOS ignores case and has two paths to a home folder.
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
+}
+
+// homeFolders is the home folders of the runner's user, resolved: the one $HOME names and the account's own.
+func homeFolders() []string {
+	var named, out []string
+	if h, err := os.UserHomeDir(); err == nil {
+		named = append(named, h)
+	}
+	if u, err := user.Current(); err == nil {
+		named = append(named, u.HomeDir)
+	}
+	for _, h := range named {
+		if real, err := filepath.EvalSymlinks(h); err == nil && filepath.IsAbs(real) && !slices.Contains(out, real) {
+			out = append(out, real)
+		}
+	}
+	return out
 }
 
 // browsable is folder's check without the root refusal: a root can be opened to list what is

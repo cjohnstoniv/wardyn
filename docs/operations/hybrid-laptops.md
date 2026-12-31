@@ -371,7 +371,8 @@ install, outbound only.
    ```
 
    It needs no Docker, and lists your home folder unless `--folder-root <dir>` (repeatable) narrows it.
-   It never sends a hidden folder (one with a name that starts with a dot on its path) or the `Library` of a Mac home folder, because programs start from there. To share a folder inside one, name the hidden folder itself with `--folder-root`.
+   It never sends a hidden folder (its name starts with a dot), a folder inside one, or the `Library` of a Mac home folder, because programs start from there. Hidden folders inside the folder you choose, such as `.github`, still go with it.
+   To share a folder inside a hidden one, name the hidden folder with `--folder-root`. That shares every folder in it: `~/.config` also shares `~/.config/autostart`, where a run could add a program that starts when you sign in.
    At start it opens every folder from the top of the drive down to each root: if your user cannot read one, it refuses to start and names that folder.
    Also set `"substrate": "folders"` in `runnerd.json` ([the settings file](../runner-registration.md#the-runners-settings-file)), so `wardyn-runnerd doctor` reads the same substrate as `serve`. Setup does not write it.
 3. In New Run, add "Your computer" under Files, pick the folder, and choose **Both ways** or **Copy in only**.
@@ -441,6 +442,7 @@ What happens:
   symlinks are refused, and `WARDYN_SYNC_DENY` applies to every pass.
 - The runner checks every path itself:
   - It lists only folders under its roots, and never sends a root whole: open it and choose a folder inside.
+  - It never sends a home folder or a folder above one, a hidden folder, or the `Library` of a Mac home folder.
   - It follows no symlink.
   - It refuses a credential folder. Each pass, both ways, leaves out every one inside yours, at any depth and
     letter case: `.ssh`, `.aws`, `.azure`, `.claude`, `.wardyn`, `.gnupg`, `.docker`,
