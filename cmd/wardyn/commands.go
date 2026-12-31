@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -812,6 +811,21 @@ only at the end.`,
 					return err
 				}
 			}
+			if !follow {
+				// One read in the server's own order, oldest first: nothing to reverse or sort, so rows of one
+				// timestamp stay in sequence.
+				printed := 0
+				if err := auditPages(cmd.Context(), c, id, sdk.AuditFilter{}, func(e types.AuditEvent) {
+					fmt.Fprintln(cmd.OutOrStdout(), logLine(e))
+					printed++
+				}); err != nil {
+					return err
+				}
+				if printed == 0 {
+					return runErr
+				}
+				return nil
+			}
 			var tail logTail
 			var end followEnd
 			wait := interval
@@ -822,20 +836,11 @@ only at the end.`,
 				if err != nil {
 					return err
 				}
-				if !follow { // a server too old for ?order=desc answered oldest first, and poll reversed it
-					slices.SortStableFunc(newEvents, func(a, b types.AuditEvent) int { return a.Time.Compare(b.Time) })
-				}
 				for _, e := range newEvents {
 					fmt.Fprintln(cmd.OutOrStdout(), logLine(e))
 					end.see(e)
 				}
 				fresh := len(newEvents)
-				if !follow {
-					if fresh == 0 {
-						return runErr
-					}
-					return nil
-				}
 				run, err := c.GetRun(cmd.Context(), id)
 				if err != nil {
 					return err

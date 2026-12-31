@@ -72,7 +72,7 @@ func (k completionKind) missing() string {
 // keeps it as the fallback. An exit already read stands whatever a later page does.
 func completionOf(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, kind completionKind, partial bool) {
 	f := completionFold{kind: completionAbsent}
-	err := completionPages(ctx, c, runID, func(e types.AuditEvent) {
+	err := auditPages(ctx, c, runID, sdk.AuditFilter{ActionPrefix: "run.complete"}, func(e types.AuditEvent) {
 		if e.Action == "run.complete" {
 			f.add(e)
 		}
@@ -126,16 +126,16 @@ func (f *completionFold) add(e types.AuditEvent) {
 	}
 }
 
-// completionPages hands each run.complete row to each, page by page: a page the server marks truncated is followed,
+// auditPages hands each of a run's audit rows that filter matches to each, oldest first, page by page: a page the server marks truncated is followed,
 // under the same context, so a row on a later page (a server that pages, or one that ignores the filter) is seen. It
 // stops at a page that adds no row it has not seen (an empty page, or the same page again); pages that keep advancing
 // are read until ctx ends, and a read that ctx cuts short while the server still has more is an error, not an end. A
 // page that fails returns its error; the rows of the pages before it were already handed over.
-func completionPages(ctx context.Context, c *sdk.Client, runID uuid.UUID, each func(types.AuditEvent)) error {
+func auditPages(ctx context.Context, c *sdk.Client, runID uuid.UUID, filter sdk.AuditFilter, each func(types.AuditEvent)) error {
 	seen := map[uuid.UUID]struct{}{}
 	offset := 0
 	for {
-		page, truncated, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"}, sdk.ListOpts{Offset: offset})
+		page, truncated, err := c.AuditEventsPage(ctx, runID, filter, sdk.ListOpts{Offset: offset})
 		if err != nil {
 			return err
 		}
