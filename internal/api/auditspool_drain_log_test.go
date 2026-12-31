@@ -5,7 +5,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -75,5 +77,24 @@ func TestAuditSpoolDrainLogsCarryNoStoreErrorText(t *testing.T) {
 				t.Errorf("the log carries the store error's text: %s", out)
 			}
 		})
+	}
+}
+
+// A cursor that can be neither written nor deleted is named as the cause, not the store, and leaves no staged rewrite
+// behind.
+func TestAuditSpoolStuckCursorIsNamedInTheLog(t *testing.T) {
+	path, sp, _ := spoolPair(t)
+	spoolAppend(t, sp, 4)
+	// A directory with something in it is neither written over nor deleted.
+	if err := os.MkdirAll(filepath.Join(path+".consumed", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureSlog(t)
+	sp.drainTick(t.Context(), &appendingRecorder{}, 3)
+	if out := logs.String(); !strings.Contains(out, ".consumed file can be neither written nor deleted") || strings.Contains(out, "store still failing") {
+		t.Errorf("the tick does not name the cursor alone: %s", out)
+	}
+	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat %s.tmp: %v, want no staged rewrite left behind", path, err)
 	}
 }

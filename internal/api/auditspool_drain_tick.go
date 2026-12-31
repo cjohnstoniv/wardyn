@@ -30,6 +30,8 @@ func (a *AuditSpool) drainTick(ctx context.Context, rec audit.Recorder, batch in
 			msg = "wardynd: audit spool drain deferred (another process holds the spool's file lock)"
 		} else if errors.Is(err, errSpoolStartUnread) {
 			msg = "wardynd: audit spool drain deferred (the start of the spool file cannot be read, so nothing is removed from it)"
+		} else if errors.Is(err, errSpoolCursorStuck) {
+			msg = "wardynd: audit spool drain deferred (the spool's .consumed file can be neither written nor deleted, so the spool is not trimmed)"
 		}
 		slog.WarnContext(ctx, msg, attrs...)
 	}
