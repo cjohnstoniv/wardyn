@@ -27,6 +27,7 @@ import (
 type noteGuard struct {
 	write   bool
 	err     error
+	earlier bool // ask same for an earlier upload too
 	same    bool
 	sameErr error
 	tx      bool
@@ -37,10 +38,10 @@ type noteGuard struct {
 
 func (g *noteGuard) Placed() { g.placed++ }
 
-func (g *noteGuard) Admit(_ context.Context, tx pgx.Tx, same func() (bool, error)) (bool, error) {
+func (g *noteGuard) Admit(_ context.Context, tx pgx.Tx, same func(bool) (bool, error)) (bool, error) {
 	g.admits++
 	g.tx = tx != nil
-	g.same, g.sameErr = same()
+	g.same, g.sameErr = same(g.earlier)
 	if g.sameErr != nil {
 		return false, g.sameErr
 	}
@@ -124,6 +125,24 @@ func guardContract(t *testing.T, s recording.Store, wantTx bool) {
 		t.Fatalf("stored %q, want four", got)
 	}
 
+	// An earlier upload of the same recording is what the stored bytes begin with, its interim marker left out.
+	logSave := func(g *noteGuard, body string) error {
+		return s.SaveCastNamed(recording.WithSaveGuard(ctx, g), run, recording.PartSuffix(3), strings.NewReader(body))
+	}
+	if err := logSave(&noteGuard{write: true}, "a\nb\n"); err != nil {
+		t.Fatal(err)
+	}
+	soFar := recording.LogCutMarker(2, 2)
+	for body, want := range map[string]bool{
+		"a\n": true, "a\nb\n": true, "a\nb\nc\n": false, "b\n": false,
+		"a\n" + soFar: true, "a\n" + string(recording.StoredLogMarker([]byte(soFar))): true, "x\n" + soFar: false,
+	} {
+		g := &noteGuard{earlier: true}
+		if err := logSave(g, body); err != nil || g.same != want {
+			t.Fatalf("earlier upload %q: same %v (%v), want %v", body, g.same, err, want)
+		}
+	}
+
 	// A save without a guard is as before.
 	if err := s.SaveCastNamed(ctx, run, recording.PartSuffix(2), strings.NewReader("five")); err != nil || readKey(t, s, key) != "five" {
 		t.Fatalf("a save with no guard: %v", err)
@@ -169,9 +188,9 @@ type heldGuard struct {
 	same              bool
 }
 
-func (g *heldGuard) Admit(_ context.Context, _ pgx.Tx, same func() (bool, error)) (bool, error) {
+func (g *heldGuard) Admit(_ context.Context, _ pgx.Tx, same func(bool) (bool, error)) (bool, error) {
 	var err error
-	g.same, err = same()
+	g.same, err = same(false)
 	g.log.note(g.name + " admit")
 	if g.admitted != nil {
 		close(g.admitted)
@@ -316,7 +335,7 @@ type failGuard struct {
 
 func (g *failGuard) Placed() { g.placed = true }
 
-func (g *failGuard) Admit(context.Context, pgx.Tx, func() (bool, error)) (bool, error) {
+func (g *failGuard) Admit(context.Context, pgx.Tx, func(bool) (bool, error)) (bool, error) {
 	if g.admit != nil {
 		g.admit()
 	}

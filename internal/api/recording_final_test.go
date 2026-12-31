@@ -145,6 +145,7 @@ func TestUploadSeal_DecidesAtTheCommit(t *testing.T) {
 		part       int
 		final      bool
 		same       bool
+		begins     bool // the stored part begins with the upload
 		write      bool
 		err        error
 		sealedErr  int
@@ -165,6 +166,8 @@ func TestUploadSeal_DecidesAtTheCommit(t *testing.T) {
 		{name: "a new single-part cast after the seal", cur: &sealedOne, seen: &sealedOne, part: 1, final: true, write: true, late: true, resultPart: 1},
 		{name: "a new cast's unmarked first part after the seal", cur: &sealed, seen: &sealed, part: 1, write: true, late: true, resultPart: 0},
 		{name: "an unmarked first part, same bytes, after the seal", cur: &sealed, seen: &sealed, part: 1, same: true, resultPart: 2},
+		{name: "an interim first part that arrives after the seal", cur: &sealed, seen: &sealed, part: 1, begins: true, resultPart: 2},
+		{name: "a marked first part the stored one begins with", cur: &sealedOne, seen: &sealedOne, part: 1, final: true, begins: true, write: true, late: true, resultPart: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeSealer{}
@@ -174,7 +177,10 @@ func TestUploadSeal_DecidesAtTheCommit(t *testing.T) {
 			}
 			u := &uploadSeal{sealer: f, runID: id, part: tc.part, final: tc.final, seen: tc.seen}
 			asked := false
-			write, err := u.Admit(ctx, nil, func() (bool, error) { asked = true; return tc.same, nil })
+			write, err := u.Admit(ctx, nil, func(earlier bool) (bool, error) {
+				asked = true
+				return tc.same || earlier && tc.begins, nil
+			})
 			var se recordingSealedError
 			switch {
 			case tc.sealedErr != 0:
@@ -215,7 +221,7 @@ func TestUploadSeal_WrittenFailsWhenTheSealMoved(t *testing.T) {
 	open := store.RecordingSeal{Epoch: uuid.New()}
 	f := &fakeSealer{seal: &open}
 	u := &uploadSeal{sealer: f, runID: uuid.New(), part: 2, final: true, seen: &open}
-	if write, err := u.Admit(ctx, nil, func() (bool, error) { return false, nil }); err != nil || !write {
+	if write, err := u.Admit(ctx, nil, func(bool) (bool, error) { return false, nil }); err != nil || !write {
 		t.Fatalf("admit: %v %v", write, err)
 	}
 	f.seal = nil
@@ -259,7 +265,7 @@ type sealTestTx struct{ pgx.Tx }
 // opening inside the save's transaction (PGStore) went with it; one outside (FSStore) stands, as seal_opened until
 // Placed reports that the bytes replaced the recording.
 func TestUploadSeal_StepsDecideTheAudit(t *testing.T) {
-	differ := func() (bool, error) { return false, nil }
+	differ := func(bool) (bool, error) { return false, nil }
 	for _, tc := range []struct {
 		name         string
 		tx           pgx.Tx

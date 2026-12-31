@@ -481,13 +481,14 @@ var errUploadSuperseded = errors.New("recording upload: the run's agent was star
 //   - an open cast (or none) takes the upload if it is still the state the upload's check read (seen); else the run's
 //     agent was started again meanwhile, and the upload is refused (errUploadSuperseded);
 //   - a sealed cast refuses a part above the sealed one, and stores nothing of bytes it already holds (a retry, or a
-//     duplicate that overlapped the first, keeps the seal and flushed as they are);
+//     duplicate that overlapped the first, keeps the seal and flushed as they are). An unmarked part 1 sent under the
+//     seal counts as held when the stored part 1 begins with it: an interim upload that arrived late;
 //   - other bytes for a part the seal covers are a late write only from a part 1 whose check read this same seal: a new
 //     cast's first part after a restart no server start made. The seal goes in the same commit as the bytes (lateWrite,
 //     audited); its row's flushed reads false at once. Anything else was in flight when the cast was sealed, is older
 //     than what the seal covers, and is refused (recordingSealedError).
 //
-// A part 1 with other bytes is taken, not refused: nothing the recorder sends tells a new cast whose start this server
+// A part 1 with bytes the stored one does not begin with is taken, not refused: nothing the recorder sends tells a new cast whose start this server
 // did not see (a server of an earlier release, during a rolling upgrade, opens no cast when it starts an agent) from a
 // stale one, and refusing it would lose that cast's recording, evidence the server keeps on purpose. flushed is final
 // for the cast it was read from, and the docs say so.
@@ -536,7 +537,7 @@ func epochOf(seal *store.RecordingSeal) uuid.UUID {
 }
 
 // Admit — see recording.SaveGuard.
-func (u *uploadSeal) Admit(ctx context.Context, tx pgx.Tx, same func() (bool, error)) (bool, error) {
+func (u *uploadSeal) Admit(ctx context.Context, tx pgx.Tx, same func(earlier bool) (bool, error)) (bool, error) {
 	u.inTx = tx != nil
 	cur, found, err := u.sealer.RecordingSeal(ctx, tx, u.runID)
 	if err != nil {
@@ -555,7 +556,10 @@ func (u *uploadSeal) Admit(ctx context.Context, tx pgx.Tx, same func() (bool, er
 	if u.part > cur.Part {
 		return false, recordingSealedError{cur.Part}
 	}
-	if eq, err := same(); err != nil || eq {
+	// An unmarked part 1 checked under this seal may be the recorder's own interim upload, delayed: the stored part 1
+	// then begins with it.
+	interim := u.part == 1 && !u.final && epochOf(u.seen) == cur.Epoch
+	if eq, err := same(interim); err != nil || eq {
 		return false, err // eq: these bytes are stored already, so nothing changes and the seal stands
 	}
 	if u.part != 1 || epochOf(u.seen) != cur.Epoch {

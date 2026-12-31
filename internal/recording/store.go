@@ -188,7 +188,7 @@ func (s *FSStore) saveFile(ctx context.Context, key, ext string, r io.Reader, in
 	// A save with a guard (WithSaveGuard) asks it under the run's lock, around the write.
 	guard := saveGuardOf(ctx)
 	if guard != nil {
-		write, err := guard.Admit(ctx, nil, func() (bool, error) { return sameFile(root, key+ext, tmp) })
+		write, err := guard.Admit(ctx, nil, func(earlier bool) (bool, error) { return sameFile(root, key+ext, tmp, earlier) })
 		if err != nil || !write {
 			return err
 		}
@@ -261,8 +261,9 @@ func placeStaged(ctx context.Context, root *os.Root, name, tmpName string, tmp *
 	return syncDirTolerant(dir)
 }
 
-// sameFile reports whether root's file name holds exactly what staged does; false when there is no such file.
-func sameFile(root *os.Root, name string, staged *os.File) (bool, error) {
+// sameFile reports whether root's file name holds exactly what staged does or, with earlier, begins with it, less its
+// interim marker (interimLen); false when there is no such file.
+func sameFile(root *os.Root, name string, staged *os.File, earlier bool) (bool, error) {
 	cur, err := root.Open(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -276,12 +277,23 @@ func sameFile(root *os.Root, name string, staged *os.File) (bool, error) {
 		return false, err
 	}
 	si, err := staged.Stat()
-	if err != nil || ci.Size() != si.Size() {
+	if err != nil {
 		return false, err
 	}
+	size := si.Size()
+	if earlier {
+		tail := make([]byte, min(size, int64(LogCutMarkerMax)))
+		if _, err := staged.ReadAt(tail, size-int64(len(tail))); err != nil {
+			return false, err
+		}
+		size = interimLen(tail, size)
+	}
+	if ci.Size() < size || !earlier && ci.Size() != size {
+		return false, nil
+	}
 	a, b := make([]byte, 32<<10), make([]byte, 32<<10)
-	for off := int64(0); off < si.Size(); off += int64(len(a)) {
-		n := min(int64(len(a)), si.Size()-off)
+	for off := int64(0); off < size; off += int64(len(a)) {
+		n := min(int64(len(a)), size-off)
 		if _, err := cur.ReadAt(a[:n], off); err != nil {
 			return false, err
 		}
@@ -309,7 +321,7 @@ func replacedFile(root *os.Root, name string, staged *os.File, size int64) SaveR
 		return SaveReport{Replaced: true, PrevBytes: -1, Bytes: size}
 	}
 	if cur.Size() == size {
-		if same, err := sameFile(root, name, staged); err == nil && same {
+		if same, err := sameFile(root, name, staged, false); err == nil && same {
 			return SaveReport{}
 		}
 	}

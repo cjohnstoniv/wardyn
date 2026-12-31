@@ -16,9 +16,10 @@ import (
 // this way (internal/api's uploadSeal), so a seal and the parts it covers change in one order on every replica.
 type SaveGuard interface {
 	// Admit answers whether the save writes its bytes. same reports whether they equal the bytes stored under the
-	// save's key now (false when none are). write false with no error stores nothing and the save succeeds; an error
-	// fails the save, which stores nothing.
-	Admit(ctx context.Context, tx pgx.Tx, same func() (bool, error)) (write bool, err error)
+	// save's key now (false when none are); with earlier it also reports true when the stored bytes begin with them,
+	// a last line that marks a log cut or so far left out. write false with no error stores nothing and the save
+	// succeeds; an error fails the save, which stores nothing.
+	Admit(ctx context.Context, tx pgx.Tx, same func(earlier bool) (bool, error)) (write bool, err error)
 	// Placed is FSStore's alone: the save's bytes now stand under its key (its rename returned, or its in-place copy
 	// wrote them all), outside any transaction. An in-place copy that fails part way leaves the key truncated or partial
 	// and is not Placed. An error after it, making them durable or in Written, still fails the save but leaves the
