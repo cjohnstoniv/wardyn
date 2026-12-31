@@ -19,6 +19,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - A folder-only runner refuses to send or bring back a hidden folder, or a Mac home's `Library`, below a shared folder. A run could change files there that start programs at the next sign-in.
 
+### Fixed
+
+- A release run waits up to a minute for an image tag it has just written. Before, it failed when the registry did not show the tag at once.
+
 ## [0.12.2] — 2026-12-26
 
 A patch release of the 0.12 line that corrects faults found in reviews of 0.12.0 and 0.12.1. It adds no database

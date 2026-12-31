@@ -6,7 +6,9 @@
 # that a release tag, once it is there, is never moved.
 #
 # With one argument it prints the tag's digest, or nothing when the registry says there is no such tag. Any other
-# registry answer fails, so a tag that could not be read never counts as missing.
+# registry answer fails, so a tag that could not be read never counts as missing. After a write, set TAG_WRITTEN=1: the
+# registry can answer "not found" for a moment, so that answer is asked again for up to a minute (TAG_READ_DELAY, 6
+# seconds, between ten tries).
 #
 # With BUILT_DIGEST it prints the digest the job goes on with: BUILT_DIGEST when the tag is not there, and otherwise
 # the digest the tag names, because a re-run rebuilds an image an earlier attempt already published. That digest must
@@ -19,7 +21,14 @@ die() { echo "::error::$*" >&2; exit 1; }
 tag="$1" built="${2:-}"
 err="$(mktemp)"
 trap 'rm -f "$err"' EXIT
-if now="$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}' 2>"$err")"; then
+tries=1
+[ -z "${TAG_WRITTEN:-}" ] || tries=10
+read_tag() { local d; d="$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}' 2>"$err")" && echo "$d"; }
+until now="$(read_tag)" || [ "$tries" -le 1 ] || ! grep -qF "$tag: not found" "$err"; do
+  tries=$((tries - 1))
+  sleep "${TAG_READ_DELAY:-6}"
+done
+if [ -n "$now" ]; then
   [[ "$now" =~ ^sha256:[0-9a-f]{64}$ ]] || die "$tag: no digest in the registry's answer (got '$now')"
 elif grep -qF "$tag: not found" "$err"; then
   now=""

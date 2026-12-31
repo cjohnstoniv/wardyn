@@ -230,6 +230,9 @@ case "$3" in
     f="$REG/$(tr '/:' '__' <<<"$4")"
     [ -z "${READ_FAIL:-}" ] || { echo "ERROR: $4: unexpected status: 503" >&2; exit 1; }
     [ -f "$f" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
+    # LAG: how many reads after a write still say "not found", as a registry catching up does.
+    late="$(cat "$f.late" 2>/dev/null || echo 0)"
+    [ "$late" -ge "${LAG:-0}" ] || { echo $((late + 1)) >"$f.late"; echo "ERROR: $4: not found" >&2; exit 1; }
     cat "$f" ;;
 esac
 STUB
@@ -276,6 +279,13 @@ for j in proxy-image agent-images images images-ui-sandbox images-ui-sandbox-sig
   [ "$rc" -eq 0 ] && ! grep -q 'imagetools create' "$WORK/publog" || fail "release.yml's $j wrote a tag that already names its digest (rc $rc)"
   rel rel-tag.sh TAG="$xtag" DIGEST="$other" IMAGE_REF="${xtag%:*}@$other"
   [ "$rc" -ne 0 ] && [ "$(cat "$(reg "$xtag")")" = "$digest" ] || fail "release.yml's $j moved a published tag (rc $rc)"
+  # The registry may not show a tag right after it is written: the read back waits, and gives up in the end.
+  rm -f "$REGDIR"/*
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" LAG=9 TAG_READ_DELAY=0
+  [ "$rc" -eq 0 ] || fail "release.yml's $j did not wait for the tag it wrote (rc $rc): $(cat "$WORK/pubout")"
+  rm -f "$REGDIR"/*
+  rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" LAG=10 TAG_READ_DELAY=0
+  [ "$rc" -ne 0 ] || fail "release.yml's $j took a tag it never read back for written"
   rm -f "$REGDIR"/*
   rel rel-keep.sh TAG="$xtag" BUILT="$digest" READ_FAIL=1
   [ "$rc" -ne 0 ] || fail "release.yml's $j took an unreadable registry for a missing tag"
@@ -299,6 +309,9 @@ promote
 [ "$rc" -eq 0 ] && [ "$(cat "$REGDIR"/* | grep -cx "$digest")" -eq 10 ] || fail "the promote job did not write ten release tags (rc $rc): $(cat "$WORK/pubout")"
 promote
 [ "$rc" -eq 0 ] && ! grep -q 'imagetools create' "$WORK/publog" || fail "a promote re-run failed on, or rewrote, the tags of an earlier attempt (rc $rc)"
+rm -f "$REGDIR"/*
+promote LAG=2 TAG_READ_DELAY=0
+[ "$rc" -eq 0 ] || fail "the promote job did not wait for the tags it wrote (rc $rc): $(cat "$WORK/pubout")"
 echo "$other" >"$(reg ghcr.io/cjohnstoniv/agent-base:1.2.3)"
 promote
 [ "$rc" -ne 0 ] && [ "$(cat "$(reg ghcr.io/cjohnstoniv/agent-base:1.2.3)")" = "$other" ] || fail "the promote job moved a published tag (rc $rc)"

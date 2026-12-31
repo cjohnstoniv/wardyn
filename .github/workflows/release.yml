@@ -649,7 +649,7 @@ jobs:
           now="$(bash scripts/release-tag-digest.sh "$TAG")"
           if [ -z "$now" ]; then
             docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
-            now="$(bash scripts/release-tag-digest.sh "$TAG")"
+            now="$(TAG_WRITTEN=1 bash scripts/release-tag-digest.sh "$TAG")"
           fi
           [ "$now" = "$DIGEST" ] || { echo "::error::$TAG names $now, want the signed $DIGEST; a published tag is never moved"; exit 1; }
 
@@ -886,7 +886,7 @@ jobs:
           now="$(bash scripts/release-tag-digest.sh "$TAG")"
           if [ -z "$now" ]; then
             docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
-            now="$(bash scripts/release-tag-digest.sh "$TAG")"
+            now="$(TAG_WRITTEN=1 bash scripts/release-tag-digest.sh "$TAG")"
           fi
           [ "$now" = "$DIGEST" ] || { echo "::error::$TAG names $now, want the signed $DIGEST; a published tag is never moved"; exit 1; }
 
@@ -1289,7 +1289,7 @@ jobs:
           now="$(bash scripts/release-tag-digest.sh "$TAG")"
           if [ -z "$now" ]; then
             docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
-            now="$(bash scripts/release-tag-digest.sh "$TAG")"
+            now="$(TAG_WRITTEN=1 bash scripts/release-tag-digest.sh "$TAG")"
           fi
           [ "$now" = "$DIGEST" ] || { echo "::error::$TAG names $now, want the signed $DIGEST; a published tag is never moved"; exit 1; }
 
@@ -1488,7 +1488,7 @@ jobs:
           now="$(bash scripts/release-tag-digest.sh "$TAG")"
           if [ -z "$now" ]; then
             docker buildx imagetools create --tag "$TAG" "$IMAGE_REF"
-            now="$(bash scripts/release-tag-digest.sh "$TAG")"
+            now="$(TAG_WRITTEN=1 bash scripts/release-tag-digest.sh "$TAG")"
           fi
           [ "$now" = "$DIGEST" ] || { echo "::error::$TAG names $now, want the signed $DIGEST; a published tag is never moved"; exit 1; }
 
@@ -1793,7 +1793,7 @@ jobs:
             now="$(bash scripts/release-tag-digest.sh "$tag")"
             if [ -z "$now" ]; then
               docker buildx imagetools create --tag "$tag" "ghcr.io/cjohnstoniv/${name}@${digest}"
-              now="$(bash scripts/release-tag-digest.sh "$tag")"
+              now="$(TAG_WRITTEN=1 bash scripts/release-tag-digest.sh "$tag")"
             fi
             [ "$now" = "$digest" ] || { echo "::error::$tag names $now, want the signed $digest; a published tag is never moved. An earlier run promoted another nightly's images: finish that run (gh run rerun <its id> --failed), or build the missing images at the tag (gh workflow run release.yml --ref $REF_NAME -f path=build -f dry_run=false)"; exit 1; }
           done
