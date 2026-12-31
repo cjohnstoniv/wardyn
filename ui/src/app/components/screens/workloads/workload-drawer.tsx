@@ -120,6 +120,7 @@ export function WorkloadDrawer({
   onClose,
   onChanged,
   stale,
+  staleNote,
 }: {
   workload: Workload | null;
   view: ConsoleView;
@@ -128,6 +129,8 @@ export function WorkloadDrawer({
   onChanged: () => void;
   /** The last read failed: the page's note is behind this modal drawer, so it is said here too. */
   stale?: boolean;
+  /** What that note says; without it, that the list is the last one that loaded. */
+  staleNote?: string;
 }) {
   const [busy, setBusy] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
@@ -172,7 +175,7 @@ export function WorkloadDrawer({
             </SheetTitle>
             <SheetDescription className="sr-only">{W.TITLE}</SheetDescription>
           </SheetHeader>
-          {stale && <StaleNote onRetry={onChanged} />}
+          {stale && <StaleNote onRetry={onChanged}>{staleNote}</StaleNote>}
           <div className="space-y-4 px-4 pb-6">
             {k8s && (
               <div className="flex items-start gap-2 rounded-lg border border-border bg-surface-2 p-3 text-sm">

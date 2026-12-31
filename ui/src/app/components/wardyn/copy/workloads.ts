@@ -18,6 +18,7 @@ export const WORKLOADS = {
   COL_RUN: "Run",
   COL_STATE: "State",
   COL_UPDATED: "Updated",
+  STALE_ONE: "Couldn't refresh. Showing this workload as last read.",
   OWNER_YOU: "You",
   NONE: "—",
   SOURCE_API: "Wardyn CLI or API",
