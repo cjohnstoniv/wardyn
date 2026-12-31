@@ -8,7 +8,7 @@
 // exercised through it: one demo per render, `barrierReady` as a prop instead
 // of a setup-status fetch of its own.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -228,6 +228,19 @@ describe("DemoDetail — the single demo renderer", () => {
     expect(localStorage.getItem("wardyn-demo-runs")).not.toBeNull();
     expect(screen.queryByTestId(`demo-start-${FIRST.id}`)).not.toBeInTheDocument();
   }, 10_000);
+
+  it("keeps Start closed until a stored demo run has been read", async () => {
+    localStorage.setItem("wardyn-demo-runs", JSON.stringify({ [FIRST.id]: "demo-run-1" }));
+    let answer!: (run: unknown) => void;
+    getRunMock.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderDemo();
+    const start = await screen.findByTestId(`demo-start-${FIRST.id}`);
+    expect(start).toBeDisabled();
+    await user.click(start);
+    expect(createRunMock).not.toHaveBeenCalled();
+    await act(async () => answer({ id: "demo-run-1", state: "RUNNING" }));
+    expect(await screen.findByTestId("attach-terminal")).toBeInTheDocument();
+  });
 
   it("a reload that lands during a blip keeps the resume entry; a real 404 drops it", async () => {
     localStorage.setItem("wardyn-demo-runs", JSON.stringify({ [FIRST.id]: "demo-run-1" }));

@@ -84,6 +84,8 @@ type TrackedRun = { id: string; state: RunState };
 export function useDemoRuns(onStarted?: (demoId: string) => void) {
   const [runs, setRuns] = React.useState<Record<string, TrackedRun>>({});
   const [starting, setStarting] = React.useState<string | null>(null);
+  // The demos whose stored run is still being read on mount: Start stays closed for them, or it would start a second.
+  const [attaching, setAttaching] = React.useState<string[]>(() => Object.keys(loadStore()));
   // {demoId: message} for a run-create that was REFUSED — rendered on the card
   // (see DemoRunControls' demo-create-refused block), cleared by starting again.
   const [createErrors, setCreateErrors] = React.useState<Record<string, string>>({});
@@ -122,6 +124,7 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
       }
       setRuns((m) => ({ ...next, ...m }));
       saveStore(store);
+      setAttaching([]);
     });
 
     return () => {
@@ -244,7 +247,7 @@ export function useDemoRuns(onStarted?: (demoId: string) => void) {
     forgetStored(demo.id, runId);
   }, [refresh]);
 
-  return { runs, starting, start, end, createErrors };
+  return { runs, starting, start, end, createErrors, attaching };
 }
 
 // DemoCaution — the honest CC1-open-egress danger note.
