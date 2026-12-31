@@ -10,7 +10,8 @@
 // SECURITY: every path the organisation names is checked here, on the person's
 // computer. It must sit inside a root (the runner owner's home unless the
 // person named others), contain no symlink, and neither be nor go through a
-// credential dotfile directory (runner.DeniedUserSegment). The folder is opened
+// credential dotfile directory (runner.DeniedUserSegment). A folder that is sent must
+// also not be hidden or under a Mac home's Library (startupFolder). The folder is opened
 // once, at that check, from its root's handle one directory at a time
 // (foldersync.OpenDir), and every later read and write goes through that handle
 // the same way: a folder renamed or replaced by a link after its check is never
@@ -26,6 +27,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -76,6 +78,8 @@ type Server struct {
 	// handles are the roots, opened once by New and closed when ctx ends: every folder is opened from
 	// its root's handle, never again by its path.
 	handles []*os.Root
+	// userHome is the home folder of the runner's user, resolved; empty when it has none.
+	userHome string
 
 	// Clock turns the organisation's deadline for a pass into time left here: srvclock.Clock does it
 	// from the authenticated hello. Nil, or no reading yet, reads every deadline as absent.
@@ -104,6 +108,9 @@ func New(ctx context.Context, roots []string, stateDir string) (*Server, error) 
 		return nil, errors.New("folders: no root folder")
 	}
 	s := &Server{ctx: ctx, stateDir: filepath.Join(stateDir, "folders"), passes: map[uint32]*pass{}, byRun: map[uuid.UUID]bool{}}
+	if h, err := os.UserHomeDir(); err == nil {
+		s.userHome, _ = filepath.EvalSymlinks(h)
+	}
 	// A root refused below closes every root opened before it.
 	built := false
 	defer func() {
@@ -214,10 +221,54 @@ func (s *Server) Call(ctx context.Context, peer *runnerwire.Peer, id uint32, met
 
 // folder checks p, a path the organisation named, and returns it opened (browsable).
 func (s *Server) folder(p string) (*os.Root, error) {
-	if slices.Contains(s.roots, p) {
-		return nil, runnerwire.Refuse("a whole shared folder is never sent: choose a folder inside it")
+	if err := s.sendable(p); err != nil {
+		return nil, err
 	}
 	return s.browsable(p)
+}
+
+// sendable refuses a path that may be browsed but never sent: a root itself, and a folder a login
+// starts programs from (startupFolder). It holds for a pass and for the survey before one. The rule
+// counts from the root, so a person can still name such a folder as a root and share what is in it.
+func (s *Server) sendable(p string) error {
+	if slices.Contains(s.roots, p) {
+		return runnerwire.Refuse("a whole shared folder is never sent: choose a folder inside it")
+	}
+	refused := ""
+	for _, r := range s.roots {
+		rel, err := filepath.Rel(r, p)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		seg := startupFolder(r, rel, s.userHome, runtime.GOOS)
+		if seg == "" {
+			return nil
+		}
+		refused = seg
+	}
+	if refused != "" {
+		return runnerwire.Refuse("a folder that is or is inside %s is never sent: programs start from hidden folders and from a Mac's Library", refused)
+	}
+	return nil // outside every root: browsable refuses it
+}
+
+// startupFolder is the first name in rel, a path below root, that is a hidden folder or, on macOS, the
+// Library of a home folder; empty when there is none. Autostart entries, systemd user units and
+// LaunchAgents live there, so what a run changed must never be written into one. A Library anywhere
+// else is a plain folder, as in many projects. The names are compared without case: macOS ignores it.
+func startupFolder(root, rel, userHome, goos string) string {
+	at := root
+	for _, name := range strings.Split(filepath.ToSlash(rel), "/") {
+		if strings.HasPrefix(name, ".") && name != "." {
+			return name
+		}
+		if goos == "darwin" && strings.EqualFold(name, "Library") &&
+			(strings.EqualFold(at, userHome) || strings.EqualFold(filepath.Dir(at), "/Users")) {
+			return name
+		}
+		at = filepath.Join(at, name)
+	}
+	return ""
 }
 
 // browsable is folder's check without the root refusal: a root can be opened to list what is
@@ -277,8 +328,10 @@ func (s *Server) list(ctx context.Context, args runnerwire.ListFoldersArgs) (run
 	defer root.Close()
 	listChecked()
 	dir := args.Path
-	if args.Survey && slices.Contains(s.roots, dir) {
-		return runnerwire.FolderList{}, runnerwire.Refuse("a whole shared folder is never sent: choose a folder inside it")
+	if args.Survey {
+		if err := s.sendable(dir); err != nil {
+			return runnerwire.FolderList{}, err
+		}
 	}
 	ents, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {

@@ -11,6 +11,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- **A folder-only runner no longer sends a hidden folder, or `~/Library` on a Mac.** A saved choice such as `~/.config/nvim` is refused, and so is a folder under a hidden one. To keep it, start the runner with that hidden folder as a `--folder-root`. End runs that use such a folder with **Both ways** before you upgrade the runner: their changes would not come back.
+
+### Security
+
+- A folder-only runner refuses to send or bring back a hidden folder, or a Mac home's `Library`, below a shared folder. A run could change files there that start programs at the next sign-in.
+
 ## [0.12.2] — 2026-12-26
 
 A patch release of the 0.12 line that corrects faults found in reviews of 0.12.0 and 0.12.1. It adds no database

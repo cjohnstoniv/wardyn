@@ -153,14 +153,11 @@ func TestList_SurveyLeavesOutACredentialFolderInside(t *testing.T) {
 }
 
 // A pair of names that spans the chosen folder and what is under it is a credential folder too: a pass of
-// ~/Library leaves out Keychains, and a pass of ~/.config leaves out gh, as a pass of the folder above does.
+// a folder named Library leaves out Keychains. The rule itself also leaves gh and gcloud out of .config.
 func TestList_SurveyLeavesOutAPairThatSpansTheFolder(t *testing.T) {
 	h := home(t)
 	put(t, filepath.Join(h, "Library", "Keychains", "login.keychain-db"), "fixture: not a real key")
 	put(t, filepath.Join(h, "Library", "Preferences", "x.plist"), "p")
-	put(t, filepath.Join(h, ".config", "gh", "hosts.yml"), "fixture: not a real token")
-	put(t, filepath.Join(h, ".config", "gcloud", "credentials.db"), "fixture: not a real key")
-	put(t, filepath.Join(h, ".config", "editor", "settings.json"), "{}")
 	put(t, filepath.Join(h, "proj", "Library", "Keychains", "x"), "fixture: not a real key")
 	put(t, filepath.Join(h, "proj", "main.go"), "package main\n")
 	s := newServer(t, h)
@@ -170,8 +167,6 @@ func TestList_SurveyLeavesOutAPairThatSpansTheFolder(t *testing.T) {
 		leftOut string
 	}{
 		{filepath.Join(h, "Library"), 1, "Keychains"},
-		{filepath.Join(h, ".config"), 1, "gh"},
-		{filepath.Join(h, ".config"), 1, "gcloud"},
 		{filepath.Join(h, "proj"), 1, ""},
 	} {
 		got, err := s.list(context.Background(), runnerwire.ListFoldersArgs{Path: c.path, Survey: true})
@@ -181,6 +176,66 @@ func TestList_SurveyLeavesOutAPairThatSpansTheFolder(t *testing.T) {
 	}
 	if _, err := s.list(context.Background(), runnerwire.ListFoldersArgs{Path: filepath.Join(h, "Library", "Keychains")}); !refused(err) {
 		t.Errorf("a listing of Library/Keychains: err = %v, want a refusal", err)
+	}
+	for _, name := range []string{"gh/hosts.yml", "gcloud/credentials.db"} {
+		if !credentialUnder(filepath.Join(h, ".config"))(name) {
+			t.Errorf("%s was not left out of .config", name)
+		}
+	}
+}
+
+// A hidden folder, and anything under one, is neither passed nor surveyed: a login starts programs from there,
+// and a pass back writes what a run changed. A person can still share one by naming it as a root.
+func TestFolder_RefusesAHiddenFolderUnlessItIsInsideANamedRoot(t *testing.T) {
+	h := home(t)
+	auto, unit := filepath.Join(h, ".config", "autostart"), filepath.Join(h, "code", ".hidden", "units")
+	put(t, filepath.Join(auto, "x.desktop"), "x")
+	put(t, filepath.Join(unit, "x.service"), "x")
+	put(t, filepath.Join(h, "code", "app", ".github", "ci.yml"), "x")
+	s := newServer(t, h)
+	sub := wire(t, s)
+	for _, p := range []string{filepath.Dir(auto), auto, filepath.Dir(unit), unit} {
+		if _, err := s.list(context.Background(), runnerwire.ListFoldersArgs{Path: p, Survey: true}); !refused(err) {
+			t.Errorf("a survey of %s: err = %v, want a refusal", p, err)
+		}
+		args := runnerwire.SyncFolderArgs{RunID: uuid.New(), Path: p, RemoteDir: "/home/agent/work", Pull: true}
+		if _, err := sub.SyncFolder(context.Background(), args); !refused(err) {
+			t.Errorf("a pass back of %s: err = %v, want a refusal", p, err)
+		}
+	}
+	// A project's own hidden folders still cross with it.
+	got, err := s.list(context.Background(), runnerwire.ListFoldersArgs{Path: filepath.Join(h, "code", "app"), Survey: true})
+	if err != nil || got.Survey == nil || got.Survey.Files != 3 {
+		t.Errorf("survey of a project = %+v, %v, want its 3 files, .github/ci.yml among them", got.Survey, err)
+	}
+	for _, roots := range [][]string{{filepath.Dir(auto)}, {h, filepath.Dir(auto)}} {
+		dir, err := newServer(t, roots...).folder(auto)
+		if err != nil {
+			t.Errorf("a folder inside the named root .config was refused with roots %v: %v", roots, err)
+			continue
+		}
+		_ = dir.Close()
+	}
+}
+
+func TestStartupFolder(t *testing.T) {
+	for _, c := range []struct{ root, rel, home, goos, want string }{
+		{"/Users/ana", "Library", "/Users/ana", "darwin", "Library"},
+		{"/Users/ana", "library/LaunchAgents", "/Users/ana", "darwin", "library"},
+		{"/Users", "bo/Library/LaunchAgents", "/Users/ana", "darwin", "Library"},
+		{"/", "Users/ana/Library", "", "darwin", "Library"},
+		{"/Volumes/x/ana", "Library", "/Volumes/x/ana", "darwin", "Library"},
+		{"/Users/ana", "game/Library", "/Users/ana", "darwin", ""},
+		{"/Users/ana/Library", "Notes", "/Users/ana", "darwin", ""},
+		{"/home/ana", "Library", "/home/ana", "linux", ""},
+		{"/home/ana", ".config", "/home/ana", "linux", ".config"},
+		{"/home/ana", "code/.git/hooks", "/home/ana", "linux", ".git"},
+		{"/home/ana", ".", "/home/ana", "linux", ""},
+		{"/home/ana", "code/a.b", "/home/ana", "linux", ""},
+	} {
+		if got := startupFolder(c.root, c.rel, c.home, c.goos); got != c.want {
+			t.Errorf("startupFolder(%q, %q, %q, %s) = %q, want %q", c.root, c.rel, c.home, c.goos, got, c.want)
+		}
 	}
 }
 
