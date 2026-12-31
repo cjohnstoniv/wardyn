@@ -526,6 +526,8 @@ type ExecutionResultArgs struct {
 }
 
 // ExecutionResult reports durable local state; it never starts or retries work.
+// Attempted false, with no operation or handle, says the run was never given any
+// Exec or Start. A runner before 0.12.3 answers an error instead.
 type ExecutionResult struct {
 	Containment     *types.RunnerMutationFailure `json:"containment,omitempty"`
 	MutationFailure *types.RunnerMutationFailure `json:"mutation_failure,omitempty"`

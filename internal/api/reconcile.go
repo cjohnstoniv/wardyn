@@ -19,6 +19,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/livebus"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -921,6 +922,30 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 			}
 		}
 	}
+}
+
+// runnerNeverGivenTask reports whether the connected runner that holds run's sandbox answers, now, that it was never
+// given the run's task. Every doubt answers false, and the runner keeps the run: an interactive run or one with no task,
+// an execution that is bound, missing or another runner's, and a runner that is offline, does not answer in time, or is
+// too old to say.
+//
+// The answer stays true until the end lands only for an end held to a sweep's claim: every Exec stamps the run's
+// heartbeat before it is sent (dispatchedGeneration), so one sent since the claim refuses the end, and one asked for
+// after the end is refused.
+func (s *Server) runnerNeverGivenTask(ctx context.Context, run types.AgentRun) bool {
+	prover, ok := s.cfg.Runner.(runner.ExecutionProver)
+	st, serr := s.runnerExecutionStore()
+	if !ok || serr != nil || run.Interactive || run.Task == "" || run.AgentExecID != "" {
+		return false
+	}
+	ex, err := st.RunnerExecutionOf(ctx, run.ID)
+	if err != nil || ex.RunnerID != rowRunner(run) || ex.Operation != runnerwire.MethodExec || ex.ExecID != "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, watcherProbeTimeout)
+	defer cancel()
+	attempted, err := prover.ExecutionAttempted(ctx, run.SandboxRef, ex.Generation)
+	return err == nil && !attempted
 }
 
 // runnerReceived reports whether the run's runner may have been handed its task: the run has a runner execution row,
