@@ -101,6 +101,18 @@ describe("RunsScreen — hidden counts", () => {
   });
 });
 
+describe("RunsScreen: the hidden-run note on one segment", () => {
+  it("is shown for All and not on a segment the counts do not cover", async () => {
+    listRunsFilteredMock.mockResolvedValue({ runs: [run()], truncated: false, hiddenOlder: 4, hiddenKilled: 0, countsRead: true });
+    const all = renderScreen(undefined, "/runs");
+    await screen.findByText(/4 older runs are hidden/);
+    all.unmount();
+    renderScreen(undefined, "/runs?segment=agent_tasks");
+    await screen.findByText("Fix flaky auth tests");
+    expect(screen.queryByText(/runs are hidden/)).not.toBeInTheDocument();
+  });
+});
+
 describe("RunsScreen: the Schedules link (#3458)", () => {
   it("is in the header only while scheduled runs are on, and goes to the view's own Schedules", async () => {
     const tree = (on: boolean) => (
