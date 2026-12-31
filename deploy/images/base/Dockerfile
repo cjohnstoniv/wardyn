@@ -263,8 +263,13 @@ ARG TARGETARCH
 # rather than assuming the newest release carries the fix. Pinned exactly, and
 # bumped deliberately, like every other version here.
 ARG NPM_VERSION=11.19.1
+# sha256 of the registry's npm-<version>.tgz; bump it with the version. npm pack only downloads.
+ARG NPM_SHA256=9f58bff01604cb1b14008fef14dceb14d836a49225e45c6c2e37de3be3e707f0
 RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
- && for i in 1 2 3; do timeout -k 10 180 npm install -g "npm@${NPM_VERSION}" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done \
+ && for i in 1 2 3; do timeout -k 10 180 npm pack --loglevel=warn --pack-destination /tmp "npm@${NPM_VERSION}" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done \
+ && echo "$NPM_SHA256  /tmp/npm-${NPM_VERSION}.tgz" | sha256sum --strict -c - \
+ && npm install -g --offline --ignore-scripts "/tmp/npm-${NPM_VERSION}.tgz" \
+ && rm -f "/tmp/npm-${NPM_VERSION}.tgz" \
  && npm --version
 
 # ── GitHub CLI (gh) ──────────────────────────────────────────────────────────

@@ -414,7 +414,7 @@ What the plist actually runs. In order, it:
 
 | | |
 |---|---|
-| Default | `ghcr.io/cjohnstoniv/wardynd:<release>`, the release the bundle belongs to; never `:latest`, which moves with `main` |
+| Default | `ghcr.io/cjohnstoniv/wardynd:<release>`, the release the bundle belongs to; never `:latest`, which each release moves |
 | Verification | none. Release images are signed, but nothing in this lane verifies that signature. `install.sh` warns when the ref has no digest, and [`scripts/check-image-pins.sh`](../scripts/check-image-pins.sh) checks that it still does. |
 | Override | `WARDYN_INSTALL_IMAGE` (also in [ENV.md](ENV.md)) — `sudo WARDYN_INSTALL_IMAGE=ghcr.io/cjohnstoniv/wardynd@sha256:<digest> ./install.sh` |
 

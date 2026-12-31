@@ -123,6 +123,11 @@ ship different agents. Channel overrides such as `CLAUDE_CODE_VERSION=stable`
 remain available with npm or a host-staged native binary. Native downloads
 refuse channels: select an exact version and pin its manifest instead.
 
+The pinned npm packages are also checked by sha256. The build downloads each
+tarball, compares it with the hash in the Dockerfile, and only then installs it.
+A mirror must therefore serve the same bytes as npmjs. An npm install of another
+`CLAUDE_CODE_VERSION` has no recorded hash, and the build log says so.
+
 **claude-code** (`CLAUDE_INSTALL=native`): installs the native `claude` binary,
 checksum-verified against a SHA256-pinned release manifest, from the official
 `https://downloads.claude.ai/claude-code-releases` surface — the **only** host this

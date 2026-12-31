@@ -117,7 +117,7 @@ binary:
 
 You do not have to take any of this on trust: every release image is
 cosign-signed and carries an attested CycloneDX SBOM and build provenance.
-The continuous `wardynd:latest` and `:sha-` tags are signed only.
+The continuous `wardynd:sha-` tags are signed only.
 [`docs/VERIFY.md`](docs/VERIFY.md) is the copy-pasteable procedure.
 
 One thing to know before your scanner reads that SBOM. A Vite bundle strips

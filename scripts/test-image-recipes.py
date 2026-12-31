@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -48,6 +49,20 @@ elif name == 'unzip':
     installer.write_text('#!/bin/sh\nprintf installed > "$RECIPE_FIXTURE/installed"\n')
     installer.chmod(0o755)
     (dest / 'THIRD_PARTY_LICENSES').write_text('fixture attribution')
+elif name == 'npm' and args[0] == 'pack':
+    dest = pathlib.Path(args[args.index('--pack-destination') + 1])
+    for spec in [arg for arg in args if arg.startswith('@')]:
+        tgz = spec[1:].replace('/', '-').replace('@', '-') + '.tgz'
+        shutil.copyfile(root / 'packs' / tgz, dest / tgz)
+        if os.environ.get('CORRUPT') == tgz:
+            with (dest / tgz).open('ab') as out: out.write(b'corrupt')
+elif name == 'npm' and args[:2] == ['root', '-g']:
+    print(root / 'node_modules')
+elif name == 'npm' and args[0] == 'install' and args[-1].endswith('.tgz'):
+    package = '@openai/codex' if 'openai-codex' in args[-1] else '@anthropic-ai/claude-code'
+    dest = root / 'node_modules' / package
+    dest.mkdir(parents=True)
+    subprocess.run(['tar', '-xzf', args[-1], '-C', dest, '--strip-components=1'], check=True)
 elif name == 'gpg':
     sys.exit(subprocess.run([os.environ['REAL_GPG'], *args]).returncode)
 '''
@@ -249,10 +264,62 @@ class ImageRecipes(unittest.TestCase):
     def run_codex(self, name, **overrides):
         text = (ROOT / f"deploy/images/{name}/Dockerfile").read_text()
         script = next(body for _, kind, body in instructions(text) if kind == "RUN" and "/codex-stage/codex-bin" in body)
+        script = script.replace("/tmp", str(self.root / "tmp"))
         for old, new in {"/codex-stage": "/codex-stage", "/usr/local/bin/codex": "/codex"}.items():
             script = script.replace(old, str(self.root) + new)
         env = {**self.env, "CODEX_INSTALL": "native", "CODEX_VERSION": "9.9.9", **overrides}
         return subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True)
+
+    def pack(self, name, files):
+        """A registry tarball the npm stub serves; returns its sha256."""
+        (self.root / "tmp").mkdir(exist_ok=True)
+        (self.root / "packs").mkdir(exist_ok=True)
+        for path, content in files.items():
+            (self.root / "src/package" / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / "src/package" / path).write_text(content)
+        subprocess.run(["tar", "-czf", self.root / "packs" / name, "-C", self.root / "src", "package"], check=True)
+        shutil.rmtree(self.root / "src")
+        return sha(self.root / "packs" / name)
+
+    def test_codex_npm_packages_are_checked(self):
+        # The launcher and the per-architecture package are both checked before either is installed.
+        main, plat = "openai-codex-9.9.9.tgz", "openai-codex-9.9.9-linux-arm64.tgz"
+        env = {"CODEX_INSTALL": "npm", "TARGETARCH": "arm64", "CODEX_SHA256_AMD64": "0" * 64,
+               "CODEX_SHA256": self.pack(main, {"bin/codex.js": "launcher"}), "CODEX_SHA256_ARM64": self.pack(plat, {"vendor/codex": "binary"})}
+        installed = self.root / "node_modules/@openai/codex"
+        for name in ["codex-cli", "harnesses"]:
+            for refused in [{"CORRUPT": main}, {"CORRUPT": plat}, {"TARGETARCH": "amd64"}, {"TARGETARCH": "riscv64"}, {"CODEX_SHA256": ""}, {"CODEX_SHA256_ARM64": ""}]:
+                with self.subTest(image=name, refused=refused):
+                    self.assertNotEqual(self.run_codex(name, **{**env, **refused}).returncode, 0)
+                    self.assertFalse(installed.exists())
+            with self.subTest(image=name):
+                result = self.run_codex(name, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((installed / "bin/codex.js").read_text(), "launcher")
+                self.assertEqual((installed / "node_modules/@openai/codex-linux-arm64/vendor/codex").read_text(), "binary")
+                self.assertEqual(list((self.root / "tmp").iterdir()), [])
+                shutil.rmtree(installed)
+
+    def test_claude_npm_packages_are_checked(self):
+        text = (ROOT / "deploy/images/claude-code/Dockerfile").read_text()
+        pin = re.search(r"^ARG CLAUDE_CODE_VERSION=(\S+)$", text, re.M)[1]
+        main, plat = f"anthropic-ai-claude-code-{pin}.tgz", f"anthropic-ai-claude-code-linux-x64-{pin}.tgz"
+        fixture = {re.search(r"; +sum=([0-9a-f]{64});", recipe("claude-code"))[1]: self.pack(main, {"bin/claude.exe": "stub"}),
+                   re.search(rf"{re.escape(pin)}/linux-x64\) plat_sum=([0-9a-f]{{64}});;", text)[1]: self.pack(plat, {"claude": "binary"})}
+        script = recipe("claude-code").replace("/tmp", str(self.root / "tmp"))
+        for real, ours in fixture.items():
+            script = script.replace(real, ours)
+        env = {"CLAUDE_INSTALL": "npm", "CLAUDE_CODE_VERSION": pin, "CLAUDE_MANIFEST_SHA256": ""}
+        installed = self.root / "node_modules/@anthropic-ai/claude-code"
+        with unittest.mock.patch(f"{__name__}.recipe", lambda _: script):
+            for corrupt in [main, plat]:
+                with self.subTest(corrupt=corrupt):
+                    self.assertNotEqual(self.run_recipe("claude-code", CORRUPT=corrupt, **env).returncode, 0)
+                    self.assertFalse(installed.exists())
+            result = self.run_recipe("claude-code", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((installed / "bin/claude.exe").read_text(), "binary")
+        self.assertEqual((installed / "node_modules/@anthropic-ai/claude-code-linux-x64/claude").read_text(), "binary")
 
     def test_codex_staged_arch_matches_target(self):
         # Both images that install the staged codex-bin refuse only a recognised ELF for the other arch.
@@ -363,16 +430,16 @@ class ImageRecipes(unittest.TestCase):
 
 
 class TestHarnessesRecipe(unittest.TestCase):
-    """The multi-CLI harnesses image: same Codex pin as codex-cli, local build only."""
+    """The multi-CLI harnesses image: same Codex version and hashes as codex-cli, local build only."""
 
     @staticmethod
     def codex_pin(name):
-        pins = re.findall(r"^ARG CODEX_VERSION=(\S+)$", (ROOT / f"deploy/images/{name}/Dockerfile").read_text(), re.M)
+        pins = re.findall(r"^ARG (CODEX_(?:VERSION|SHA256\w*)=\S+)$", (ROOT / f"deploy/images/{name}/Dockerfile").read_text(), re.M)
         return pins
 
     def test_codex_pin_matches_codex_cli(self):
         harnesses, codex_cli = self.codex_pin("harnesses"), self.codex_pin("codex-cli")
-        self.assertEqual(len(codex_cli), 1)
+        self.assertEqual(len(codex_cli), 4)
         self.assertEqual(harnesses, codex_cli)
 
     def test_in_no_release_or_nightly_matrix(self):
@@ -386,6 +453,12 @@ class TestHarnessesRecipe(unittest.TestCase):
         self.assertIn("deploy/images/common/agent-run-set /usr/local/bin/agent-run", dockerfile)
         for harness in ["claude-code", "codex-cli"]:
             self.assertIn(f"deploy/images/{harness}/agent-run /usr/local/lib/wardyn/harness/{harness}/agent-run", dockerfile)
+
+
+class ConsoleBuild(unittest.TestCase):
+    def test_no_dependency_may_run_an_install_script(self):
+        package = json.loads((ROOT / "ui/package.json").read_text())
+        self.assertEqual(package["pnpm"]["onlyBuiltDependencies"], [])
 
 
 class AsciinemaWithoutPkgResources(unittest.TestCase):

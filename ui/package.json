@@ -78,6 +78,7 @@
     "vitest": "4.1.12"
   },
   "pnpm": {
+    "onlyBuiltDependencies": [],
     "overrides": {
       "vite": "8.4.1",
       "@types/react": "19.3.3",

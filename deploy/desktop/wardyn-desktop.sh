@@ -263,7 +263,7 @@ member_byte_len() {
 # Read the image pins FROM THE ENVELOPE, in every line form compose accepts: an
 # exported value beats the env-file, so a pin this shell misread as absent would
 # lose to the fallback. With no pin the device runs the release this launcher
-# shipped with, not :latest, which main moves several times a day.
+# shipped with, not :latest, which moves with every release.
 WARDYN_WARDYND_IMAGE="$(member_env_get "${ENV_FILE}" WARDYN_WARDYND_IMAGE)"
 if [ -z "${WARDYN_WARDYND_IMAGE}" ]; then
   WARDYN_WARDYND_IMAGE="${WARDYN_RELEASE_WARDYND_IMAGE}"

@@ -601,7 +601,7 @@ cmd_up() {
     [ -z "${WARDYN_UI_STAGE:-}" ] \
       || die "wardynd image build failed with WARDYN_UI_STAGE=${WARDYN_UI_STAGE} (the failing step is above)."
     command -v pnpm >/dev/null 2>&1 \
-      || die "wardynd image build failed (the failing step is above). If it died at 'npm install -g pnpm' with a 404/403, your registry can't serve pnpm: build the UI where it can, then re-run with 'WARDYN_UI_STAGE=ui-prebuilt make setup' — see deploy/images/README.md."
+      || die "wardynd image build failed (the failing step is above). If it died at 'npm pack pnpm' with a 404/403, your registry can't serve pnpm: build the UI where it can, then re-run with 'WARDYN_UI_STAGE=ui-prebuilt make setup' — see deploy/images/README.md."
     warn "wardynd image build failed — retrying with the UI built on THIS host (WARDYN_UI_STAGE=ui-prebuilt), the documented recovery for a registry that can't serve pnpm."
     # Reuse an already-complete node_modules instead of reinstalling. A mirror
     # that serves ordinary packages can still 403 the PLATFORM-specific binaries

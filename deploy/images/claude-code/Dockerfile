@@ -223,8 +223,13 @@ ARG TARGETARCH
 # rather than assuming the newest release carries the fix. Pinned exactly, and
 # bumped deliberately, like every other version here.
 ARG NPM_VERSION=11.19.1
+# sha256 of the registry's npm-<version>.tgz; bump it with the version. npm pack only downloads.
+ARG NPM_SHA256=9f58bff01604cb1b14008fef14dceb14d836a49225e45c6c2e37de3be3e707f0
 RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
- && for i in 1 2 3; do timeout -k 10 180 npm install -g "npm@${NPM_VERSION}" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done \
+ && for i in 1 2 3; do timeout -k 10 180 npm pack --loglevel=warn --pack-destination /tmp "npm@${NPM_VERSION}" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done \
+ && echo "$NPM_SHA256  /tmp/npm-${NPM_VERSION}.tgz" | sha256sum --strict -c - \
+ && npm install -g --offline --ignore-scripts "/tmp/npm-${NPM_VERSION}.tgz" \
+ && rm -f "/tmp/npm-${NPM_VERSION}.tgz" \
  && npm --version
 # Host-staged native binary (opt-in, gitignored). The README.md decoy makes the
 # COPY succeed when the corp-bin glob matches nothing (the npm default path).
@@ -269,14 +274,43 @@ RUN set -eu; \
     fi
 # The npm path is its own RUN: check-image-pins.sh accepts only checked
 # downloads in a RUN that runs curl, and the retry loop is neither.
+# The pinned version's two registry tarballs, the package and the per-architecture one that carries the
+# binary, are downloaded (npm pack), checked, then installed offline into the layout npm itself makes; the
+# ln is what the package's install script does. A bump moves the version and all three hashes. Any other
+# CLAUDE_CODE_VERSION, a channel included, has no hash here: npm installs it by version and the build says so.
 RUN set -eu; \
     if [ "$CLAUDE_INSTALL" != "native" ]; then \
         if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
         if [ -n "${HTTP_PROXY:-}" ]; then npm config set proxy "${HTTP_PROXY:-}"; fi; \
         if [ -n "${HTTPS_PROXY:-}" ]; then npm config set https-proxy "${HTTPS_PROXY:-}"; fi; \
-        for i in 1 2 3; do timeout -k 10 180 npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done; \
+        case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+            amd64) plat=linux-x64;; \
+            arm64) plat=linux-arm64;; \
+            *) echo "unsupported arch '${TARGETARCH:-unknown}' for claude" >&2; exit 1;; \
+        esac; \
+        sum=7bbcaf79930440d62daa309ae4fea63ba3df998dd6736b8d1c9a5767bf0bc7c1; \
+        case "$CLAUDE_CODE_VERSION/$plat" in \
+            2.1.312/linux-x64) plat_sum=f1c3d923ff3ac7e7080b8b9c638833dde72feab15e46940a65a0122d728c6bfd;; \
+            2.1.312/linux-arm64) plat_sum=3aa8e624d35e8a77a851e7009b83ae95d3168f24f1afdb0a1ed580a2313d9e5c;; \
+            *) plat_sum=;; \
+        esac; \
+        if [ -n "$plat_sum" ]; then \
+            for i in 1 2 3; do timeout -k 10 180 npm pack --loglevel=warn --pack-destination /tmp "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "@anthropic-ai/claude-code-$plat@$CLAUDE_CODE_VERSION" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done; \
+            echo "$sum  /tmp/anthropic-ai-claude-code-$CLAUDE_CODE_VERSION.tgz" | sha256sum --strict -c -; \
+            echo "$plat_sum  /tmp/anthropic-ai-claude-code-$plat-$CLAUDE_CODE_VERSION.tgz" | sha256sum --strict -c -; \
+            npm install -g --offline --ignore-scripts --omit=optional "/tmp/anthropic-ai-claude-code-$CLAUDE_CODE_VERSION.tgz"; \
+            pkg="$(npm root -g)/@anthropic-ai/claude-code"; \
+            dir="$pkg/node_modules/@anthropic-ai/claude-code-$plat"; \
+            mkdir -p "$dir"; \
+            tar -xzf "/tmp/anthropic-ai-claude-code-$plat-$CLAUDE_CODE_VERSION.tgz" -C "$dir" --strip-components=1; \
+            ln -f "$dir/claude" "$pkg/bin/claude.exe"; \
+            rm -f "/tmp/anthropic-ai-claude-code-$CLAUDE_CODE_VERSION.tgz" "/tmp/anthropic-ai-claude-code-$plat-$CLAUDE_CODE_VERSION.tgz"; \
+            echo "installed claude $CLAUDE_CODE_VERSION via npm, checksum-verified"; \
+        else \
+            for i in 1 2 3; do timeout -k 10 180 npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done; \
+            echo "installed claude $CLAUDE_CODE_VERSION via npm; no checksum is recorded for it, so nothing was checked"; \
+        fi; \
         npm config delete proxy https-proxy; \
-        echo "installed claude $CLAUDE_CODE_VERSION via npm"; \
     fi
 # Architecture assertion, for every install path: the claude that ended up in the image must be the
 # TARGET arch's native ELF (byte 18: 0x3e amd64, 0xb7 arm64). It reads the file instead of running it, so
