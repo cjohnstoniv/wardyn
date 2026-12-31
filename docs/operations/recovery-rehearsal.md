@@ -48,7 +48,7 @@ Design: [recovery-set.md](../design/0.9/recovery-set.md).
 
 1. Load the dump, or restore the snapshot, into a scratch database. Never into the live one.
 2. Restore the set into a new directory. Every file of a rehearsal stays under that scratch directory, `mac_disk` images included: the check never needs the Mac, and a live Mac's image is never overwritten.
-3. Run the rehearsal with the deployment's key settings in the environment and the scratch database in `WARDYN_REHEARSE_PG_DSN`. The DSN is an environment variable and not a flag, so a password never shows in the process list.
+3. Run the rehearsal with the deployment's key settings in the environment and the scratch database in `WARDYN_REHEARSE_PG_DSN`. The DSN is an environment variable and not a flag, so a password never shows in the process list. To mount it from a Secret, set `WARDYN_REHEARSE_PG_DSN_FILE` to the file's path instead.
 
    ```sh
    WARDYN_REHEARSE_PG_DSN='postgres://check@scratch:5432/wardyn_restorecheck' \

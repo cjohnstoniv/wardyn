@@ -12,8 +12,19 @@ import (
 )
 
 // rehearseDSNEnv names the scratch database. It is an environment variable and not a flag so a
-// password in it never shows in the process list (recovery-set.md §1.2).
-const rehearseDSNEnv = "WARDYN_REHEARSE_PG_DSN"
+// password in it never shows in the process list (recovery-set.md §1.2). rehearseDSNFileEnv is its
+// _FILE twin, read here and not with secretFileSettings: no boot reads it.
+const (
+	rehearseDSNEnv     = "WARDYN_REHEARSE_PG_DSN"
+	rehearseDSNFileEnv = "WARDYN_REHEARSE_PG_DSN_FILE"
+)
+
+// rehearseDSN is the scratch database from either form; setting both is refused.
+func rehearseDSN() (string, error) {
+	dsn := strings.TrimSpace(os.Getenv(rehearseDSNEnv))
+	err := resolveSecretFiles([]secretFileSetting{{rehearseDSNEnv, rehearseDSNFileEnv, &dsn}})
+	return strings.TrimSpace(dsn), err
+}
 
 // recoveryRehearseMode is `wardynd -recovery-rehearse -recovery-set <dir>` (recovery-set.md §7): it
 // reads the set's manifest, rehearses against WARDYN_REHEARSE_PG_DSN and exits with the verdict's code.
@@ -21,9 +32,12 @@ func recoveryRehearseMode(f *bootFlags) error {
 	if *f.recoverySet == "" {
 		return errors.New("-recovery-rehearse needs -recovery-set <dir>")
 	}
-	dsn := strings.TrimSpace(os.Getenv(rehearseDSNEnv))
+	dsn, err := rehearseDSN()
+	if err != nil {
+		return err
+	}
 	if dsn == "" {
-		return errors.New("-recovery-rehearse needs " + rehearseDSNEnv + " set to the scratch database the dump was loaded into")
+		return errors.New("-recovery-rehearse needs " + rehearseDSNEnv + " (or " + rehearseDSNFileEnv + ") set to the scratch database the dump was loaded into")
 	}
 	dir := filepath.Clean(*f.recoverySet)
 	m, err := readRecoveryManifest(dir, "rehearse")
