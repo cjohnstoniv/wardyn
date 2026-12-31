@@ -69,7 +69,7 @@
 | **v0.12.0** | Child runs, pods of your own controllers under a run's rules, token and call caps, MCP argument rules, CI token exchange, and AWS sign-in without a sandbox. | **Shipped (pre-alpha)** — `v0.12.0`, 2026-12-23 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.12.1** | The first patch of the 0.12 line: fixes for reported issues and review findings across sign-in, runs, drives, the console, the command line, runners, desktops and the installers. No database migration. | **Shipped (pre-alpha)** — `v0.12.1`, 2026-12-24 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.12.2** | Fixes for reported issues and review findings across run starts and slots, folder sync, runners, the audit log, the console, the command line and setup. No database migration. | **Shipped (pre-alpha)** — `v0.12.2`, 2026-12-26 (see [CHANGELOG.md](CHANGELOG.md)) |
-| **v0.12.3** | Fixes for review findings and reported issues across the audit log, run logs, folder sync, runners and the installer. The compose file and npm packages are checked by checksum. A folder-only runner no longer sends hidden or whole home folders. No database migration. | **Shipped (pre-alpha)** — `v0.12.3`, 2026-12-31 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.12.3** | Fixes for review findings and reported issues. The installer checks the compose file, and image builds check npm packages, by checksum. A folder-only runner no longer sends hidden or whole home folders. No database migration. | **Shipped (pre-alpha)** — `v0.12.3`, 2026-12-31 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
