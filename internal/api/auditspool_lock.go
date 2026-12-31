@@ -430,8 +430,14 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 		}
 		return replayErr
 	}
-	// Whatever the mark says, only lines this pass read are taken out. Others are replayed from the start.
-	held := make([]byte, chunkLen)
+	// Whatever the mark says, only lines this pass read are taken out. Others are replayed from the start. A torn line
+	// that is no longer the last one ends in the newline an append gives it: any other byte is of a new line that starts
+	// as the torn one did.
+	ended := a.windowTorn && size > a.windowBase+chunkLen
+	held := make([]byte, chunkLen, chunkLen+1)
+	if ended {
+		held = held[:chunkLen+1]
+	}
 	if _, err := a.f.ReadAt(held, a.windowBase); err != nil {
 		return errors.Join(replayErr, err)
 	}
@@ -440,7 +446,7 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 		a.recount(size)
 		return replayErr
 	}
-	if a.windowTorn && size > a.windowBase+chunkLen {
+	if ended {
 		// Another process ended the torn line before its own. That newline is a line now, which no count has.
 		a.miscounted = true
 	}

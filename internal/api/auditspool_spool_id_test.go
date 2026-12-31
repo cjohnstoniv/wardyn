@@ -96,3 +96,27 @@ func TestAuditSpoolRefilledWithTheSameFirstAndLastReplayedLines(t *testing.T) {
 	}
 	spoolDrained(t, daemon, fresh...)
 }
+
+// A line torn inside its spool_id field starts as every new line does. When another process empties the file and fills
+// it again during a pass, the new line in that place is read whole.
+func TestAuditSpoolRefilledOverALineTornInItsSpoolID(t *testing.T) {
+	const id = "00000000-0000-0000-0000-00000000000a"
+	const old = `{"id":"` + id + `","time":"2026-01-02T03:04:05Z","actor_type":"system","actor":"a","action":"run.kill","outcome":"success"}` + "\n"
+	path, daemon, other := spoolPair(t)
+	if _, err := daemon.f.WriteString(old + `{"spool_id":`); err != nil {
+		t.Fatal(err)
+	}
+	fresh := newTestEvent("run.create")
+	rec := &appendingRecorder{during: func() {
+		if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+			t.Error(err)
+		}
+		if err := other.Append(fresh); err != nil {
+			t.Error(err)
+		}
+	}}
+	if _, err := daemon.Drain(t.Context(), rec, 100); err != nil {
+		t.Fatal(err)
+	}
+	spoolDrained(t, daemon, types.AuditEvent{ID: uuid.MustParse(id)}, fresh)
+}
