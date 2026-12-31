@@ -39,7 +39,7 @@ const (
 	providers400EntraHrs  = "git[%d].entra.pat_max_hours: Enter 1 to %d hours."
 	providers400EntraDays = "git[%d].entra.pat_max_days: Enter 1 to %d days."
 	providers400EntraMode = "git[%d].entra.token_mode: %q is not a token mode — want one of: %s"
-	providers400EntraRes  = "git[%d].entra.runner_resident_sandbox: it has no effect in this version, and it needs runner_resident turned on first"
+	providers400EntraRes  = "git[%d].entra.runner_resident_sandbox: it has no effect in this version and can't be turned on; leave it off"
 	providers400EntraOwnV = "git[%d].entra.runner_via_org: an own_pat row's token is the person's own — only a token Wardyn creates can be delivered to a runner via the organisation"
 	providers400EntraOwnR = "git[%d].entra.runner_resident: an own_pat row's token is the person's own — only a token Wardyn creates can be held on a runner"
 	providers400Source    = "git[%d].credential_source: %q is not a credential source — want one of: %s"
@@ -199,6 +199,28 @@ func validateEntraBlock(i int, cfg types.ADOEntraConfig) error {
 		return fmt.Errorf(providers400EntraOwnV, i)
 	}
 	return nil
+}
+
+// dropNewResidentSandbox turns runner_resident_sandbox off on each row of block that would turn it on, and
+// returns the first such row's index, or -1. No run reads the setting, so nothing may newly store it. A row
+// stored with it on is written back as it is, so the settings beside it can still be saved.
+func dropNewResidentSandbox(block *types.WorkspaceProviders, stored types.WorkspaceProviders) int {
+	first := -1
+	if block == nil {
+		return first
+	}
+	for i, row := range block.Git {
+		if row.Entra == nil || !row.Entra.RunnerResidentSandbox || slices.ContainsFunc(stored.Git, func(was types.GitProvider) bool {
+			return was.ID == row.ID && was.Entra != nil && was.Entra.RunnerResidentSandbox
+		}) {
+			continue
+		}
+		row.Entra.RunnerResidentSandbox = false
+		if first < 0 {
+			first = i
+		}
+	}
+	return first
 }
 
 // grantableCapabilities refuses a capability a row may not name: an unknown

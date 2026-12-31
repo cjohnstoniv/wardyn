@@ -497,3 +497,21 @@ func TestRunnerRelayAllowedSourcesReadMappedPrefixesAndRefuseAnEmptyList(t *test
 		t.Fatal("a mapped loopback prefix opened no relay stream for a connection from loopback")
 	}
 }
+
+// A native engine with no source list is warned about once; a list, or a VM-backed engine, is not.
+func TestWarnOpenRelay(t *testing.T) {
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	list := []netip.Prefix{netip.MustParsePrefix("172.18.0.0/16")}
+	warnOpenRelay(t.Context(), dockerEngine{native: true}, list)
+	warnOpenRelay(t.Context(), dockerEngine{}, nil)
+	if logs.Len() != 0 {
+		t.Fatalf("warned: %s", logs.String())
+	}
+	warnOpenRelay(t.Context(), dockerEngine{native: true}, nil)
+	if got := strings.Count(logs.String(), envRelaySources); got != 1 {
+		t.Fatalf("%d warnings, want 1: %s", got, logs.String())
+	}
+}

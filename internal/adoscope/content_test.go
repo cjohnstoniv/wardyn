@@ -158,3 +158,58 @@ func TestMaxBodyPeekStaysBelowTheSmallestPushSizeLimit(t *testing.T) {
 		t.Fatalf("MaxBodyPeek = %d, above the 1 MiB smallest push_rules.max_file_size_mib; the REST push path would skip the size rule", MaxBodyPeek)
 	}
 }
+
+// Two readers decide whether a pull-request body completes the pull request: the capability classifier (Classify)
+// and the content classifier (ClassifyContent). They stay two on purpose, since the content one refuses spellings
+// the capability one accepts. Both are fed the same bodies here, and every difference is stated, so a change to
+// one is checked against the other.
+func TestPullRequestBodyReadersAgreeOnCompletion(t *testing.T) {
+	const pr = "/acme/proj/_apis/git/repositories/app/pullrequests/7"
+	const opaque, none, refused = ContentOpaque, NoContentWrite, ContentWrite(-1)
+	for _, c := range []struct {
+		body    string
+		need    Capability
+		content ContentWrite
+	}{
+		// Agreed: nothing completes.
+		{`{}`, CapPRCreate, none},
+		{`{"title":"x"}`, CapPRCreate, none},
+		{`{"status":null}`, CapPRCreate, none},
+		{`{"status":"notSet"}`, CapPRCreate, none},
+		{`{"status":"active"}`, CapPRCreate, none},
+		{`{"status":"Abandoned"}`, CapPRCreate, none},
+		{`{"autoCompleteSetBy":null}`, CapPRCreate, none},
+		// Agreed: the pull request completes.
+		{`{"status":"completed"}`, CapPRComplete, opaque},
+		{`{"status":"3"}`, CapPRComplete, opaque},
+		{`{"status":"active,abandoned"}`, CapPRComplete, opaque},
+		{`{"autoCompleteSetBy":{"id":"x"}}`, CapPRComplete, opaque},
+		{`{"status":"completed","completionOptions":{"bypassPolicy":true}}`, CapPolicyBypass, opaque},
+		// Different: the content reader does not type a numeric status, so it refuses the request.
+		{`{"status":0}`, CapPRCreate, refused},
+		{`{"status":1}`, CapPRCreate, refused},
+		{`{"status":2}`, CapPRCreate, refused},
+		{`{"status":3}`, CapPRComplete, refused},
+		// Different: the content reader takes only the names, so another spelling of one is opaque to it.
+		{`{"status":"1"}`, CapPRCreate, opaque},
+		{`{"status":" active "}`, CapPRCreate, opaque},
+		// Different: completionOptions is read by the capability classifier alone, which asks for the completion.
+		{`{"completionOptions":{}}`, CapPRComplete, none},
+		{`{"completionOptions":{"bypassPolicy":true}}`, CapPolicyBypass, none},
+		// Different: an empty status is a completion to the capability classifier and no status to the content one.
+		{`{"status":""}`, CapPRComplete, none},
+	} {
+		req := contentReq(http.MethodPatch, pr, c.body)
+		if v, err := Classify(req); err != nil || v.Capability != c.need {
+			t.Errorf("Classify(%s) = %q, %v; want %q", c.body, v.Capability, err, c.need)
+		}
+		got, err := ClassifyContent(req)
+		if c.content == refused {
+			if err == nil {
+				t.Errorf("ClassifyContent(%s) = %+v, want an error", c.body, got)
+			}
+		} else if err != nil || got.Write != c.content {
+			t.Errorf("ClassifyContent(%s) = %+v, %v; want %v", c.body, got, err, c.content)
+		}
+	}
+}

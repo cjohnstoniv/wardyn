@@ -23,8 +23,7 @@ import (
 const DefaultImage = "wardyn/agent-aws-sso:local"
 
 // SkipUnlessDocker centralizes the WARDYN_TEST_DOCKER=1 skip-guard (same
-// convention as test/conformance/conformance_docker_test.go and
-// cmd/wardyn-runner/standalone_docker_test.go's sdSkipNoDocker) so every
+// convention as test/conformance/conformance_docker_test.go) so every
 // docker-backed SSO test skips cleanly without Docker and MUST pass when
 // WARDYN_TEST_DOCKER=1 is set and a daemon is reachable via DOCKER_HOST.
 func SkipUnlessDocker(t *testing.T) {

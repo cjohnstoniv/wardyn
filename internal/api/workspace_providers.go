@@ -678,6 +678,11 @@ func (s *Server) handlePutWorkspaceProviders(w http.ResponseWriter, r *http.Requ
 		writeErrorReason(w, http.StatusPreconditionFailed, reasonSiteConfigStale, providers412Stale)
 		return
 	}
+	if i := dropNewResidentSandbox(block, storedWorkspaceProviders(existing)); i >= 0 {
+		writeErrorReason(w, http.StatusBadRequest, reasonWorkspaceProvidersInvalid,
+			"invalid workspace providers: "+fmt.Sprintf(providers400EntraRes, i))
+		return
+	}
 	candidate := existing
 	candidate.WorkspaceProviders = block
 	refused, err := s.sourcesNoLongerAdmitted(ctx, candidate)

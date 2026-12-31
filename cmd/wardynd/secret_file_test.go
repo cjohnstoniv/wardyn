@@ -248,3 +248,20 @@ func TestSecretFileSettings_FillsBootFlag(t *testing.T) {
 		t.Fatalf("ageKey = %q, want the file's value", *f.ageKey)
 	}
 }
+
+// The restore rehearsal's scratch DSN has a _FILE twin of its own, on the same terms.
+func TestRehearseDSNFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(path, []byte("postgres://check@scratch/restorecheck\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(rehearseDSNEnv, "")
+	t.Setenv(rehearseDSNFileEnv, path)
+	if dsn, err := rehearseDSN(); err != nil || dsn != "postgres://check@scratch/restorecheck" {
+		t.Fatalf("rehearseDSN from the file = %q, %v", dsn, err)
+	}
+	t.Setenv(rehearseDSNEnv, "postgres://check@other/db")
+	if _, err := rehearseDSN(); err == nil {
+		t.Fatal("both forms set: want a refusal")
+	}
+}
