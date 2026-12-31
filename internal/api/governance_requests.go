@@ -177,7 +177,13 @@ func (s *Server) handleListGovernanceRequests(w http.ResponseWriter, r *http.Req
 		for _, k := range governanceRequestKinds {
 			targets = append(targets, k.target)
 		}
-		rows, truncated, cut, err := visibleRequestPage(ctx, rr, targets, s.cfg.Now().UTC().Add(-requestKeep), page,
+		// The same people ownsGovernanceChange counts as the proposer.
+		var caller store.GovernanceRequestCaller
+		_, caller.Principal = actorFromRequest(r)
+		if s.emailTrusted() {
+			caller.Email = oidcEmailFromContext(ctx)
+		}
+		rows, truncated, cut, err := visibleRequestPage(ctx, rr, targets, s.cfg.Now().UTC().Add(-requestKeep), caller, page,
 			func(ch types.GovernanceChange) bool { return s.canSeeGovernanceChange(r, ch) })
 		if err != nil {
 			writeServerError(w, r, "list governance requests", err)
@@ -228,12 +234,12 @@ const requestScanChunk = 500
 // Whether the caller may see a request is decided by the deciders rules in memory, not by a column, so the store
 // cannot cut the page by it; the candidates are read a chunk at a time and the loop ends as soon as the page and
 // its lookahead are found, holding only the page.
-func visibleRequestPage(ctx context.Context, rr store.GovernanceRequestReader, kinds []string, since time.Time, page store.Page,
+func visibleRequestPage(ctx context.Context, rr store.GovernanceRequestReader, kinds []string, since time.Time, caller store.GovernanceRequestCaller, page store.Page,
 	visible func(types.GovernanceChange) bool) (out []types.GovernanceChange, truncated, cut bool, err error) {
 	out = []types.GovernanceChange{}
 	seen, recent := 0, 0
 	for scanned := 0; ; {
-		rows, err := rr.ListGovernanceRequests(ctx, kinds, since, store.Page{Limit: requestScanChunk, Offset: scanned})
+		rows, err := rr.ListGovernanceRequests(ctx, kinds, since, caller, store.Page{Limit: requestScanChunk, Offset: scanned})
 		if err != nil {
 			return nil, false, false, err
 		}
