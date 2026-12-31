@@ -315,7 +315,8 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	// Deferred so a transfer cut part way, by either end, is on record too.
 	defer func() {
 		if wrote || complete {
-			asked, target := auditExportAsked(r, filter)
+			_, sealing := s.cfg.AuditUnsealer.(audit.ActorTranslator)
+			asked, target := auditExportAsked(r, filter, sealing)
 			s.recordAuditExport(r, target, asked, sent, complete)
 		}
 	}()
@@ -396,20 +397,27 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// auditFilterUnresolved is recorded for an actor or target filter that a sealing deployment found no subject for.
+const auditFilterUnresolved = "unresolved"
+
 // auditExportAsked is the filter an export's audit.export row records, and that row's target. A person the
-// filter names is recorded as the stored subject when the sealing layer resolved one, not by name.
-func auditExportAsked(r *http.Request, f store.AuditFilter) (asked map[string]string, target string) {
+// filter names is recorded as the stored subject when the sealing layer resolved one, not by name. With sealing on
+// and no subject, the value is left out: it may name a person, and nothing could erase it from this row later.
+func auditExportAsked(r *http.Request, f store.AuditFilter, sealing bool) (asked map[string]string, target string) {
 	asked, target = map[string]string{}, "events"
 	for p, v := range r.URL.Query() {
 		if slices.Contains(auditNarrowingParams, p) && v[0] != "" {
 			asked[p] = v[0]
 		}
 	}
-	if f.ActorAlt != "" {
-		asked["actor"] = f.ActorAlt
-	}
-	if f.TargetAlt != "" {
-		asked["target"] = f.TargetAlt
+	for p, stored := range map[string]string{"actor": f.ActorAlt, "target": f.TargetAlt} {
+		switch {
+		case asked[p] == "":
+		case stored != "":
+			asked[p] = stored
+		case sealing && !strings.HasPrefix(asked[p], audit.SubjectActorPrefix):
+			asked[p] = auditFilterUnresolved
+		}
 	}
 	if asked["run_id"] != "" {
 		target = "run:" + asked["run_id"]
