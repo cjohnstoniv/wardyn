@@ -101,14 +101,8 @@ if [ -z "${HOME_DIR}" ]; then
 fi
 PORT="${WARDYN_PORT:-8080}"
 
-# sha256_hex [FILE] — the hex digest of FILE, or of stdin with no argument.
-# macOS ships `shasum`, not GNU coreutils' `sha256sum`, so BOTH hashing sites
-# route through here: install_cli's SHA256SUMS check, which already knew that,
-# and mint_admin_token, which did not — and so minted an EMPTY admin token on
-# every mac, which compose then substitutes with its published demo token.
-# T2 of scripts/test-install-sh-trust.sh runs this whole script on a MAC-SHAPED
-# PATH (no `sha256sum` anywhere on it), so the fallback below is executed there,
-# not merely read.
+# sha256_hex FILE — the hex digest of FILE. macOS ships `shasum`, not GNU
+# coreutils' `sha256sum`.
 sha256_hex() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$@"
@@ -117,32 +111,24 @@ sha256_hex() {
   fi | awk '{print $1}'
 }
 
-# mint_age_key WHAT — one `AGE-SECRET-KEY-…` line minted by the wardynd image,
-# or die. BOTH mints route through here: the secret-store key written to .env,
-# and the INDEPENDENT key mint_admin_token hashes (the admin token is never
-# derived from the store key). The mint is checked on its OWN line before
-# anything consumes it: POSIX sh has no pipefail, so `set -e` cannot see a
-# docker failure inside a pipeline, and the empty stdin such a failure leaves
-# behind would be hashed into sha256("")[0:48] — a public constant — and
-# installed as this box's admin credential.
+# mint_age_key — the secret-store key, one `AGE-SECRET-KEY-…` line minted by the
+# wardynd image, or die. POSIX sh has no pipefail, so the result is checked here.
 mint_age_key() {
   minted=$(docker run --rm "${IMG}" -gen-age-key 2>/dev/null \
            | grep -E '^AGE-SECRET-KEY-' | head -1 || true)
-  [ -n "$minted" ] || die "could not mint $1 from ${IMG}"
+  [ -n "$minted" ] || die "could not mint an age key from ${IMG}"
   printf '%s' "$minted"
 }
 
-# mint_admin_token — a 48-hex admin token. The non-empty guard lives HERE, not
-# at each call site: `TOKEN=$(mint_admin_token)` is a plain assignment, so a
-# `die` inside the substitution surfaces as a non-zero status that the caller's
-# `set -e` acts on, and one guard cannot drift out of step with the other.
+# rand_hex — 24 bytes from the OS random device as 48 hex characters. A failed read
+# prints fewer, so every caller checks the length.
+rand_hex() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+
+# mint_admin_token — a 48-hex admin token, or die: compose substitutes its published
+# demo token for an empty one.
 mint_admin_token() {
-  # Checked here, not left to `set -e`: bash (unlike dash) clears errexit inside a
-  # command substitution, so `curl … | bash` would otherwise carry on and hash an
-  # empty key into sha256("")[0:48].
-  mint_key=$(mint_age_key "an admin token") || return 1
-  TOKEN=$(printf '%s' "$mint_key" | sha256_hex | cut -c1-48)
-  [ -n "$TOKEN" ] || die "could not derive this install's admin token"
+  TOKEN=$(rand_hex)
+  [ "${#TOKEN}" -eq 48 ] || die "could not read an admin token from /dev/urandom"
   printf '%s' "$TOKEN"
 }
 
@@ -264,7 +250,7 @@ case "$VERSION" in
     die "WARDYN_VERSION must be a release tag (letters, digits and . _ + -), not '${VERSION}' — it is used as a URL path segment and a container image tag." ;;
 esac
 SEMVER="${VERSION#v}"
-# The wardynd image is named four times — two mints, the fresh .env, the upgrade
+# The wardynd image is named three times — the key mint, the fresh .env, the upgrade
 # rewrite — and a version-pin that disagreed with itself across them is exactly
 # the class of bug the upgrade path already shipped once. Name it once.
 IMG="ghcr.io/${REPO%/*}/wardynd:${SEMVER}"
@@ -459,7 +445,7 @@ umask 077
 if [ ! -f .env ]; then
   say "Minting this install's secret-store key"
   # Same mechanism the repo's own installers use. The key never leaves this box.
-  KEY=$(mint_age_key "an age key")
+  KEY=$(mint_age_key)
   TOKEN=$(mint_admin_token)
 
   cat > .env <<EOF
@@ -668,7 +654,7 @@ elif grep -q WARDYN_PG_PASSWORD docker-compose.yaml; then
   PG_PASS=$(cat "${PG_PENDING}" 2>/dev/null) || PG_PASS=""
   # Only a value this script wrote goes into the SQL below.
   if ! printf '%s' "${PG_PASS}" | grep -qxE '[0-9a-f]{48}' || [ "${#PG_PASS}" -ne 48 ]; then
-    PG_PASS=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+    PG_PASS=$(rand_hex)
   fi
   pg_set=""
   # NEW_DIR is 0700. Both files get their whole content there, and a rename puts each one in place.

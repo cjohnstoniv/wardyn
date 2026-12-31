@@ -10,9 +10,7 @@
 #
 # T2 goes further and replaces the PATH itself with a MAC-SHAPED one — a symlink
 # farm over /usr/bin and /bin with `sha256sum` REMOVED — because a `sha256sum`
-# stub that merely exits 127 is still FOUND by `command -v`, which sends
-# install.sh down its die branch instead of through the `shasum -a 256` fallback
-# that case exists to exercise.
+# stub that merely exits 127 is still FOUND by `command -v`.
 #
 # Wired into `make test-scripts` beside scripts/test-install-sh.sh, which is the
 # text-only half of the same coverage. cmd/wardynd/install_sh_trust_guard_test.go
@@ -26,9 +24,9 @@
 # separately-named invariant; the summary line at the end lists which fell.
 #
 # Expected:
-#   T1 PASS   happy path mints a 48-hex admin token and an AGE key
-#   T2 PASS   mac-shaped PATH (no sha256sum) mints via `shasum -a 256`      (H1)
-#   T3 PASS   second `docker run … -gen-age-key` fails -> refuses to guess   (H2)
+#   T1 PASS   happy path mints an AGE key, and a 48-hex admin token from /dev/urandom
+#   T2 PASS   a mac-shaped PATH (no sha256sum) mints one too, and a different one
+#   T3 PASS   /dev/urandom gives nothing, or too little -> refuses, no .env
 #   T4 PASS   .env is born 0600 with no chmod at all                        (H6)
 #   T5 PASS   upgrade re-mints an empty/quoted-empty/placeholder token, leaves
 #             a real one alone, and refuses a keyless .env (8 rows)         (H16)
@@ -80,72 +78,48 @@ pass() { PASSED+=("$1"); echo "PASS  $1"; }
 fail() { FAILED+=("$1"); echo "FAIL  $1 — $2"; }
 skip() { SKIPPED+=("$1"); echo "SKIP  $1 — $2"; }
 
-EMPTY_SHA48="$(printf '' | sha256sum | cut -c1-48)"   # e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934c
-
 # The stub toolchain, run_install, upgrade_fixture and env_val live in scripts/install-sh-test-stubs.sh.
 # shellcheck source=install-sh-test-stubs.sh
 source "${ROOT}/scripts/install-sh-test-stubs.sh"
 
 # ── T1: happy path ─────────────────────────────────────────────────────────
-t="T1 happy path mints KEY + 48-hex admin token"
+t="T1 happy path mints KEY + a 48-hex admin token from /dev/urandom, with one container run"
 d="${WORK}/t1"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"
 if run_install "${d}/bin" "${d}/home"; then
   key="$(env_val "${d}/home/.wardyn/.env" WARDYN_AGE_KEY)"
   tok="$(env_val "${d}/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)"
-  if [[ "${key}" == AGE-SECRET-KEY-1* ]] && [[ "${tok}" =~ ^[0-9a-f]{48}$ ]]; then pass "${t}"
-  else fail "${t}" "key='${key}' token='${tok}'"; fi
+  if [[ "${key}" != AGE-SECRET-KEY-1* ]] || ! [[ "${tok}" =~ ^[0-9a-f]{48}$ ]]; then fail "${t}" "key='${key}' token='${tok}'"
+  elif [ "$(cat "${d}/bin/state/runs")" != 1 ] || ! grep -q '/dev/urandom' "${d}/bin/state/od.log"; then
+    fail "${t}" "container runs: $(cat "${d}/bin/state/runs"); od calls: $(cat "${d}/bin/state/od.log" 2>/dev/null)"
+  else pass "${t}"; fi
 else fail "${t}" "install.sh exited $? — $(tail -3 "${d}/home/install.out" | tr '\n' ' ')"; fi
 
-# ── T2: host without sha256sum (macOS default) ─────────────────────────────
-# install_cli's CLI checksum had a shasum fallback; the ADMIN TOKEN derivation
-# did not. sh has no pipefail, so the pipeline's status was `cut`'s (0) and
-# set -e never fired: TOKEN="" landed in .env, and the compose file's
-# `${WARDYN_ADMIN_TOKEN:-demo-admin-token}` substitutes the PUBLISHED demo token
-# for an empty value. Both sites now route through install.sh's sha256_hex.
-#
-# This case runs on the MAC-SHAPED PATH make_stubs builds: no `sha256sum` on it
-# at all, so `command -v sha256sum` fails and `shasum -a 256` is the code that
-# actually hashes. Refusing to install is NOT accepted here — a mac must get a
-# working token, and an earlier version of this case that accepted either
-# outcome passed while the fallback was never once executed.
-t="T2 admin token is minted via \`shasum -a 256\` on a mac-shaped PATH (no sha256sum)"
+# ── T2: every install gets its own token, on a mac-shaped PATH too ─────────
+# The PATH make_stubs builds here has no `sha256sum`, as on macOS: the token needs no hash tool.
+t="T2 a second install, on a mac-shaped PATH (no sha256sum), mints a different 48-hex admin token"
 d="${WORK}/t2"; make_stubs "${d}/bin" no-sha256sum; mkdir -p "${d}/home"
 PATHX="${d}/bin:${d}/bin/macbin"
 if run_install "${d}/bin" "${d}/home"; then
   tok="$(env_val "${d}/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)"
-  if [[ "${tok}" =~ ^[0-9a-f]{48}$ ]]; then pass "${t}"
-  else fail "${t}" "WARDYN_ADMIN_TOKEN='${tok}' (empty -> compose falls through to demo-admin-token)"; fi
+  if [[ "${tok}" =~ ^[0-9a-f]{48}$ ]] && [ "${tok}" != "$(env_val "${WORK}/t1/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)" ]; then pass "${t}"
+  else fail "${t}" "WARDYN_ADMIN_TOKEN='${tok}' (T1 has '$(env_val "${WORK}/t1/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)')"; fi
 else
   fail "${t}" "install.sh exited $? and minted nothing — $(tail -2 "${d}/home/install.out" | tr '\n' ' ')"
 fi
 PATHX=""
 
-# ── T3: the second -gen-age-key run fails ──────────────────────────────────
-# install.sh dies when the FIRST `-gen-age-key` run yields no key; the token
-# derivation had no such guard, so a transient docker failure on the SECOND run
-# hashed an empty stdin and the token became the first 48 hex of sha256("") — a
-# public constant. mint_admin_token now checks the mint before hashing it.
-t="T3 admin token is never sha256(\"\") when the second docker run fails"
-d="${WORK}/t3"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"; : > "${d}/bin/state/fail-second-run"
-if run_install "${d}/bin" "${d}/home"; then
-  tok="$(env_val "${d}/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)"
-  if [ "${tok}" = "${EMPTY_SHA48}" ] || [ -z "${tok}" ]; then
-    fail "${t}" "token='${tok}' == sha256('')[0:48]='${EMPTY_SHA48}'"
+# ── T3: the random device cannot be read ───────────────────────────────────
+# Compose substitutes its published demo token for an empty one, so a read that gives nothing, or too little,
+# must stop the install before .env exists. Run by bash too: bash clears errexit inside a command substitution.
+for row in 'T3 rand-fails sh' 'T3b rand-fails bash' 'T3c rand-short sh'; do
+  read -r id how SHELLX <<<"${row}"
+  t="${id} no admin token from /dev/urandom (${how}, run by ${SHELLX}) stops the install with no .env"
+  d="${WORK}/${id}"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"; : > "${d}/bin/state/${how}"
+  if run_install "${d}/bin" "${d}/home"; then fail "${t}" "installed with token '$(env_val "${d}/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)'"
+  elif [ -e "${d}/home/.wardyn/.env" ]; then fail "${t}" "left an .env behind"
+  elif ! grep -q 'could not read an admin token' "${d}/home/install.out"; then fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
   else pass "${t}"; fi
-else pass "${t} (script refused instead)"; fi
-
-# T3b — the same failure when the script is run by bash. bash clears errexit
-# inside a command substitution, so without the explicit check in
-# mint_admin_token the empty key was hashed and installed as the admin token.
-t="T3b admin token is never sha256(\"\") when the second docker run fails under bash"
-d="${WORK}/t3b"; make_stubs "${d}/bin" default; mkdir -p "${d}/home"; : > "${d}/bin/state/fail-second-run"
-SHELLX=bash
-if run_install "${d}/bin" "${d}/home"; then
-  tok="$(env_val "${d}/home/.wardyn/.env" WARDYN_ADMIN_TOKEN)"
-  if [ "${tok}" = "${EMPTY_SHA48}" ] || [ -z "${tok}" ]; then
-    fail "${t}" "token='${tok}' == sha256('')[0:48]='${EMPTY_SHA48}'"
-  else pass "${t}"; fi
-else pass "${t} (script refused instead)"; fi
+done
 SHELLX=""
 
 # ── T4: .env must never exist world-readable ───────────────────────────────
