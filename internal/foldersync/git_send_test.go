@@ -1350,11 +1350,11 @@ func TestKeepDivergedTip(t *testing.T) {
 	a, b := bundle("a"), bundle("b")
 	pull := func(file string) string {
 		t.Helper()
-		old, tip, kept, err := keepDivergedTip(t.Context(), g.lap, file, branch)
+		old, tip, kept, keptAt, err := keepDivergedTip(t.Context(), g.lap, file, branch)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := publishReviewTip(t.Context(), g.lap, file, branch, old, tip); err != nil {
+		if err := publishReviewTip(t.Context(), g.lap, file, branch, old, tip, kept, keptAt); err != nil {
 			t.Fatal(err)
 		}
 		return kept
@@ -1386,17 +1386,23 @@ func TestKeepDivergedTip(t *testing.T) {
 	if got := pull(b); got != keptA+"-2" || g.run(g.lap, "rev-parse", got) != tipA {
 		t.Errorf("a kept branch in the way: kept %q, want %s-2 at %s", got, keptA, tipA)
 	}
-	old, tip, _, err := keepDivergedTip(t.Context(), g.lap, a, branch)
-	if err != nil {
-		t.Fatal(err)
+	old, tip, kept, keptAt, err := keepDivergedTip(t.Context(), g.lap, a, branch)
+	if err != nil || kept == "" {
+		t.Fatalf("a diverged tip: kept %q, err %v", kept, err)
+	}
+	// A kept branch moved after it was chosen stops the publish.
+	before := g.run(g.lap, "rev-parse", branch)
+	g.run(g.lap, "branch", "-f", kept, g.head)
+	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip, kept, keptAt); err == nil || g.run(g.lap, "rev-parse", branch) != before {
+		t.Errorf("a kept branch moved during the pull: err %v, want a refusal that leaves the branch at %s", err, before)
 	}
 	during := commit(branch)
-	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip); err == nil || g.run(g.lap, "rev-parse", branch) != during {
+	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip, "", ""); err == nil || g.run(g.lap, "rev-parse", branch) != during {
 		t.Errorf("a commit made during the pull: err %v, want a refusal that leaves the branch at %s", err, during)
 	}
 	old = during
 	g.run(g.lap, "checkout", "-q", branch)
-	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip); err == nil || g.run(g.lap, "rev-parse", "HEAD") != during {
+	if err := publishReviewTip(t.Context(), g.lap, a, branch, old, tip, "", ""); err == nil || g.run(g.lap, "rev-parse", "HEAD") != during {
 		t.Errorf("a checked-out review branch: err %v, want a refusal that leaves it", err)
 	}
 }
