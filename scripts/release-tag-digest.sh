@@ -7,8 +7,8 @@
 #
 # With one argument it prints the tag's digest, or nothing when the registry says there is no such tag. Any other
 # registry answer fails, so a tag that could not be read never counts as missing. After a write, set TAG_WRITTEN=1: the
-# registry can answer "not found" for a moment, so that answer is asked again for up to a minute (TAG_READ_DELAY, 6
-# seconds, between ten tries).
+# registry can answer "not found" for a moment, so it is read up to ten times, TAG_READ_DELAY (6) seconds apart, and a
+# tag that is still not there then fails.
 #
 # With BUILT_DIGEST it prints the digest the job goes on with: BUILT_DIGEST when the tag is not there, and otherwise
 # the digest the tag names, because a re-run rebuilds an image an earlier attempt already published. That digest must
@@ -31,7 +31,7 @@ done
 if [ -n "$now" ]; then
   [[ "$now" =~ ^sha256:[0-9a-f]{64}$ ]] || die "$tag: no digest in the registry's answer (got '$now')"
 elif grep -qF "$tag: not found" "$err"; then
-  now=""
+  [ -z "${TAG_WRITTEN:-}" ] || die "$tag was written, but the registry still does not show it: re-run this job"
 else
   cat "$err" >&2
   die "$tag: the registry read failed"

@@ -285,7 +285,8 @@ for j in proxy-image agent-images images images-ui-sandbox images-ui-sandbox-sig
   [ "$rc" -eq 0 ] || fail "release.yml's $j did not wait for the tag it wrote (rc $rc): $(cat "$WORK/pubout")"
   rm -f "$REGDIR"/*
   rel rel-tag.sh TAG="$xtag" DIGEST="$digest" IMAGE_REF="${xtag%:*}@$digest" LAG=10 TAG_READ_DELAY=0
-  [ "$rc" -ne 0 ] || fail "release.yml's $j took a tag it never read back for written"
+  [ "$rc" -ne 0 ] && grep -qF "$xtag was written, but the registry still does not show it" "$WORK/pubout" && ! grep -q 'never moved' "$WORK/pubout" \
+    || fail "release.yml's $j does not stop on, and name, a tag it never read back (rc $rc): $(cat "$WORK/pubout")"
   rm -f "$REGDIR"/*
   rel rel-keep.sh TAG="$xtag" BUILT="$digest" READ_FAIL=1
   [ "$rc" -ne 0 ] || fail "release.yml's $j took an unreadable registry for a missing tag"

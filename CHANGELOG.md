@@ -21,7 +21,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- A release run waits up to a minute for an image tag it has just written. Before, it failed when the registry did not show the tag at once.
+- A release run reads an image tag it has just written up to ten times, six seconds apart. Before, it failed when the registry did not show the tag at once.
 - The console's development tools now use minimatch 11.0.25 (GHSA-p9q2-3w37-w9wr). Nothing shipped changes.
 
 ## [0.12.2] — 2026-12-26
