@@ -425,7 +425,7 @@ fi
 # moved tag therefore cannot change it. It is fetched beside the live one and renamed over it only when complete.
 say "Fetching the compose definition"
 NEW_DIR=$(mktemp -d .new.XXXXXX) || die "could not create a temporary directory in ${HOME_DIR}"
-if older_than "${SEMVER}" 0.12.3-rc.1; then
+if older_than "${SEMVER}" 0.12.3-rc.0; then
   # No release before 0.12.3 has the asset, so a person who pins one still gets that tag's file, unchecked and told so.
   say "Releases before 0.12.3 list no checksum for this file: taking it from the ${VERSION} tag, unchecked"
   fetch "https://raw.githubusercontent.com/${REPO}/${VERSION}/deploy/compose/docker-compose.yaml" \
@@ -433,7 +433,8 @@ if older_than "${SEMVER}" 0.12.3-rc.1; then
 else
   fetch "${RELEASE_BASE}/docker-compose.yaml" -o "${NEW_DIR}/docker-compose.yaml" \
     || die "could not fetch the compose file for ${VERSION}"
-  want=$(fetch "${RELEASE_BASE}/SHA256SUMS" | listed_hash docker-compose.yaml)
+  sums=$(fetch "${RELEASE_BASE}/SHA256SUMS") || sums=
+  want=$(printf '%s\n' "${sums}" | listed_hash docker-compose.yaml)
   [ -n "${want}" ] || die "could not check the compose file for ${VERSION}: its SHA256SUMS could not be read, or does not list docker-compose.yaml. Nothing was installed"
   got=$(sha256_hex "${NEW_DIR}/docker-compose.yaml")
   [ -n "${got}" ] || die "could not check the compose file: this needs sha256sum or shasum"

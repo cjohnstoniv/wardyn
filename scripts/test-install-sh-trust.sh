@@ -223,13 +223,14 @@ t6_case() { # LABEL VERSION ok|MESSAGE [STATE-FILE…]
   else pass "${t}"; fi
 }
 t6_case listed     v0.12.3      ok sums
+t6_case first      v0.12.3-rc.0 ok sums
 t6_case candidate  v0.12.3-rc.1 'checksum mismatch for docker-compose.yaml' sums tamper-compose
 t6_case tampered   v0.12.3      'checksum mismatch for docker-compose.yaml' sums tamper-compose
 t6_case nolist     v0.12.3      'its SHA256SUMS could not be read'
 t6_case unlisted   v0.12.3      'does not list docker-compose.yaml' sums sums-other
 t6_case older      v0.12.2      ok
 t="T6 a release from 0.12.3 on never reads the compose file from the tag, and an older one says it is unchecked"
-if grep -q 'raw.githubusercontent.com' "${WORK}"/t6-{listed,candidate,tampered,nolist,unlisted}/bin/state/curl.log; then
+if grep -q 'raw.githubusercontent.com' "${WORK}"/t6-{listed,first,candidate,tampered,nolist,unlisted}/bin/state/curl.log; then
   fail "${t}" "$(grep -h 'raw.githubusercontent.com' "${WORK}"/t6-*/bin/state/curl.log | sort -u | tr '\n' ' ')"
 elif ! grep -q 'from the v0.12.2 tag, unchecked' "${WORK}/t6-older/home/install.out"; then fail "${t}" "v0.12.2 installed without that line"
 else pass "${t}"; fi
