@@ -311,6 +311,14 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	wrote := false // a byte has reached the response: the 200 is committed
 	offset := 0    // rows read so far; the OFFSET of a store without keyset paging, the log's position otherwise
+	sent, complete := 0, false
+	// Deferred so a transfer cut part way, by either end, is on record too.
+	defer func() {
+		if wrote || complete {
+			asked, target := auditExportAsked(r, filter)
+			s.recordAuditExport(r, target, asked, sent, complete)
+		}
+	}()
 	var after int64
 	keyset, _ := pager.(store.AuditKeysetPager)
 	readPage := func(after int64, offset int) ([]types.AuditEvent, int64, error) {
@@ -374,8 +382,10 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 			if _, err := w.Write(append(line, '\n')); err != nil {
 				return // client hung up
 			}
+			sent++
 		}
 		if len(page) < auditExportPageSize {
+			complete = true
 			return
 		}
 		offset += len(page)
@@ -384,6 +394,39 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 			wrote = true
 		}
 	}
+}
+
+// auditExportAsked is the filter an export's audit.export row records, and that row's target. A person the
+// filter names is recorded as the stored subject when the sealing layer resolved one, not by name.
+func auditExportAsked(r *http.Request, f store.AuditFilter) (asked map[string]string, target string) {
+	asked, target = map[string]string{}, "events"
+	for _, p := range auditNarrowingParams {
+		if v := r.URL.Query().Get(p); v != "" {
+			asked[p] = v
+		}
+	}
+	if f.ActorAlt != "" {
+		asked["actor"] = f.ActorAlt
+	}
+	if f.TargetAlt != "" {
+		asked["target"] = f.TargetAlt
+	}
+	if asked["run_id"] != "" {
+		target = "run:" + asked["run_id"]
+	}
+	return asked, target
+}
+
+// recordAuditExport writes the one audit.export row of an export that read the log: who asked, for what, and how
+// many rows were sent. complete is false when the transfer was cut. The row carries no run id, so it is not part
+// of a run's trail, and it is written after the caller has gone too.
+func (s *Server) recordAuditExport(r *http.Request, target string, filter map[string]string, sent int, complete bool) {
+	outcome := "failure"
+	if complete {
+		outcome = "success"
+	}
+	s.recordAudit(context.WithoutCancel(r.Context()), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
+		"audit.export", target, outcome, mustJSON(map[string]any{"filter": filter, "count": sent})))
 }
 
 // errAuditExportRetentionMoved is why an export ended: a retention drop committed after it started, so a page read

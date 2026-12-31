@@ -123,6 +123,12 @@ func (s *Server) exportAuditPartition(w http.ResponseWriter, r *http.Request) {
 
 	wrote := false // a byte has reached the response: the 200 is committed
 	var rowsSent, redacted int64
+	sent, complete := 0, false // row lines written, and whether the footer was
+	defer func() {
+		if wrote {
+			s.recordAuditExport(r, manifest.Partition, map[string]string{"partition": manifest.Partition, "form": form}, sent, complete)
+		}
+	}()
 	project := partitionProjector(superAdmin, &redacted)
 	var digest *store.PartitionDigest
 	var manifest store.PartitionManifest
@@ -162,6 +168,7 @@ func (s *Server) exportAuditPartition(w http.ResponseWriter, r *http.Request) {
 			if err := send(pending[i]); err != nil {
 				return err
 			}
+			sent++
 		}
 		pending = pending[:0]
 		return nil
@@ -179,6 +186,7 @@ func (s *Server) exportAuditPartition(w http.ResponseWriter, r *http.Request) {
 				if err := send(projectedRawLine(row, project)); err != nil {
 					return err
 				}
+				sent++
 			} else if pending = append(pending, readablePartitionLine(row)); len(pending) == auditExportPageSize {
 				if err := flushReadable(); err != nil {
 					return err
@@ -206,6 +214,7 @@ func (s *Server) exportAuditPartition(w http.ResponseWriter, r *http.Request) {
 		if err := send(partitionFooterLine{Type: "footer", Partition: manifest.Partition, Rows: rowsSent, Digest: digest.Sum(), Redacted: redacted}); err != nil {
 			s.failAuditExport(w, r, "footer write", int(rowsSent), wrote, err)
 		}
+		complete = true
 	}
 }
 
