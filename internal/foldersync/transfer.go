@@ -299,7 +299,11 @@ func (sy *Syncer) fetchListed(ctx context.Context, rel, dst string, r os.FileInf
 	case serr != nil:
 		err = sy.keptFailed(ctx, rep, rel, "stat in the sandbox", serr)
 	case !now.Mode().IsRegular() || (n != r.Size() || remoteSide(now) != remoteSide(r)) && !sy.grewOnly(rel, tmp, n, r, now):
-		// Short or rewritten since it was listed: the bytes may be part of a file.
+		// Short or rewritten since it was listed: the bytes may be part of a file. A cancel cuts the check's own
+		// read, which says nothing about the file.
+		if cerr := ctx.Err(); cerr != nil {
+			now, err = nil, sy.keptFailed(ctx, rep, rel, "check the copy of", cerr)
+		}
 	default:
 		if err = tmp.Chmod(mode); err != nil {
 			now, err = nil, sy.keptFailed(ctx, rep, rel, "set the local mode", err)

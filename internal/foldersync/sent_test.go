@@ -639,3 +639,35 @@ func TestSync_AFileGrowingAfterItWasRead(t *testing.T) {
 		})
 	}
 }
+
+// A cancel while a copy that grew is being checked ends the pass as cancelled, not as a changed file.
+func TestSync_ACancelDuringTheCopysCheckIsNotAChange(t *testing.T) {
+	sy, box, root := pipeSyncer(t, true)
+	putSyncFile(t, filepath.Join(root, "a.txt"), "first", 0o644)
+	pass(t, sy)
+	near, far := net.Pipe()
+	srv, err := sftp.NewServer(far)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	b := filepath.Join(box, "a.txt")
+	putSyncFile(t, b, "a log line\n", 0o644)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := &editOnStat{Conn: near, edit: func() {
+		cancel()
+		putSyncFile(t, b, "another log line\n", 0o644)
+	}}
+	if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sy.Client.Close() })
+	rep, err := sy.Pass(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the cancel", err)
+	}
+	if rep != nil && len(rep.Refused) != 0 {
+		t.Errorf("refused = %+v, want nothing listed as changed", rep.Refused)
+	}
+}
