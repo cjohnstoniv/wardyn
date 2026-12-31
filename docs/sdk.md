@@ -315,7 +315,8 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   its last upload and the output was read under that mark, every part up to the marked one joined.
   After the mark, the marked part, when it is above `1`, sent again with its mark is answered `204` and stores
   nothing, with no further check; part `1` sent again with the bytes already stored (compared as stored, after
-  masking) is answered `204` and stores nothing too. Every other upload of a part above `1`, and every upload checked
+  masking) is answered `204` and stores nothing too, and so is an unmarked part `1` that the stored one begins with: an
+  interim upload that arrived late. Every other upload of a part above `1`, and every upload checked
   before the mark that would change a part it covers, is refused (`409 recording_sealed`). Part `1` with other bytes,
   marked or not, checked after the mark, is taken as a new cast: it replaces the recording, and `flushed` is false
   until that cast's own marked upload is read. The server takes it because it cannot tell a cast whose start it did
@@ -2348,7 +2349,7 @@ applied only once another approver approves it. The SDK never reads it as a save
   image by digest; `ImageOffered` on the list says whether the caller may ask), `ApproveGovernanceRequest` and
   `RejectGovernanceRequest(ctx, id, reason)` (`POST /api/v1/governance/requests/{id}/approve` and `/reject`) are the
   held requests. Any signed-in person reaches them; the list holds the requests the caller asked or may decide
-  (pending, and decided or lapsed in the last day) and `offered`, the units the caller may ask an elevation in. The requests page by `?limit=` and `?offset=` over the ones the caller may see (200 unless asked for more, at most 1000), with `X-Wardyn-Truncated: true` while another page follows; `ListGovernanceRequests` reads every page. One read goes through at most the 10000 most recent decided or lapsed requests, and answers `recent_truncated: true` (`RecentTruncated`) when older ones may be missing, with the header on a page that holds requests. The
+  (pending, and decided or lapsed in the last day) and `offered`, the units the caller may ask an elevation in. The requests page by `?limit=` and `?offset=` over the ones the caller may see (200 unless asked for more, at most 1000), with `X-Wardyn-Truncated: true` while another page follows; `ListGovernanceRequests` reads every page. One read goes through at most 10000 decided or lapsed requests, the caller's own first and then the most recent, and answers `recent_truncated: true` (`RecentTruncated`) when older ones may be missing, with the header on a page that holds requests. The
   requester's own reject withdraws. A server without requests answers `404`, returned as the `*APIError`.
   `PlanGovernance` and `ApplyGovernanceResult` leave memberships with an `expires_at` (elevations) out of both
   sides, so a saved document never writes one back as permanent or prunes it.

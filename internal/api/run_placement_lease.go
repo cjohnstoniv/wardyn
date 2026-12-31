@@ -763,6 +763,10 @@ func (s *Server) bindRunnerExecution(ctx context.Context, e runnerExecution, exe
 // dispatch or revive bound to its context, still the run's persisted, unattempted intent for this method
 // on this runner and this sandbox. Anything else refuses before the call reaches the runner. A BYOI
 // selftest checks the task's unattempted Exec intent and binds nothing: it is not that execution.
+//
+// The task's Exec stamps the run's heartbeat before the run is read, so it never crosses a sweep's end of the run
+// (runnerNeverGivenTask): an end that lands first is read here and refuses the Exec, and one that comes later finds a
+// heartbeat its claim did not write.
 func (s *Server) dispatchedGeneration(ctx context.Context, runnerID uuid.UUID, method, ref string) (uuid.UUID, error) {
 	e, ok := ctx.Value(runnerExecutionKey{}).(runnerExecution)
 	if !ok || e.runnerID != runnerID || e.operation != method {
@@ -779,9 +783,17 @@ func (s *Server) dispatchedGeneration(ctx context.Context, runnerID uuid.UUID, m
 	if err != nil {
 		return uuid.Nil, err
 	}
+	if e.operation == runnerwire.MethodExec {
+		if err := st.HeartbeatRunWatcher(ctx, e.runID, s.leaseOwner()); err != nil {
+			return uuid.Nil, err
+		}
+	}
 	run, err := st.GetRun(ctx, e.runID)
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if e.operation == runnerwire.MethodExec && run.State.IsTerminal() {
+		return uuid.Nil, errRunnerExecutionUnbound
 	}
 	if cur.RunnerID != runnerID || cur.Generation != e.generation || cur.Operation != method || cur.ExecID != "" || run.SandboxRef != ref {
 		return uuid.Nil, errRunnerExecutionUnbound

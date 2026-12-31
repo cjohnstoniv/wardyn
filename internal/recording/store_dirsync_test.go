@@ -107,7 +107,7 @@ func TestFSStore_DeleteRunIgnoresDirectorySyncThatIsNotSupported(t *testing.T) {
 // placedGuard is a SaveGuard that lets the save write and notes Placed and Written.
 type placedGuard struct{ placed, written bool }
 
-func (g *placedGuard) Admit(context.Context, pgx.Tx, func() (bool, error)) (bool, error) {
+func (g *placedGuard) Admit(context.Context, pgx.Tx, func(bool) (bool, error)) (bool, error) {
 	return true, nil
 }
 func (g *placedGuard) Placed()                               { g.placed = true }

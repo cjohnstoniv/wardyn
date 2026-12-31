@@ -22,7 +22,7 @@ type requestFeed struct {
 	read int
 }
 
-func (f *requestFeed) ListGovernanceRequests(_ context.Context, _ []string, _ time.Time, p store.Page) ([]types.GovernanceChange, error) {
+func (f *requestFeed) ListGovernanceRequests(_ context.Context, _ []string, _ time.Time, _ store.GovernanceRequestCaller, p store.Page) ([]types.GovernanceChange, error) {
 	rows := f.rows[min(p.Offset, len(f.rows)):]
 	if p.Limit > 0 && p.Limit < len(rows) {
 		rows = rows[:p.Limit]
@@ -50,7 +50,7 @@ func TestVisibleRequestPageCutsAfterTheVisibilityTest(t *testing.T) {
 
 	var got []string
 	for offset := 0; ; offset += 3 {
-		page, more, _, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 3, Offset: offset}, mine)
+		page, more, _, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.GovernanceRequestCaller{}, store.Page{Limit: 3, Offset: offset}, mine)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +79,7 @@ func TestVisibleRequestPageStopsReadingOnceThePageIsFound(t *testing.T) {
 	for range 5000 {
 		feed.rows = append(feed.rows, types.GovernanceChange{ID: uuid.New()})
 	}
-	page, more, _, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 10}, func(types.GovernanceChange) bool { return true })
+	page, more, _, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.GovernanceRequestCaller{}, store.Page{Limit: 10}, func(types.GovernanceChange) bool { return true })
 	if err != nil || len(page) != 10 || !more {
 		t.Fatalf("page = %d requests, more %v, err %v; want 10 and more", len(page), more, err)
 	}
@@ -110,7 +110,7 @@ func TestVisibleRequestPageMarksACutCandidateSet(t *testing.T) {
 			}
 			feed.rows = append(feed.rows, ch)
 		}
-		page, truncated, cut, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.Page{Limit: 3, Offset: tc.offset},
+		page, truncated, cut, err := visibleRequestPage(context.Background(), feed, nil, time.Time{}, store.GovernanceRequestCaller{}, store.Page{Limit: 3, Offset: tc.offset},
 			func(ch types.GovernanceChange) bool { return ch.ProposedBy == "me" })
 		if err != nil || len(page) != tc.rows || truncated != tc.wantTruncated || cut != tc.wantCut {
 			t.Errorf("%s: %d requests, truncated %v, cut %v, err %v; want %d, %v, %v",

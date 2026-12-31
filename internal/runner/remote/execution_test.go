@@ -39,7 +39,7 @@ func (t *executionTransport) Call(_ context.Context, _ string, args, result any,
 }
 
 func TestRemoteExecutionResultRejectsMismatchedDurableReply(t *testing.T) {
-	for _, mode := range []string{"bound", "ambiguous", "wrong generation", "unattempted", "wrong operation", "foreign", "missing generation"} {
+	for _, mode := range []string{"bound", "ambiguous", "wrong generation", "never attempted", "unattempted with an operation", "wrong operation", "foreign", "missing generation"} {
 		t.Run(mode, func(t *testing.T) {
 			id, generation := uuid.NewString(), uuid.New()
 			transport := &executionTransport{online: true, result: runnerwire.ExecutionResult{Generation: generation, Operation: runnerwire.MethodStart, Attempted: true, ExecID: "main"}}
@@ -50,7 +50,9 @@ func TestRemoteExecutionResultRejectsMismatchedDurableReply(t *testing.T) {
 				transport.result.ExecID = ""
 			case "wrong generation":
 				transport.result.Generation = uuid.New()
-			case "unattempted":
+			case "never attempted":
+				transport.result = runnerwire.ExecutionResult{Generation: generation}
+			case "unattempted with an operation":
 				transport.result.Attempted = false
 			case "wrong operation":
 				transport.result.Operation = runnerwire.MethodKill
@@ -60,7 +62,7 @@ func TestRemoteExecutionResultRejectsMismatchedDurableReply(t *testing.T) {
 				generation = uuid.Nil
 			}
 			result, err := sub.ExecutionResult(t.Context(), ref, generation)
-			if mode == "bound" || mode == "ambiguous" {
+			if mode == "bound" || mode == "ambiguous" || mode == "never attempted" {
 				if err != nil || result != transport.result {
 					t.Fatalf("lost durable result %+v %v", result, err)
 				}
@@ -70,6 +72,9 @@ func TestRemoteExecutionResultRejectsMismatchedDurableReply(t *testing.T) {
 				}
 			} else if err == nil {
 				t.Fatal("mismatched/unbound execution result accepted")
+			}
+			if attempted, err := sub.ExecutionAttempted(t.Context(), ref, generation); (!attempted && err == nil) != (mode == "never attempted") {
+				t.Fatalf("attempted = %v, %v", attempted, err)
 			}
 			if (mode == "foreign" || mode == "missing generation") && transport.calls != 0 {
 				t.Fatal("unbound recovery query reached CALL")
