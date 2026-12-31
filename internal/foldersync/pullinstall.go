@@ -11,7 +11,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // errSavedLocally is a pull's install or delete that found a laptop save, or delete, made after its
@@ -126,6 +128,22 @@ func (sy *Syncer) putBack(aside, rel string, err error) error {
 	return err
 }
 
+// maxNameBytes is the longest file name the usual filesystems take.
+const maxNameBytes = 255
+
+// numbered is p with .n on its name, the name first cut, at a rune boundary, to leave the number room.
+func numbered(p string, n int) string {
+	suffix := "." + strconv.Itoa(n)
+	dir, name := filepath.Split(p)
+	if cut := maxNameBytes - len(suffix); len(name) > cut {
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = name[:cut]
+	}
+	return dir + name + suffix
+}
+
 // trashPath is where the trash folder keeps name. A kept file may have the name of one of name's folders (a watch
 // deleted it first), so that folder is then <folder>.2, .3 and so on.
 func trashPath(trash, name string) (string, error) {
@@ -142,7 +160,7 @@ func trashPath(trash, name string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			next = filepath.Join(at, fmt.Sprintf("%s.%d", d, n))
+			next = numbered(filepath.Join(at, d), n)
 		}
 		at = next
 	}
@@ -167,7 +185,7 @@ func copyToTrash(root *os.Root, name, trash string) (string, error) {
 	kept := dst
 	out, err := os.OpenFile(kept, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	for n := 2; errors.Is(err, fs.ErrExist); n++ {
-		kept = fmt.Sprintf("%s.%d", dst, n)
+		kept = numbered(dst, n)
 		out, err = os.OpenFile(kept, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	}
 	if err != nil {

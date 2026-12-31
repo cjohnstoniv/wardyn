@@ -439,7 +439,7 @@ func TestRecordingSealPG_StartWaitsForAnUploadInItsCommit(t *testing.T) {
 // save stores nothing.
 type lockHolder struct{ admitted, release chan struct{} }
 
-func (g *lockHolder) Admit(context.Context, pgx.Tx, func() (bool, error)) (bool, error) {
+func (g *lockHolder) Admit(context.Context, pgx.Tx, func(bool) (bool, error)) (bool, error) {
 	close(g.admitted)
 	<-g.release
 	return false, nil

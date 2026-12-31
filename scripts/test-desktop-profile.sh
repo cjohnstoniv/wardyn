@@ -285,9 +285,8 @@ done
 # EVERY run's egress sidecar was unresolvable. The stack still reached healthy
 # and the console still loaded; the first RUN was the first symptom.
 #
-# Digest, not tag: publish-image.yml pushes wardynd:latest on every push to
-# main, so a mutable tag has managed laptops tracking tip-of-main, unreleased,
-# several times a day, on a 300s timer.
+# Digest, not tag: a mutable tag such as wardynd:latest would have managed laptops follow
+# every release the moment it is published, on a 300s timer.
 for f in "${ENV_EXAMPLES[@]}"; do
   n="$(basename "${f}")"
   for v in WARDYN_WARDYND_IMAGE WARDYN_PROXY_IMAGE; do

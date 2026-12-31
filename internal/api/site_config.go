@@ -6,6 +6,7 @@ package api
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -559,6 +560,11 @@ func carryForwardUnnamedSiteConfigFields(cfg *types.SiteConfig, existing types.S
 		wp := *cfg.WorkspaceProviders
 		wp.GitPatBrokerEnabled = nil
 		cfg.WorkspaceProviders = &wp
+	}
+	// runner_resident_sandbox is dropped here, not refused: a file re-applied on every boot must keep applying.
+	if i := dropNewResidentSandbox(cfg.WorkspaceProviders, storedWorkspaceProviders(existing)); i >= 0 {
+		slog.Warn("wardyn: site config: runner_resident_sandbox has no effect in this version and was not stored",
+			slog.Int("git_row", i))
 	}
 }
 

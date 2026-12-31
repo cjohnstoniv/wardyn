@@ -38,6 +38,7 @@ var redactReviewed = map[string]string{
 // redactTargetReviewed are actions whose When-cell names a person-like word near "target" and whose target is
 // not a person, with why.
 var redactTargetReviewed = map[string]string{
+	"audit.export":                  "the target is the feed, a run or a partition; a target filter is data.filter.target (class requester)",
 	"governance.elevation.approve":  "the target is a membership id",
 	"governance.elevation.expire":   "the target is a membership id",
 	"governance.membership.promote": "the target is a membership id",

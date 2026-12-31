@@ -280,13 +280,15 @@ func TestLogsCmd_FollowWaitsForTheCompletionLine(t *testing.T) {
 	}
 }
 
-// A server too old for ?order=desc answers oldest first; --follow=false still prints oldest first.
+// --follow=false prints the trail in the server's order, oldest first, against a server that ignores ?order= too: two
+// rows of one timestamp stay in sequence.
 func TestLogsCmd_NonFollowPrintsOldestFirstFromAnOldServer(t *testing.T) {
 	runID := uuid.New()
 	trail := trailOf(3)
 	for i := range trail {
 		trail[i].Action = "step." + strconv.Itoa(i)
 	}
+	trail[2].Time = trail[1].Time
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasPrefix(r.URL.Path, "/api/v1/audit") {
@@ -305,35 +307,57 @@ func TestLogsCmd_NonFollowPrintsOldestFirstFromAnOldServer(t *testing.T) {
 	}
 }
 
-// A run whose launch failed before its agent started owes no completion row: the follow stops after its two reads,
-// with no wait and no warning.
-func TestLogsCmd_FollowDoesNotWaitForARunThatNeverStarted(t *testing.T) {
-	old := completionWait
-	completionWait = time.Minute // a follow that waits fails the test by the context below
-	t.Cleanup(func() { completionWait = old })
-	runID := uuid.New()
-	var reads atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if !strings.HasPrefix(r.URL.Path, "/api/v1/audit") {
-			_ = json.NewEncoder(w).Encode(types.AgentRun{ID: runID, State: types.RunFailed})
-			return
-		}
-		reads.Add(1)
-		_ = json.NewEncoder(w).Encode([]types.AuditEvent{})
-	}))
-	t.Cleanup(srv.Close)
-	root := rootCmd()
-	var errOut strings.Builder
-	root.SetOut(&strings.Builder{})
-	root.SetErr(&errOut)
-	root.SetArgs([]string{"run", "logs", runID.String(), "--interval", "1ms", "--url", srv.URL, "--token", "tok"})
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := root.ExecuteContext(ctx); err != nil {
-		t.Fatalf("run logs: %v", err)
-	}
-	if n := reads.Load(); n != 2 || errOut.Len() != 0 {
-		t.Errorf("%d audit reads, stderr %q; want 2 reads and no warning", n, errOut.String())
+// The server writes a failed run's state before the run.complete row that says its agent never started: a follow
+// reads on for that row. A run that ended in a queue gets none, so its follow stops after two reads.
+func TestLogsCmd_FollowOfARunThatNeverStarted(t *testing.T) {
+	admitted := time.Now()
+	for _, tc := range []struct {
+		name      string
+		run       types.AgentRun
+		at, reads int // the read that finds run.complete (0 never), and how many are made
+	}{
+		{"row after the state", types.AgentRun{State: types.RunFailed}, 5, 5},
+		{"ended in the queue", types.AgentRun{State: types.RunFailed, StatusDetail: "queue: expired"}, 0, 2},
+		{"left the queue, then failed", types.AgentRun{State: types.RunFailed, StatusDetail: "queue: expired", AdmittedAt: &admitted}, 5, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := completionWait
+			completionWait = time.Minute // a follow that waits out the limit fails the test by the context below
+			t.Cleanup(func() { completionWait = old })
+			runID := uuid.New()
+			var reads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if !strings.HasPrefix(r.URL.Path, "/api/v1/audit") {
+					run := tc.run
+					run.ID = runID
+					_ = json.NewEncoder(w).Encode(run)
+					return
+				}
+				page := []types.AuditEvent{}
+				if int(reads.Add(1)) == tc.at {
+					page = append(page, types.AuditEvent{ID: uuid.New(), Time: time.Now(), Action: "run.complete", Outcome: "failure",
+						Data: json.RawMessage(`{"exec_started":false}`)})
+				}
+				_ = json.NewEncoder(w).Encode(page)
+			}))
+			t.Cleanup(srv.Close)
+			root := rootCmd()
+			var out, errOut strings.Builder
+			root.SetOut(&out)
+			root.SetErr(&errOut)
+			root.SetArgs([]string{"run", "logs", runID.String(), "--interval", "1ms", "--url", srv.URL, "--token", "tok"})
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if err := root.ExecuteContext(ctx); err != nil {
+				t.Fatalf("run logs: %v", err)
+			}
+			if got := strings.Contains(out.String(), "run.complete"); got != (tc.at > 0) {
+				t.Errorf("completion line printed = %v:\n%s", got, out.String())
+			}
+			if n := int(reads.Load()); n != tc.reads || errOut.Len() != 0 {
+				t.Errorf("%d audit reads, stderr %q; want %d reads and no warning", n, errOut.String(), tc.reads)
+			}
+		})
 	}
 }

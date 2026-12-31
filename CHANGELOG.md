@@ -11,6 +11,43 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.12.3] — 2026-12-31
+
+### Before you upgrade
+
+- **A folder-only runner no longer sends a hidden folder, `~/Library` on a Mac, or a whole home folder.** A saved choice such as `~/.dotfiles` or `~/.config/nvim` is refused. A folder inside a hidden one can still be shared: start the runner with the hidden folder as a `--folder-root`. That shares every folder in it, so `~/.config` also shares `~/.config/autostart`. The hidden folder itself is never sent. End runs that use such a folder with **Both ways** before you upgrade the runner: their changes would not come back.
+- **`ghcr.io/cjohnstoniv/wardynd:latest` now names the newest final release.** Before, it followed `main` and could hold unreleased code. To follow `main`, use a `sha-<commit>` tag (#4194).
+- **Custom image builds:** a build that sets its own `CODEX_VERSION`, `NPM_VERSION` or `PNPM_VERSION` must now also set the matching sha256 build arguments. A registry mirror must serve the same package files as npmjs.
+- **Turning on `runner_resident_sandbox` in the provider settings answers 400.** The setting never had an effect. A stored `true` still loads, and a site configuration file that sets it still applies, without storing it.
+- **Update your runners too.** The fix for a run whose task never reached its runner needs a runner of this release.
+
+### Security
+
+- `install.sh` checks the compose file against the release's checksums before it installs it. A release before 0.12.3 lists no checksum for that file, and the installer says so.
+- A new install's admin token comes from the operating system's random source.
+- Wardyn's image builds check npm packages by sha256 and run no install scripts of dependencies.
+- Each audit export that reads the trail writes an `audit.export` row: who asked, with which filter, and how many rows were sent.
+- A runner on native Linux warns once at start when `WARDYN_RELAY_ALLOWED_SOURCES` is not set, because its run relay then accepts any container on that computer.
+- A folder-only runner refuses to send or bring back a hidden folder or a Mac home's `Library` below a shared folder, a home folder, and a folder above one. A run could change files there that start programs at the next sign-in.
+
+### Fixed
+
+- A release run reads an image tag it has just written up to ten times, six seconds apart. Before, it failed when the registry did not show the tag at once.
+- The guide to a runner's lost connection said that a run's network is stopped when its token lapses. Since 0.11.0 it is paused, and comes back by itself after a reconnect within a day.
+- A run whose runner never received its task, because the server stopped while it was starting the run, now ends and its sandbox is removed (#4907).
+- A queued run waits, instead of failing, while its runner reconnects and recording is required.
+- A log upload from during a run no longer replaces the final log when it arrives late. One at the 64 MiB upload limit still can.
+- The list of governance requests reads your own requests first, so other people's no longer push them out.
+- Pausing a Windows VM run is refused. A pause would freeze it under a person at its desktop (#4561).
+- An audit event without an id is no longer stored again each time the audit spool is replayed, and a spool emptied and filled again by another process is read from its start. When the spool's cursor file stops the drain, the log names that file.
+- The kernel event sensor no longer misses an export file renamed twice in quick succession, or reads the end of a truncated one twice.
+- `wardyn run logs` waits for a completion row that arrives late, and keeps rows of the same time in order.
+- Folder sync: a canceled copy check is no longer reported as a changed file, a very long name can be kept beside another copy, a failed `git diff` is no longer reported as staged changes, and a kept review branch that moves is not lost.
+- Console: a finished run's recording shows once it is stored, the note about hidden runs shows only where its counts match the list, and a demo's Start waits until its stored run is read.
+- The restore rehearsal can read its database address from a file, `WARDYN_REHEARSE_PG_DSN_FILE`.
+- `AUTHORS` lists the maintainers. Contributors keep the copyright in their contributions (#4844).
+- The console's development tools now use minimatch 11.0.25 (GHSA-p9q2-3w37-w9wr) and ws 8.23.4 (GHSA-25qv-j4h4-x525, GHSA-w7p6-25gg-jppr). Nothing shipped changes.
+
 ## [0.12.2] — 2026-12-26
 
 A patch release of the 0.12 line that corrects faults found in reviews of 0.12.0 and 0.12.1. It adds no database

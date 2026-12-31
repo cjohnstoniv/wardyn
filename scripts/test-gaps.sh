@@ -64,7 +64,7 @@ MODULE="github.com/cjohnstoniv/wardyn/"
 # reauth_hold_docker_test.go drive) is reached ONLY from tests gated behind
 # this package's own SkipUnlessDocker(WARDYN_TEST_DOCKER=1) — the same shape
 # as internal/runner/docker, not a cluster-only concern.
-DOCKER_RE='^(internal/runner/docker|internal/envbuild|cmd/wardyn-runner|test/awsssofake)(/|$)'
+DOCKER_RE='^(internal/runner/docker|internal/envbuild|test/awsssofake)(/|$)'
 # Packages whose real coverage requires a real Kubernetes cluster
 # (WARDYN_TEST_K8S=1 / make test-conformance-k8s / kind-sso-walk.sh) — a past
 # review found these funcs used to fall into "Untested" with nothing

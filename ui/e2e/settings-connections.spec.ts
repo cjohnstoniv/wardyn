@@ -133,10 +133,12 @@ test.describe("Settings — the corp-proxy landing and its BYPASS verdict", () =
     await page
       .getByPlaceholder(/artifactory\.corp\.internal/i)
       .fill("https://artifactory.corp.internal/api/npm/npm-remote");
-    await page.getByRole("button", { name: /\+ add redirect/i }).click();
-
     const row = page.getByTitle(/^https:\/\/registry\.npmjs\.org →/);
-    await expect(row).toBeVisible();
+    // A retry of this serial group finds the redirect an earlier attempt saved, and Add stays disabled for it.
+    await expect(async () => {
+      if (!(await row.isVisible())) await page.getByRole("button", { name: /\+ add redirect/i }).click({ timeout: 1_000 });
+      await expect(row).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
     await row.getByRole("button", { name: /^test$/i }).click();
     await expect(row.getByText("Redirect not enforced")).toBeVisible();
   });

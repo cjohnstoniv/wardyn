@@ -630,6 +630,14 @@ type InputStager interface {
 	StageInputs(ctx context.Context, ref string, runID uuid.UUID, count int) (int, error)
 }
 
+// ExecutionProver is an OPTIONAL Runner capability: ask the registered runner that holds ref, over its live
+// session, whether it was ever given an Exec or Start. False with a nil error is the only proof that it was not:
+// the runner knows generation from the run's lease and saves every attempt before it makes it. Any error, a runner
+// that is offline or too old to say included, proves nothing.
+type ExecutionProver interface {
+	ExecutionAttempted(ctx context.Context, ref string, generation uuid.UUID) (bool, error)
+}
+
 // ErrSelftestUnsupported is Selftester's answer from a router whose substrate
 // for ref has no selftest of its own.
 var ErrSelftestUnsupported = errors.New("runner: this substrate has no BYOI selftest of its own")

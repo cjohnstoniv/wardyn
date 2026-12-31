@@ -5,6 +5,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 
@@ -27,3 +28,19 @@ func (o *Orchestrator) StageInputs(ctx context.Context, ref string, runID uuid.U
 }
 
 var _ runner.InputStager = (*Orchestrator)(nil)
+
+// ExecutionAttempted forwards runner.ExecutionProver to the registered runner that owns ref. A substrate of this
+// deployment cannot say.
+func (o *Orchestrator) ExecutionAttempted(ctx context.Context, ref string, generation uuid.UUID) (bool, error) {
+	s, err := o.subForRef(ctx, ref)
+	if err != nil {
+		return true, err
+	}
+	p, ok := s.(runner.ExecutionProver)
+	if !ok {
+		return true, errors.New("orchestrator: this substrate does not record execution attempts")
+	}
+	return p.ExecutionAttempted(ctx, ref, generation)
+}
+
+var _ runner.ExecutionProver = (*Orchestrator)(nil)

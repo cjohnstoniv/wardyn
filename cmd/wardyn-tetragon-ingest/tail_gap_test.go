@@ -350,6 +350,78 @@ func TestTailExport_ReadsAFileRenamedAwayWithNoneInItsPlace(t *testing.T) {
 	}
 }
 
+// A file that takes the export's name just after the tail found none there is held open at once, so it is read even
+// when it is renamed away while the old file has its last read.
+func TestTailExport_HoldsAFileThatAppearsInTheGapOfARename(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	writeFile(t, path, "history\n")
+	var steps atomic.Int32
+	t.Cleanup(func() { openExport = os.Open })
+	openExport = func(name string) (*os.File, error) {
+		f, err := os.Open(name)
+		if errors.Is(err, os.ErrNotExist) && steps.Load() == 1 {
+			writeFile(t, path, "new\n")
+		}
+		return f, err
+	}
+	opened := make(chan struct{}, 8)
+	mapper, sink := startTail(t, path, func(r io.Reader) io.Reader {
+		opened <- struct{}{}
+		return &eofReader{r: r, atEOF: func() {
+			switch steps.Add(-1) {
+			case 1: // the read that finds the end of the first file
+				if err := os.Rename(path, path+".1"); err != nil {
+					t.Error(err)
+				}
+			case 0: // its last read
+				if err := os.Rename(path, path+".2"); err != nil {
+					t.Error(err)
+				}
+				writeFile(t, path, "next\n")
+			}
+		}}
+	})
+	<-opened
+	appendLine(t, path, "one\n")
+	waitLines(t, mapper, "one")
+	steps.Store(2)
+	waitLines(t, mapper, "one,new,next")
+	if got := sink.droppedCount(); got != 0 {
+		t.Errorf("dropped = %d, want 0", got)
+	}
+}
+
+// A file truncated in place is not taken for a renamed one, which would be read to its end again before it is read
+// from its start.
+func TestRotatedTellsARenameFromATruncation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tetragon.log")
+	writeFile(t, path, "0123456789")
+	opened, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, wantRenamed, wantIs bool) {
+		t.Helper()
+		next, renamed, is := rotated(opened, 10, path)
+		if next != nil {
+			_ = next.Close()
+		}
+		if renamed != wantRenamed || is != wantIs || (next != nil) != wantIs {
+			t.Errorf("%s: renamed %v, rotated %v, held open %v; want %v, %v, %v", what, renamed, is, next != nil, wantRenamed, wantIs, wantIs)
+		}
+	}
+	check("unchanged", false, false)
+	writeFile(t, path, "01234")
+	check("truncated in place", false, true)
+	writeFile(t, path+".new", "0123456789ab")
+	renameNew(t, path)
+	check("renamed", true, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check("gone", false, false)
+}
+
 // What a rotated file still held past the last read is counted; a file truncated in place is read from its start.
 func TestReopenAt(t *testing.T) {
 	dir := t.TempDir()

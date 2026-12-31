@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 The Wardyn Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded Dockerfile download check; unsupported shell syntax fails closed."""
+"""Bounded Dockerfile download and npm package check; unsupported shell syntax fails closed."""
 
 import posixpath
 import re
@@ -638,6 +638,92 @@ def check_wget(body):
             raise ValueError(f"wget download {path} is used before its fingerprint is asserted")
 
 
+# A package an image takes from the npm registry is downloaded with `npm pack`, checked against a
+# sha256 this tree records, then installed (or unpacked) from that file, offline and without its
+# install scripts. A version alone names whatever the registry serves for it.
+HASH_LITERAL = re.compile(SHA256_FIELD)
+CLAUDE_BY_VERSION = "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+CONTROL_WORDS = {"if", "then", "elif", "else", "do", "{", "!"}
+
+
+def shell_commands(tokens):
+    """Each simple command as its words, with the offset of its first token; control words are dropped."""
+    command, start = [], 0
+    for index, token in enumerate([*tokens, Token(";", True)]):
+        if not token.operator:
+            if not command:
+                start = index
+            command.append(token.value)
+            continue
+        while command and command[0] in CONTROL_WORDS:
+            command = command[1:]
+        if command:
+            yield start, command
+        command = []
+
+
+def npm_by_name(words):
+    """words with a path to npm, pnpm or npx that has arguments after it cut to the program's name."""
+    if words[0] == "install":  # the coreutils one: its paths are files
+        return words
+    return [re.sub(r"^.*/(p?npm|npx)$", r"\1", word) for word in words[:-1]] + words[-1:]
+
+
+def check_npm(body, args):
+    tokens = tokenize(body)
+    for token in tokens:
+        if re.search(r"\bp?npm\s+(\S+\s+)*(install|i|add|pack|fetch|exec)\b|\bnpx\s", token.value):
+            raise ValueError("a package install inside a quoted command or substitution is unverified; run it as its own command")
+    commands = [(at, npm_by_name(words)) for at, words in shell_commands(tokens) if words[0] not in {"echo", "printf"}]
+    npm = [(at, words[words.index("npm") + 1:]) for at, words in commands if "npm" in words]
+    for _, words in commands:
+        if "npx" in words or ("npm" in words and "exec" in words):
+            raise ValueError("npx runs an unchecked download; npm pack it, check its sha256, then install the file")
+        if "pnpm" in words and {"install", "i", "add", "fetch"} & set(words):
+            missing = {"--frozen-lockfile", "--ignore-scripts"} - set(words)
+            if missing:
+                raise ValueError(f"pnpm in an image build needs {' and '.join(sorted(missing))}")
+    if not npm:
+        return
+    # `NAME=value` in this RUN and `ARG NAME=value` above it: a check's variable must be able to hold a recorded hash.
+    values = {}
+    for name, value in [*args, *re.findall(r"(?:^|[\s;)])([A-Za-z_]\w*)=\"?([^\s;\"]*)", body)]:
+        values.setdefault(name, []).append(value)
+    checked = {}
+    packs = [at for at, words in npm if words[:1] == ["pack"]]
+    fail_closed = bool(re.match(r"set -eu?;", body))
+    for index, token in enumerate(tokens):
+        if [other.value for other in tokens[index + 2:index + 7]] != ["|", "sha256sum", "--strict", "-c", "-"] or token.value != "echo":
+            continue
+        match = re.fullmatch(r"(?:([0-9a-f]{64})|\$(\w+))  (/tmp/\S+\.tgz)", tokens[index + 1].value)
+        after = tokens[index + 7].value if index + 7 < len(tokens) else ""
+        if not match or after not in ({"&&", ";"} if fail_closed else {"&&"}):
+            continue
+        sources = values.get(match[2], [])
+        sources = sources + [value for source in sources if source.startswith("$") for value in values.get(source[1:], [])]
+        if match[1] or any(HASH_LITERAL.fullmatch(value) for value in sources):
+            checked[match[3]] = index
+    for at, words in commands:
+        installs = "npm" in words and bool({"install", "i", "add"} & set(words))
+        if not installs and words[0] != "tar":
+            continue
+        for path in [word for word in words if word.endswith(".tgz")]:
+            if path not in checked or not checked[path] < at or any(checked[path] < pack for pack in packs):
+                raise ValueError(f"{path} is used without a sha256 check after its npm pack: echo \"<hash>  {path}\" | sha256sum --strict -c -")
+        if not installs:
+            continue
+        specs = [word for word in words[words.index("npm") + 2:] if not word.startswith("-")]
+        if specs and all(spec.startswith("/tmp/") and spec.endswith(".tgz") for spec in specs):
+            if not {"--offline", "--ignore-scripts"} <= set(words):
+                raise ValueError("npm install of a checked tarball needs --offline and --ignore-scripts")
+            continue
+        pin = next((value for name, value in args if name == "CLAUDE_CODE_VERSION"), "")
+        if specs == [CLAUDE_BY_VERSION] and pin and all(
+                re.search(rf"{re.escape(pin)}/{plat}\) plat_sum=[0-9a-f]{{64}};;", body) for plat in ("linux-x64", "linux-arm64")):
+            continue  # the documented channel override; the version this tree pins takes the checked branch
+        raise ValueError(f"npm install {' '.join(specs)} is not checked against a hash; npm pack it, check its sha256, then install the file")
+
+
 def check_file(path):
     with open(path, encoding="utf-8", newline="") as handle:
         text = handle.read().removeprefix("\ufeff")
@@ -648,7 +734,10 @@ def check_file(path):
         parsed = list(instructions(text))
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from error
+    args = []
     for number, name, body in parsed:
+        if name == "ARG" and "=" in body:
+            args.append(tuple(body.split("=", 1)))
         if name == "ONBUILD":
             name, body = (body.split(None, 1) + ["", ""])[:2]
             name = name.upper()
@@ -667,13 +756,14 @@ def check_file(path):
                 if custom_shell:
                     raise ValueError("custom SHELL/escape with wget is unsupported")
                 check_wget(body)
-            if not re.search(r"\bcurl\b", candidate):
-                continue
-            if custom_shell:
-                raise ValueError("custom SHELL/escape with curl is unsupported")
-            if ODD_WHITESPACE.search(body):
-                raise ValueError("form feed, vertical tab or Unicode line/space characters in a curl RUN are unsupported")
-            check_run(body)
+            if re.search(r"\bcurl\b", candidate):
+                if custom_shell:
+                    raise ValueError("custom SHELL/escape with curl is unsupported")
+                if ODD_WHITESPACE.search(body):
+                    raise ValueError("form feed, vertical tab or Unicode line/space characters in a curl RUN are unsupported")
+                check_run(body)
+            if re.search(r"\b(npm|npx|pnpm)\b", candidate):
+                check_npm(body, args)
         except (ValueError, IndexError) as error:
             raise ValueError(f"{path}:{number}: {error}") from error
 

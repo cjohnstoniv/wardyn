@@ -77,12 +77,18 @@ ENV PATH=/usr/local/go/bin:/home/agent/go/bin:${PATH} \
 # was the one build layer that always dialed public npm, so `make agent-image-full`
 # was the one build that failed behind a corp proxy or an allowlisted mirror.
 ARG PNPM_VERSION=9.15.4
-RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
+# sha256 of the registry's pnpm-<version>.tgz; bump it with the version.
+ARG PNPM_SHA256=9bee59c7313a216722c079c1e22160dea7f88df4e0c3450b1d7b01b882336c6a
+RUN set -eu; \
+    if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
     if [ -n "${HTTP_PROXY:-}" ]; then npm config set proxy "${HTTP_PROXY:-}"; fi; \
     if [ -n "${HTTPS_PROXY:-}" ]; then npm config set https-proxy "${HTTPS_PROXY:-}"; fi; \
-    for i in 1 2 3; do timeout -k 10 180 npm install -g "pnpm@${PNPM_VERSION}" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done; \
-    pnpm --version \
- && npm config delete proxy https-proxy
+    for i in 1 2 3; do timeout -k 10 180 npm pack --loglevel=warn --pack-destination /tmp "pnpm@${PNPM_VERSION}" && break; [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); done; \
+    echo "$PNPM_SHA256  /tmp/pnpm-${PNPM_VERSION}.tgz" | sha256sum --strict -c -; \
+    npm install -g --offline --ignore-scripts "/tmp/pnpm-${PNPM_VERSION}.tgz"; \
+    rm -f "/tmp/pnpm-${PNPM_VERSION}.tgz"; \
+    pnpm --version; \
+    npm config delete proxy https-proxy
 
 # JDK 21 (Temurin) + Maven, for jsoup (needs 21) and JVM projects generally.
 # Adoptium's signing key is checked by FINGERPRINT, as the Azure CLI block below

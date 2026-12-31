@@ -656,33 +656,6 @@ func TestRefuseUserDriveBind_SplitsTheAudience(t *testing.T) {
 	}
 }
 
-// res2-06: the three drive comments that justified a defence-in-depth check by
-// naming cmd/wardyn-runner's -spec JSON as a reachable DriveMount input.
-//
-// It is not one. fileSpec declares no drive field and loadSpec never assigns
-// SandboxSpec.Drives (cmd/wardyn-runner/main_test.go's TestSpecJSON_CannotCarryADrive
-// pins that from the source), so a hand-written spec cannot deliver a drive at
-// all. The checks are right and stay; what was wrong was the only evidence a
-// reader had for keeping them, and evidence that does not survive a two-minute
-// check is how a correct check gets deleted.
-func TestDriveCommentsDoNotClaimTheSpecJSONIsAReachableDriveInput(t *testing.T) {
-	for _, file := range []string{"user_drive_mount.go", "docker/driver_mounts.go", "docker/driver_mount_test.go"} {
-		src, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
-		}
-		for _, claim := range []string{
-			"hand-written -spec",
-			"the standalone runner's -spec JSON (cmd/wardyn-runner), neither",
-			"a control-plane bug and the standalone\n// runner's -spec JSON",
-		} {
-			if strings.Contains(string(src), claim) {
-				t.Errorf("%s still names the -spec JSON as a reachable drive input (%q) — its decoder has no drive field", file, claim)
-			}
-		}
-	}
-}
-
 // res2-07: the two operator ceilings may not name overlapping trees without the
 // operator being told.
 //

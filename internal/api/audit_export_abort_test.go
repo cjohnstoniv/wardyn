@@ -174,3 +174,59 @@ func TestAuditExport_NonPagerIs501(t *testing.T) {
 		t.Fatalf("status = %d, want 501", status)
 	}
 }
+
+// One audit.export row per export that read the log, saying what was asked and how many rows were sent; a
+// transfer cut part way is a failure row, and an export that answered an error leaves none.
+func TestAuditExport_LeavesOneRow(t *testing.T) {
+	const feed = "/api/v1/audit/export?action=test.event"
+	for _, c := range []struct {
+		name, path, target, outcome string
+		st                          store.Store
+		count                       float64
+	}{
+		{"whole", feed, "events", "success", &exportFaultStore{pages: [][]types.AuditEvent{makeEvents(5, nil)}, failAt: -1}, 5},
+		{"cut", feed, "events", "failure", &exportFaultStore{pages: [][]types.AuditEvent{fullPage()}, failAt: 1}, auditExportPageSize},
+		{"error", feed, "", "", &exportFaultStore{failAt: 0}, 0},
+		{"partition", "/api/v1/audit/export?partition=audit_events_p202610", "audit_events_p202610", "success", samplePartition(), 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			ts := httptest.NewServer(panicFails(t, New(baseTestConfig(h, c.st)).Handler()))
+			t.Cleanup(ts.Close)
+			req, _ := http.NewRequest(http.MethodGet, ts.URL+c.path, nil)
+			req.Header.Set("Authorization", "Bearer "+adminToken)
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatalf("export request: %v", err)
+			}
+			defer resp.Body.Close()
+			_, _ = io.ReadAll(resp.Body)
+			var rows []types.AuditEvent
+			for _, ev := range h.audit.snapshot() {
+				if ev.Action == "audit.export" {
+					rows = append(rows, ev)
+				}
+			}
+			if c.outcome == "" {
+				if len(rows) != 0 {
+					t.Fatalf("audit.export rows = %+v, want none", rows)
+				}
+				return
+			}
+			if len(rows) != 1 {
+				t.Fatalf("%d audit.export rows, want 1", len(rows))
+			}
+			var d struct {
+				Filter map[string]string `json:"filter"`
+				Count  float64           `json:"count"`
+			}
+			if err := json.Unmarshal(rows[0].Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if rows[0].Target != c.target || rows[0].Outcome != c.outcome || rows[0].Actor == "" || rows[0].RunID != nil ||
+				d.Count != c.count || len(d.Filter) == 0 {
+				t.Errorf("row = %+v data %s, want target %s, %s, count %v and the filter", rows[0], rows[0].Data, c.target, c.outcome, c.count)
+			}
+		})
+	}
+}

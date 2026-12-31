@@ -166,11 +166,25 @@ func (f *followEnd) see(e types.AuditEvent) {
 	}
 }
 
-// owed is whether the completion row is still to come. A killed or stopped run need not have one, nor does a run
-// with no agent_exec_id: its agent never started or was never tracked, so no watcher is left to write a row late.
+// queueExitDetail opens the status detail of a run that ended while it waited in a queue: it gets no run.complete row.
+// One that had left the queue (AdmittedAt) can fail with the same words, and gets the row.
+const queueExitDetail = "queue: "
+
+// owed is whether the completion row is still to come. A killed or stopped run need not have one, and a completed run
+// has one only when its agent was tracked (agent_exec_id). A failed run whose agent never started is owed the row
+// that says so, which the server writes after the state; one that ended in a queue, or lost its tracking, gets none.
 func (f *followEnd) owed(run types.AgentRun) bool {
-	return (run.State == types.RunCompleted || run.State == types.RunFailed) && run.AgentExecID != "" &&
-		!f.other && f.row.kind == completionAbsent
+	if f.other || f.row.kind != completionAbsent {
+		return false
+	}
+	switch run.State {
+	case types.RunCompleted:
+		return run.AgentExecID != ""
+	case types.RunFailed:
+		return run.AgentExecID != "" ||
+			(run.AdmittedAt != nil || !strings.HasPrefix(run.StatusDetail, queueExitDetail)) && !strings.HasPrefix(run.FailureHint, trackingLostHint)
+	}
+	return false
 }
 
 // done is asked after each read, with how many events it printed.

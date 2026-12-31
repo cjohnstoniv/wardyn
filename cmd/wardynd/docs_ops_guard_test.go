@@ -432,7 +432,7 @@ func TestDocsOpsContinuousImageLaneDocumentedHonestly(t *testing.T) {
 	}
 	if !attests {
 		if !strings.Contains(verify, "publish-image.yml") {
-			t.Error("docs/VERIFY.md never mentions publish-image.yml — its :latest/:sha- tags carry no SBOM and no provenance, and the release identity regexp on that page structurally cannot verify them")
+			t.Error("docs/VERIFY.md never mentions publish-image.yml — its :sha- tags carry no SBOM and no provenance, and the release identity regexp on that page structurally cannot verify them")
 		}
 		if regexp.MustCompile(`(?m)^Every Wardyn image is signed`).MatchString(verify) {
 			t.Error("docs/VERIFY.md still opens with an unqualified \"Every Wardyn image is signed, carries an SBOM…\" — the continuous lane attests nothing")

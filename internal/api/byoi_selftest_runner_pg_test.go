@@ -114,8 +114,8 @@ func TestPG_RunnerBYOI_SelftestLeavesTheTaskGenerationUnspent(t *testing.T) {
 	if cur := f.execution(t, run); cur.Generation != e.generation || cur.ExecID != "" {
 		t.Fatalf("org execution after selftest = %+v, want the generation unbound", cur)
 	}
-	if res, err := f.manager.ExecutionResult(f.ctx, local, e.generation); err == nil {
-		t.Fatalf("runner execution after selftest = %+v, want no attempt recorded", res)
+	if res, err := f.manager.ExecutionResult(f.ctx, local, e.generation); err != nil || res.Attempted {
+		t.Fatalf("runner execution after selftest = %+v, %v; want no attempt recorded", res, err)
 	}
 	if n := f.execs.Load(); n != 0 {
 		t.Fatalf("Exec frames = %d, want none: the selftest is not an Exec", n)

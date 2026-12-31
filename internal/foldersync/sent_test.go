@@ -639,3 +639,64 @@ func TestSync_AFileGrowingAfterItWasRead(t *testing.T) {
 		})
 	}
 }
+
+// A cancel while a copy that grew is being checked ends as a cancel, not as a changed file.
+func TestFetch_ACancelDuringTheCopysCheckIsNotAChange(t *testing.T) {
+	sy, box, _ := pipeSyncer(t, true)
+	near, far := net.Pipe()
+	srv, err := sftp.NewServer(far)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	b := filepath.Join(box, "a.txt")
+	putSyncFile(t, b, "a log line\n", 0o644)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := &editOnStat{Conn: near, edit: func() {
+		cancel()
+		putSyncFile(t, b, "another log line\n", 0o644)
+	}}
+	if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sy.Client.Close() })
+	listed, err := os.Stat(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := NewReport()
+	var pulled int64
+	_, tmp, err := sy.fetch(ctx, "a.txt", "a.txt", listed, 0o644, rep, &pulled)
+	if tmp != nil || !errors.Is(err, context.Canceled) || len(rep.Refused) != 0 {
+		t.Errorf("tmp %v, err %v, refused %+v: want the cancel and nothing listed", tmp, err, rep.Refused)
+	}
+}
+
+// A local save that stops the write of a growing file leaves it a conflict: no part of it was brought back.
+func TestSync_ALocalSaveOfAGrowingFileIsOnlyAConflict(t *testing.T) {
+	sy, box, root := pipeSyncer(t, true)
+	a := filepath.Join(root, "a.txt")
+	putSyncFile(t, a, "first", 0o644)
+	pass(t, sy)
+	near, far := net.Pipe()
+	srv, err := sftp.NewServer(far)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	b := filepath.Join(box, "a.txt")
+	putSyncFile(t, b, "a log line\n", 0o644)
+	c := &editOnStat{Conn: near, edit: func() {
+		putSyncFile(t, b, "a log line\nthe result\n", 0o644)
+		putSyncFile(t, a, "a save made here", 0o644)
+	}}
+	if sy.Client, err = sftp.NewClientPipe(c, c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sy.Client.Close() })
+	rep := pass(t, sy)
+	if got := getSyncFile(t, a); got != "a save made here" || len(rep.Refused) != 0 || len(rep.Conflicts) != 1 {
+		t.Errorf("laptop = %q, report %+v: want the save kept, one conflict and nothing listed as brought back", got, rep)
+	}
+}

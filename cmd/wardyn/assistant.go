@@ -22,7 +22,7 @@ import (
 const assistantTokenEnv = "WARDYN_ASSISTANT_TOKEN"
 
 // assistantBearerHint is the one line printed when neither source of the bearer is set.
-const assistantBearerHint = "set " + assistantTokenEnv + " to an assistant token, or pass --token (it shows in the process list; prefer the variable)" // PROPOSED
+const assistantBearerHint = "set " + assistantTokenEnv + " to an assistant token, or pass --token (it shows in the process list; prefer the variable)"
 
 // assistantCmd is the assistant's read-only tools for a person's own agent: `tools` lists them and `call` runs
 // one on a target. It takes its bearer from --token or WARDYN_ASSISTANT_TOKEN and from nowhere else: an assistant

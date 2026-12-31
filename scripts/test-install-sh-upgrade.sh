@@ -262,11 +262,11 @@ else pass "${t}"; fi
 # A download cut short writes a prefix and fails: the live compose file must never be what it was written to.
 # So must a step that fails once the new compose file is in place (here the admin token mint).
 for row in 'T18e|a compose download cut short changes nothing|could not fetch the compose file' \
-           'T18f|a failure between the compose swap and the pull puts both files back|could not mint an admin token'; do
+           'T18f|a failure between the compose swap and the pull puts both files back|could not read an admin token'; do
   IFS='|' read -r id what why <<<"${row}"; t="${id} ${what}"
   d="${WORK}/${id}"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080' 'WARDYN_WARDYND_IMAGE=ghcr.io/cjohnstoniv/wardynd:0.6.5'
   if [ "${id}" = T18e ]; then : > "${d}/bin/state/compose-cut"
-  else echo 'WARDYN_ADMIN_TOKEN=' >> "${d}/home/.wardyn/.env"; : > "${d}/bin/state/fail-second-run"; echo 1 > "${d}/bin/state/runs"; fi
+  else echo 'WARDYN_ADMIN_TOKEN=' >> "${d}/home/.wardyn/.env"; : > "${d}/bin/state/rand-fails"; fi
   printf 'services: {wardynd: {image: "the v0.6.5 compose file"}}\n' > "${d}/home/.wardyn/docker-compose.yaml"
   cp "${d}/home/.wardyn/.env" "${d}/env.before"; cp "${d}/home/.wardyn/docker-compose.yaml" "${d}/compose.before"
   if run_install "${d}/bin" "${d}/home"; then fail "${t}" "install.sh went on"

@@ -18,8 +18,12 @@ import (
 
 // GovernanceRequestReader lists the held requests a caller may see: pending ones, and ones decided in the last day. Optional like Pager.
 type GovernanceRequestReader interface {
-	ListGovernanceRequests(ctx context.Context, kinds []string, decidedSince time.Time, page Page) ([]types.GovernanceChange, error)
+	ListGovernanceRequests(ctx context.Context, kinds []string, decidedSince time.Time, caller GovernanceRequestCaller, page Page) ([]types.GovernanceChange, error)
 }
+
+// GovernanceRequestCaller is who a request list is for: the principal, and the email when a request proposed under it
+// is theirs too ("" otherwise). It orders the read and hides nothing.
+type GovernanceRequestCaller struct{ Principal, Email string }
 
 // ElevationSweeper deletes memberships past their end, under the graph lock, and returns them.
 type ElevationSweeper interface {
@@ -33,12 +37,12 @@ const GovernanceRecentRequestsMax = 10000
 // ListGovernanceRequests is the changes of the request kinds that are pending, or were decided or lapsed
 // undecided at or after decidedSince, newest first. Every pending one still inside its TTL is returned, so a
 // caller that filters them by who may see a request misses none; of the decided ones and the lapsed ones
-// (read as expired, dated by their expiry) at most the GovernanceRecentRequestsMax most recent by decision
-// or expiry. Both halves test expiry as the
+// (read as expired, dated by their expiry) at most GovernanceRecentRequestsMax: caller's own first, then the
+// most recent by decision or expiry. Both halves test expiry as the
 // read state does (expires_at <= now(), one database clock reading per statement), so a row is in exactly one.
 // page cuts that candidate set, in the order proposed_at then id, both newest first: the id is the unique
 // tiebreak. The zero Page reads every candidate.
-func (s PG) ListGovernanceRequests(ctx context.Context, kinds []string, decidedSince time.Time, page Page) ([]types.GovernanceChange, error) {
+func (s PG) ListGovernanceRequests(ctx context.Context, kinds []string, decidedSince time.Time, caller GovernanceRequestCaller, page Page) ([]types.GovernanceChange, error) {
 	const q = `(SELECT ` + governanceChangeColsRead + ` FROM governance_changes
 			WHERE target_kind = ANY($1) AND state = 'pending' AND expires_at > now())
 		UNION ALL
@@ -46,9 +50,10 @@ func (s PG) ListGovernanceRequests(ctx context.Context, kinds []string, decidedS
 			WHERE target_kind = ANY($1)
 				AND ((state NOT IN ('pending', 'expired') AND decided_at >= $2)
 					OR (state IN ('pending', 'expired') AND expires_at <= now() AND expires_at >= $2))
-			ORDER BY COALESCE(decided_at, expires_at) DESC LIMIT $3)
+			ORDER BY (proposed_by = $4 OR ($5 <> '' AND lower(proposed_by_email) = lower($5))) DESC,
+				COALESCE(decided_at, expires_at) DESC, id DESC LIMIT $3)
 		ORDER BY proposed_at DESC, id DESC`
-	stmt, args := page.appendTo(q, []any{kinds, decidedSince, GovernanceRecentRequestsMax})
+	stmt, args := page.appendTo(q, []any{kinds, decidedSince, GovernanceRecentRequestsMax, caller.Principal, caller.Email})
 	return collect(ctx, s.Pool, "list", "governance requests", stmt, args, scanGovernanceChange)
 }
 

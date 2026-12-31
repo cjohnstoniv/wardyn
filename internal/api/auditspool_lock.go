@@ -263,9 +263,21 @@ func (a *AuditSpool) catchUp(size int64) (replaced bool) {
 	return false
 }
 
-// markStart records how the file and its waiting lines start. One emptied in place that has grown past counted again starts with another
-// line, whose id and time come first, which its size alone does not show; an append changes nothing there. Bytes that
-// cannot be read leave no mark.
+// spoolLine is one line of the spool: the event, flat, and, for an event of a decision post, DecisionReplay.
+// The mark is additive: a line without it, or the line of an older binary, is a plain event. An older binary
+// that drains a marked line ignores the field and replays it through the generic read-back, as it did before
+// the mark existed. SpoolID is new for every append and first in the line, so a file emptied and filled again never
+// starts as it did before (spoolStart), even with the same event. Nothing reads it back: an older binary ignores it,
+// and an older line has none.
+type spoolLine struct {
+	SpoolID string `json:"spool_id,omitempty"`
+	types.AuditEvent
+	DecisionReplay bool `json:"decision_replay,omitempty"`
+}
+
+// markStart records how the file and its waiting lines start. One emptied in place that has grown past counted again
+// starts with another line, whose SpoolID comes first, which its size alone does not show; an append changes nothing
+// there. Bytes that cannot be read leave no mark.
 func (a *AuditSpool) markStart() {
 	sum, ok := spoolStart(a.f, a.counted, a.consumed)
 	if !ok {
@@ -313,7 +325,8 @@ func (a *AuditSpool) compactedAway(size int64) bool {
 var errSpoolStartUnread = errors.New("audit spool: the start of the file cannot be read")
 
 // spoolStart digests the first size bytes of f and the ones before cursor, spoolCursorAnchor of each at most: new
-// content can repeat its first line, and then differs before the cursor. A variable, so a test can fail it.
+// content an older binary wrote has no SpoolID and can repeat its first line, and then mostly differs before the
+// cursor. A variable, so a test can fail it.
 var spoolStart = func(f io.ReaderAt, size, cursor int64) (sum [sha256.Size]byte, ok bool) {
 	start, done := make([]byte, min(size, spoolCursorAnchor)), make([]byte, min(cursor, spoolCursorAnchor))
 	if _, err := f.ReadAt(start, 0); err != nil {
@@ -417,8 +430,14 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 		}
 		return replayErr
 	}
-	// Whatever the mark says, only lines this pass read are taken out. Others are replayed from the start.
-	held := make([]byte, chunkLen)
+	// Whatever the mark says, only lines this pass read are taken out. Others are replayed from the start. A torn line
+	// that is no longer the last one ends in the newline an append gives it: any other byte is of a new line that starts
+	// as the torn one did.
+	ended := a.windowTorn && size > a.windowBase+chunkLen
+	held := make([]byte, chunkLen, chunkLen+1)
+	if ended {
+		held = held[:chunkLen+1]
+	}
 	if _, err := a.f.ReadAt(held, a.windowBase); err != nil {
 		return errors.Join(replayErr, err)
 	}
@@ -427,7 +446,7 @@ func (a *AuditSpool) settle(ctx context.Context, lines [][]byte, drop []bool, en
 		a.recount(size)
 		return replayErr
 	}
-	if a.windowTorn && size > a.windowBase+chunkLen {
+	if ended {
 		// Another process ended the torn line before its own. That newline is a line now, which no count has.
 		a.miscounted = true
 	}

@@ -430,7 +430,7 @@ crash or a usage limit resumes with the same command:
        **pushed image** (not the source tree, which sees no OS packages) and a build
        provenance statement,
      - then a `release-assets` job uploads those SBOMs,
-       `THIRD-PARTY-NOTICES.md`, `LICENSE`, `NOTICE`, `install.sh`, `install-cli.sh`,
+       `THIRD-PARTY-NOTICES.md`, `LICENSE`, `NOTICE`, `docker-compose.yaml`, `install.sh`, `install-cli.sh`,
        `install-cli.ps1`, the six
        `wardyn-<os>-<arch>` CLI binaries (`.exe` on Windows) and a cosign-signed `SHA256SUMS`
        to the Release —
@@ -445,7 +445,7 @@ crash or a usage limit resumes with the same command:
    - A final: `gh release edit vX.Y.Z --draft=false --prerelease=false --latest --notes-file <body>`. `make release-patch` runs this; `PRERELEASE=auto|true|false` picks (default `auto`). Keep `auto`: from 0.10.0 on, `verify-release` fails a wrong pick.
    - An `X.Y.Z-rc.N` gets `--prerelease`; a final older than another published final gets `--latest=false`. A tag with no published Release does not count.
    - If the Latest label is already wrong, `verify-release` names the final it wants: run `gh release edit vX.Y.Z --latest` for that one, then `verify-release` again.
-   - `:latest` on the agent images is not yours to move. The float-latest job in release.yml points all of them at one release: the highest final, across every line, whose whole run succeeded. A patch to an older line leaves it on the newer line's final. `verify-release` fails when it, or the Latest label, names anything else.
+   - `:latest` on `wardynd` and the agent images: release.yml's float-latest job alone moves it, all to one release: the highest final, across every line, whose whole run succeeded. A patch to an older line leaves it on the newer line's final. `verify-release` fails when it, or the Latest label, names anything else.
 
    A failed or cancelled float-latest job stops release-patch.sh at its run watch; rerun only that job. Run verify-release for an older line only after the newer line's Release is published. Never rerun or dispatch release.yml on a tag before v0.10.4: its images and promote jobs still move `:latest` to that tag.
 7. **Publish the demo videos as release assets** (after step 6 — upload needs the
@@ -577,7 +577,7 @@ JSON
 
 - Two workflows publish images, on two different triggers — neither overlaps the other:
 - **Continuous (every push to `main` that passes CI).**
-  - [`.github/workflows/publish-image.yml`](.github/workflows/publish-image.yml) builds and pushes `wardynd` only, to `ghcr.io/cjohnstoniv/wardynd` (`:latest`, `:sha-<commit>`).
+  - [`.github/workflows/publish-image.yml`](.github/workflows/publish-image.yml) builds and pushes `wardynd` only, to `ghcr.io/cjohnstoniv/wardynd` (`:sha-<commit>`, never `:latest`).
   - **Signed (keyless, by digest) but not SBOM- or provenance-attested**, and under the `publish-image.yml@refs/heads/main` certificate identity — not the exact `release.yml@refs/tags/vX.Y.Z` one every command in [`docs/VERIFY.md`](docs/VERIFY.md) pins, so that page's recipes structurally cannot verify these tags.
   - See [docs/VERIFY.md](docs/VERIFY.md) "The continuous lane" for the regexp that can.
   - The compose stack pulls release tags or builds, never these.
@@ -604,7 +604,7 @@ JSON
     is what triggers it.
   - It also attests a per-digest CycloneDX SBOM and build
     provenance, publishes the Helm charts `wardyn` and (from 0.11.0-rc.8) `wardyn-runnerd` to `oci://ghcr.io/cjohnstoniv/charts`, each cosign-signed by digest,
-    - and uploads the SBOMs, notices, `install.sh`, `install-cli.sh` and `install-cli.ps1` (each stamped with the tag's version), the six `wardyn-<os>-<arch>`
+    - and uploads the SBOMs, notices, `install.sh`, `install-cli.sh` and `install-cli.ps1` (each stamped with the tag's version), `docker-compose.yaml`, the six `wardyn-<os>-<arch>`
       CLI binaries (`.exe` on Windows), the four `wardyn-runnerd-<os>-<arch>` runner binaries,
       `wardyn-runner-units.tar.gz`, `wardyn-licenses.tar.gz`, `wardyn-runnerd.pkg` and a cosign-signed `SHA256SUMS` to the Release —
     - failing if any asset did not land (the required set is the `for want in …`

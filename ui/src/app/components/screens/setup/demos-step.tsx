@@ -62,7 +62,7 @@ export default function DemoDetail({
   onJump?: (id: SetupStepId) => void;
   onDemoLaunched: (demoId: string) => void;
 }) {
-  const { runs, starting, start, end, createErrors } = useDemoRuns(onDemoLaunched);
+  const { runs, starting, start, end, createErrors, attaching } = useDemoRuns(onDemoLaunched);
   // Local open-state only — ProfileReview needs nothing but a runId.
   const [profileRunId, setProfileRunId] = useState<string | null>(null);
   // Member vs operator: this gate reads a SECRETS field, and a member's /setup
@@ -161,7 +161,7 @@ export default function DemoDetail({
           barrierReady={barrierReady}
           githubAppReady={githubAppReady}
           createError={createErrors[demo.id]}
-          loading={false}
+          loading={attaching.includes(demo.id)}
           onStart={() => start(demo)}
           onEnd={(runId) => end(demo, runId)}
           onTurnIntoPolicy={setProfileRunId}

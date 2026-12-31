@@ -4,8 +4,7 @@
 #
 # ci-green-for-sha.sh <sha> [branch] — did CI pass on this commit?
 #
-# publish-image.yml asks this before it pushes wardynd:latest, the tag desktop
-# installs pull. It counts only `push` runs of ci.yml in this repository (a
+# publish-image.yml asks this before it pushes wardynd:sha-<commit>. It counts only `push` runs of ci.yml in this repository (a
 # pull request's run tested a merge commit, and a fork's run is not ours) on
 # <branch>, and every such run for <sha> must have finished with success. No
 # run, a run still going, a red, cancelled or skipped run: all mean "not
@@ -13,7 +12,7 @@
 # branch (main, master, feature/**): main's run must not wait on another's. ci.yml
 # has no push run on release/** since #1461, because a release is judged by tree
 # (scripts/green-by-tree.sh, which counts a pull request's run too); this script
-# guards only the main-tip :latest. An empty branch (a dispatch on a tag ref)
+# guards only the per-commit image. An empty branch (a dispatch on a tag ref)
 # counts the runs on every branch.
 #
 # Exit 0 = green. Exit 1 = not green (the caller skips the publish).

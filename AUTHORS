@@ -1,15 +1,14 @@
 # The Wardyn Authors
 #
-# This file defines the term "The Wardyn Authors" used in the copyright notice of
-# LICENSE, NOTICE, and every source file header. It lists everyone who has
-# contributed to this repository, each of whom certified the Developer
-# Certificate of Origin 1.1 (see CONTRIBUTING.md) for their contributions.
+# This file lists the maintainers. "The Wardyn Authors", in the copyright notice of
+# LICENSE, NOTICE, and every source file header, means the maintainers listed here
+# and everyone else who has contributed to this repository. The git history records
+# each contribution, and the Developer Certificate of Origin 1.1 (see
+# CONTRIBUTING.md) covers it.
 #
-# Contributors retain copyright in their own contributions. There is no CLA and no
+# Contributors keep copyright in their own contributions. There is no CLA and no
 # copyright assignment, and every version released so far stays available under
 # Apache-2.0. LICENSING.md ("What can and cannot change later") separates
 # ownership, the grants already made, and what a derivative may carry.
-#
-# Add yourself in the same commit as your first contribution.
 
 C. Johnston IV <cjohnstoniv@users.noreply.github.com>

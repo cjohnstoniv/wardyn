@@ -332,7 +332,12 @@ func (s *PGStore) SaveCast(ctx context.Context, runID string, r io.Reader) error
 	var replaced SaveReport
 	err = s.runTx(ctx, runID, false, func(tx pgx.Tx) error {
 		if guard != nil {
-			write, err := guard.Admit(ctx, tx, func() (bool, error) { return sameCastTx(ctx, tx, runID, data) })
+			write, err := guard.Admit(ctx, tx, func(earlier bool) (bool, error) {
+				if earlier {
+					return beginsCastTx(ctx, tx, runID, data)
+				}
+				return sameCastTx(ctx, tx, runID, data)
+			})
 			if err != nil || !write {
 				return err
 			}
@@ -387,6 +392,20 @@ func sameCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, 
 		return false, fmt.Errorf("recording: compare cast %q: %w", key, err)
 	}
 	return same, nil
+}
+
+// beginsCastTx reports, in tx, whether key's bytes begin with data, less its interim marker (interimLen).
+func beginsCastTx(ctx context.Context, tx pgx.Tx, key string, data []byte) (bool, error) {
+	data = data[:interimLen(data[max(len(data)-interimTailMax, 0):], int64(len(data)))]
+	sum := sha256.Sum256(data)
+	var begins bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM recordings
+		WHERE cast_key = $1 AND octet_length(payload) >= $2::int AND sha256(substring(payload FROM 1 FOR $2::int)) = $3)`,
+		key, len(data), sum[:]).Scan(&begins)
+	if err != nil {
+		return false, fmt.Errorf("recording: compare cast %q: %w", key, err)
+	}
+	return begins, nil
 }
 
 // replacedCastTx is, in tx, what writing data under key replaces (SaveReport): nothing when key holds no cast or holds

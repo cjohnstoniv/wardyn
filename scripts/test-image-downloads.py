@@ -223,5 +223,49 @@ class ImageDownloads(unittest.TestCase):
                 self.check(text)
 
 
+class NpmPackages(unittest.TestCase):
+    check = ImageDownloads.check
+
+    PACK = "for i in 1 2 3; do timeout 9 npm pack --pack-destination /tmp a@1 && break; done"
+    CHECK = 'echo "$SUM  /tmp/a-1.tgz" | sha256sum --strict -c -'
+    INSTALL = "npm install -g --offline --ignore-scripts /tmp/a-1.tgz"
+    ARG = f"ARG SUM={HASH}\n"
+
+    def test_npm_supported(self):
+        for name, text in {
+            "arg_hash": f"{self.ARG}RUN set -eu; {self.PACK}; {self.CHECK}; {self.INSTALL}",
+            "and_chain": f"{self.ARG}RUN {self.PACK} && {self.CHECK} && {self.INSTALL}",
+            "literal_hash": f"RUN set -eu; {self.PACK}; {self.CHECK.replace('$SUM', HASH)}; tar -xzf /tmp/a-1.tgz",
+            "pnpm": "RUN pnpm install --frozen-lockfile --offline --ignore-scripts",
+            "cache_directories": "RUN install -d /home/agent/.cache/npm /home/agent/.cache/go",
+            "no_install": "RUN npm --version && npm config set registry https://example.invalid",
+        }.items():
+            with self.subTest(name):
+                self.check(text)
+
+    def test_npm_refused(self):
+        for name, text in {
+            "by_version": "RUN npm install -g a@1",
+            "by_path": "RUN /usr/local/bin/npm install -g a@1",
+            "add_by_version": "RUN set -eu; npm add --global a@1",
+            "npx": "RUN npx a@1",
+            "quoted": 'RUN sh -c "npm install -g a@1"',
+            "no_check": f"{self.ARG}RUN set -eu; {self.PACK}; {self.INSTALL}",
+            "unpacked_no_check": f"{self.ARG}RUN set -eu; {self.PACK}; tar -xzf /tmp/a-1.tgz",
+            "check_after": f"{self.ARG}RUN set -eu; {self.PACK}; {self.INSTALL}; {self.CHECK}",
+            "check_before_pack": f"{self.ARG}RUN set -eu; {self.CHECK}; {self.PACK}; {self.INSTALL}",
+            "check_ignored": f"{self.ARG}RUN set -eu; {self.PACK}; {self.CHECK} || true; {self.INSTALL}",
+            "no_errexit": f"{self.ARG}RUN {self.PACK}; {self.CHECK}; {self.INSTALL}",
+            "no_recorded_hash": f"ARG SUM=\nRUN set -eu; {self.PACK}; {self.CHECK}; {self.INSTALL}",
+            "online": f"{self.ARG}RUN set -eu; {self.PACK}; {self.CHECK}; npm install -g --ignore-scripts /tmp/a-1.tgz",
+            "scripts": f"{self.ARG}RUN set -eu; {self.PACK}; {self.CHECK}; npm install -g --offline /tmp/a-1.tgz",
+            "claude_without_pinned_branch": 'ARG CLAUDE_CODE_VERSION=1.2.3\nRUN npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"',
+            "pnpm_scripts": "RUN pnpm install --frozen-lockfile",
+            "pnpm_floating": "RUN pnpm fetch --ignore-scripts",
+        }.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.check(text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

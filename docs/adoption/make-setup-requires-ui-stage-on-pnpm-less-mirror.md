@@ -19,7 +19,7 @@ npm error code E404
 'pnpm@… is not in this registry'      (or 403 Forbidden)
 ```
 
-`Dockerfile.wardynd`'s default `ui-build` stage does `npm install -g pnpm@<pinned>`
+`Dockerfile.wardynd`'s default `ui-build` stage downloads `pnpm@<pinned>` with `npm pack`
 then `pnpm install`. Behind a corporate **allowlist** mirror that hasn't onboarded
 pnpm (its tarballs 404/403 even though ordinary packages resolve), that stage cannot
 complete. The build fails, the stack never comes up, and the one command the docs

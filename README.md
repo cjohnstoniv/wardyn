@@ -18,14 +18,14 @@
 ## Install
 
 - Pick by **who runs this box**.
-- Everything here pulls cosign-signed images, with no clone needed. Release images also carry an SBOM and build provenance; the `:latest` tag is signed only. [`docs/VERIFY.md`](docs/VERIFY.md) checks each.
+- Everything here pulls cosign-signed images, with no clone needed. Release images also carry an SBOM and build provenance. [`docs/VERIFY.md`](docs/VERIFY.md) checks each.
 
 ### Single-user — you are the operator
 
 **Your own machine** — no SSO; the installer mints an admin token and prints where to read it (`grep WARDYN_ADMIN_TOKEN ~/.wardyn/.env`), rather than into your scrollback:
 
 ```sh
-curl -fsSL https://github.com/cjohnstoniv/wardyn/releases/download/v0.12.2/install.sh | sh
+curl -fsSL https://github.com/cjohnstoniv/wardyn/releases/download/v0.12.3/install.sh | sh
 ```
 
 - Cosign-signed, not tip-of-`main` — the script installs its own release (`WARDYN_VERSION` overrides).
@@ -207,7 +207,7 @@ wardyn setup status   # what's configured + the next command per unmet check
 - [`LICENSING.md`](LICENSING.md) is the one page to hand your legal team: the grant, what the artifacts contain, redistribution obligations, patents, warranty, and the disclosed risks.
 - [`TRADEMARKS.md`](TRADEMARKS.md) covers what you may call things, which Apache-2.0 §6 deliberately does not.
 
-- Every release image is cosign-signed with an attested SBOM and build provenance. The continuous `wardynd:latest` and `:sha-` tags are signed only. [`docs/VERIFY.md`](docs/VERIFY.md) shows how to check each.
+- Every release image is cosign-signed with an attested SBOM and build provenance. `wardynd:latest` names the newest final release. The continuous `:sha-` tags are signed only. [`docs/VERIFY.md`](docs/VERIFY.md) shows how to check each.
 
 - Contributor sign-off via DCO (`Signed-off-by`).
 - CNCF Sandbox is the governance target, not a status.

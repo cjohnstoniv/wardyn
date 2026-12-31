@@ -649,9 +649,8 @@ func DeniedUserSegment(real string) string {
 }
 
 // DeniedUserSegmentUnder is DeniedUserSegment for rel, a slash-separated path relative to dir: the
-// credential rules read dir's own names too, so a pair that spans the boundary matches. A pass of
-// ~/Library leaves out Keychains/x, and a pass of ~/.config leaves out gh/hosts.yml, as a pass of the
-// folder above does.
+// credential rules read dir's own names too, so a pair that spans the boundary matches: under a dir
+// named Library, Keychains/x is left out, and under one named .config, gh/hosts.yml.
 func DeniedUserSegmentUnder(dir, rel string) string {
 	return DeniedUserSegment(filepath.Join(dir, filepath.FromSlash(rel)))
 }

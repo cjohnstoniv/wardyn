@@ -65,6 +65,7 @@ type Report struct {
 	// or on Windows a read-only file's flush): what it wrote stands, but may not survive a power loss. It refuses nothing.
 	DurabilityWarning string `json:"durability_warning,omitempty"`
 	seenSet           map[string]bool
+	growing           map[string]bool // files read while the sandbox appended to them
 	// discarded is the bytes of this pass's reads that were thrown away, because the file changed under them.
 	discarded int64
 }
@@ -81,7 +82,7 @@ type Refusal struct {
 
 func NewReport() *Report {
 	return &Report{Pushed: []string{}, Pulled: []string{}, Conflicts: []string{}, Refused: []Refusal{},
-		DeletedRemote: []string{}, Renamed: []Rename{}, DeletedLocal: []string{}, seenSet: map[string]bool{}}
+		DeletedRemote: []string{}, Renamed: []Rename{}, DeletedLocal: []string{}, seenSet: map[string]bool{}, growing: map[string]bool{}}
 }
 
 func (r *Report) refuse(rel, reason string) {

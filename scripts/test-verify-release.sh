@@ -86,7 +86,9 @@ case "$1 $2" in
     if [ "$(printf '%s\n' "${VER%%-*}" 0.9.4 | sort -V | head -1)" = 0.9.4 ]; then cat "${DIR}/want.txt"; else grep -vx 'wardyn-licenses.tar.gz' "${DIR}/want.txt"; fi > "${DIR}/want-ver0.txt"
     # The CLI installers exist from 0.10.0 (and a test can leave them out).
     if [ -n "${NO_INSTALL_CLI:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.10.0 | sort -V | head -1)" != 0.10.0 ]; then grep -vE '^(install-cli\.|SHA256SUMS\.sigstore\.json$|wardyn-windows-)' "${DIR}/want-ver0.txt"; elif [ -n "${NO_WINDOWS:-}" ]; then grep -v '^wardyn-windows-' "${DIR}/want-ver0.txt"; else cat "${DIR}/want-ver0.txt"; fi > "${DIR}/want-ver.txt"
-    if [ -n "${NO_PKG:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.9.3 | sort -V | head -1)" != 0.9.3 ] || [ "${VER}" = 0.9.3-rc.1 ] || [ "${VER}" = 0.9.3-rc.2 ]; then grep -vx 'wardyn-runnerd.pkg' "${DIR}/want-ver.txt"; else cat "${DIR}/want-ver.txt"; fi
+    if [ -n "${NO_PKG:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.9.3 | sort -V | head -1)" != 0.9.3 ] || [ "${VER}" = 0.9.3-rc.1 ] || [ "${VER}" = 0.9.3-rc.2 ]; then grep -vx 'wardyn-runnerd.pkg' "${DIR}/want-ver.txt"; else cat "${DIR}/want-ver.txt"; fi > "${DIR}/want-ver2.txt"
+    # The compose file is an asset from 0.12.3 (and a test can leave it out).
+    if [ -n "${NO_COMPOSE:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.12.3 | sort -V | head -1)" != 0.12.3 ]; then grep -vx 'docker-compose.yaml' "${DIR}/want-ver2.txt"; else cat "${DIR}/want-ver2.txt"; fi
     echo "wardyn-${VER}.tgz"
     # The runner chart's package is on the release from 0.11.0-rc.8 (and a test can leave it out).
     if [ -z "${NO_RUNNERD_TGZ:-}" ] && { [ "${VER}" = 0.11.0 ] || [[ "${VER}" =~ ^0\.11\.0-rc\.([0-9]+)$ && "${BASH_REMATCH[1]}" -ge 8 ]] || [ "$(printf '%s\n' "${VER%%-*}" 0.11.1 | sort -V | head -1)" = 0.11.1 ]; }; then echo "wardyn-runnerd-${VER}.tgz"; fi ;;
@@ -265,6 +267,17 @@ NO_WINDOWS=1 run 0.10.0 v0.10.0 bundle
   || fail "V=0.10.0 without the Windows CLI binaries was accepted"
 pass "install-cli.sh, install-cli.ps1 and the Windows CLI binaries are required from 0.10.0 on, and not before"
 
+# 3b2a. the compose file install.sh checks is required from 0.12.3, its candidates included, and not before.
+for v in 0.12.3 0.12.3-rc.1; do
+  run "${v}" "v${v}" bundle
+  [ "${rc}" = 0 ] || fail "V=${v} with docker-compose.yaml exited ${rc}: $(printf '%s' "${out}" | grep FAIL)"
+  NO_COMPOSE=1 run "${v}" "v${v}" bundle
+  [ "${rc}" != 0 ] && printf '%s' "${out}" | grep 'FAIL missing asset: docker-compose.yaml' >/dev/null || fail "V=${v} without docker-compose.yaml was accepted"
+done
+run 0.12.2 v0.12.2 bundle
+[ "${rc}" = 0 ] || fail "V=0.12.2 (no compose asset in that release) exited ${rc}: $(printf '%s' "${out}" | grep FAIL)"
+pass "docker-compose.yaml is required from 0.12.3 on, and not before"
+
 # 3b2b. an older release is held to what it shipped: v0.9.5's real asset names, as its tagged release workflow defines them
 # (no agent-novnc-signin image or SBOM, no Windows binary, no install-cli script, no Sigstore bundle).
 hist="${dir}/hist-0.9.5.txt"
@@ -333,6 +346,13 @@ run 0.10.0 v0.10.0 bundle
 for img in agent-base agent-codex-cli agent-aws-sso; do
   printf '%s' "${out}" | grep -Fx -- "OK   ${img}:latest is v0.10.0's image (${d1})" >/dev/null || fail "F2 no OK line for ${img}: $(printf '%s' "${out}" | grep ':latest')"
 done
+# wardynd:latest is held to it from 0.12.3, the first final that floats it: an RC of 0.12.3 is not failed over a :latest that still names a main build.
+LATEST_DIGEST="$d2" RELEASES=$'v0.12.3-rc.1 false false true\nv0.12.2 true false false' run 0.12.3-rc.1 v0.12.3-rc.1 bundle
+! printf '%s' "${out}" | grep 'wardynd:latest' >/dev/null || fail "F3 wardynd:latest was checked before a final floated it"
+LATEST_DIGEST="$d2" run 0.12.3 v0.12.3 bundle
+[ "${rc}" = 4 ] && printf '%s' "${out}" | grep -Fx -- "FAIL wardynd:latest is ${d2}, not v0.12.3's image (${d1})" >/dev/null || fail "F4 wardynd:latest on another digest was accepted: rc=${rc}"
+run 0.12.3 v0.12.3 bundle
+[ "${rc}" = 0 ] && printf '%s' "${out}" | grep -Fx -- "OK   wardynd:latest is v0.12.3's image (${d1})" >/dev/null || fail "F5 wardynd:latest in sync: rc=${rc}"
 run 0.10.0 v0.10.0 bundle
 printf '%s' "${out}" | grep '^OK   latest release (v0.10.0)$' >/dev/null || fail "V=0.10.0 as Latest did not report it: $(printf '%s' "${out}" | grep -i latest)"
 # An older tag is held to the same rule: a patch to an older line must leave Latest on the newest final.
@@ -486,10 +506,10 @@ pass "--latest names the highest of the published finals and the version asked f
 ra_step() { N="$1" yq -r '.jobs["release-assets"].steps[] | select(.name == strenv(N)) | .run' "${RELEASE_YML}"; }
 ra="${dir}/ra"; mkdir -p "${ra}/bin"
 ra_step 'Assemble the asset set' > "${ra}/assemble.sh"; ra_step 'Assert every required asset actually landed' > "${ra}/landed.sh"
-"${VERIFY}" --assets 0.12.0 > "${ra}/all"
+"${VERIFY}" --assets 0.12.3 > "${ra}/all"
 cat > "${ra}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-[ "$1 $2 $3" = "release view v0.12.0" ] || exit 99
+[ "$1 $2 $3" = "release view v0.12.3" ] || exit 99
 grep -vxF "${DROP:-}" "${RA}/all"
 [ -z "${EXTRA:-}" ] || echo "${EXTRA}"
 STUB
@@ -502,12 +522,15 @@ assemble() { # DROP [EXTRA]: the collected files without DROP and with EXTRA -> 
   for p in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do sha256sum < "${ra}/tree/assets/wardyn-runnerd-${p}" > "${ra}/tree/assets/wardyn-${p}"; done
   [ -z "$1" ] || rm "${ra}/tree/assets/$1"
   [ -z "${2:-}" ] || echo x > "${ra}/tree/assets/$2"
-  rc=0; (cd "${ra}/tree" && TAG=v0.12.0 bash -e "${ra}/assemble.sh") > "${ra}/out" 2>&1 || rc=$?
+  rc=0; (cd "${ra}/tree" && TAG=v0.12.3 bash -e "${ra}/assemble.sh") > "${ra}/out" 2>&1 || rc=$?
 }
-landed() { rc=0; (cd "${REPO_ROOT}" && PATH="${ra}/bin:${PATH}" RA="${ra}" DROP="$1" TAG=v0.12.0 bash -e "${ra}/landed.sh") > "${ra}/out" 2>&1 || rc=$?; }
+landed() { rc=0; (cd "${REPO_ROOT}" && PATH="${ra}/bin:${PATH}" RA="${ra}" DROP="$1" TAG=v0.12.3 bash -e "${ra}/landed.sh") > "${ra}/out" 2>&1 || rc=$?; }
 assemble ''; [ "${rc}" = 0 ] && [ -s "${ra}/tree/assets/SHA256SUMS" ] || fail "the release-assets job refuses a complete set: $(tail -5 "${ra}/out")"
+grep -qF " ./docker-compose.yaml" "${ra}/tree/assets/SHA256SUMS" && cmp -s "${ra}/tree/assets/docker-compose.yaml" "${REPO_ROOT}/deploy/compose/docker-compose.yaml" \
+  || fail "SHA256SUMS does not list the tree's own compose file, which install.sh checks"
+landed docker-compose.yaml; [ "${rc}" != 0 ] || fail "the release-assets job passes a Release without docker-compose.yaml"
 landed 'none'; [ "${rc}" = 0 ] || fail "the release-assets job refuses a complete Release: $(tail -5 "${ra}/out")"
-for n in wardyn-0.12.0.tgz wardyn-runnerd-0.12.0.tgz sbom-wardynd.cdx.json; do
+for n in wardyn-0.12.3.tgz wardyn-runnerd-0.12.3.tgz sbom-wardynd.cdx.json; do
   assemble "${n}"; [ "${rc}" != 0 ] && grep -qF "< ${n}" "${ra}/out" || fail "the release-assets job signs a set without ${n} (rc ${rc})"
   landed "${n}"; [ "${rc}" != 0 ] && grep -qxF "MISSING RELEASE ASSET: ${n}" "${ra}/out" || fail "the release-assets job passes a Release without ${n} (rc ${rc})"
 done

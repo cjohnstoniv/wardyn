@@ -115,13 +115,6 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 		return false
 	}
-	// A run its runner holds is ended by the runner, which this must not race: one with a sandbox there
-	// (an interactive run has no execution row: dispatch never Execs its task) and one handed a task (its durable exit
-	// receipt). One with neither (a crash between create and dispatch, or before the task was sent) has nothing on the
-	// runner to report, so it is finalized here like any other run that was never dispatched.
-	if cur.Placement == types.PlacementLocal && cur.RunnerID != nil && (cur.SandboxRef != "" || s.runnerReceived(ctx, runID, *cur.RunnerID)) {
-		return false
-	}
 	if isTerminalRunState(cur.State) {
 		return false // already finalized (e.g. a concurrent kill won)
 	}
@@ -130,6 +123,19 @@ func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to 
 	}
 	if snap != nil && (cur.SandboxRef != snap.ref || cur.AgentExecID != snap.execID) {
 		return false // the run moved on since the sweep read it: its dispatcher recorded a sandbox or an exec
+	}
+	// A run its runner holds is ended by the runner, which this must not race: one with a sandbox there
+	// (an interactive run has no execution row: dispatch never Execs its task) and one handed a task (its durable exit
+	// receipt). One with neither (a crash between create and dispatch, or before the task was sent) has nothing on the
+	// runner to report, so it is finalized here like any other run that was never dispatched. So is one whose runner
+	// answers that it was never given the task, when the end is held to a claim (runnerNeverGivenTask).
+	if cur.Placement == types.PlacementLocal && cur.RunnerID != nil {
+		if cur.SandboxRef == "" && s.runnerReceived(ctx, runID, *cur.RunnerID) {
+			return false
+		}
+		if cur.SandboxRef != "" && (snap == nil || snap.claimed.IsZero() || !s.runnerNeverGivenTask(ctx, cur)) {
+			return false
+		}
 	}
 	// The exit is stored with the move, and only when it is the agent's (agentExitOf). A run whose kernel policy was
 	// lost did not exit "99" by itself, and one whose policy record cannot be read, or is absent, may not have either,

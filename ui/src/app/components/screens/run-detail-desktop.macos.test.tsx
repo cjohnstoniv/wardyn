@@ -159,6 +159,14 @@ describe("DesktopCard: macOS desktop", () => {
     );
   });
 
+  it.each(["paused", "preparing"] as const)("on macOS 26 with a %s window, nothing says to open it", async (state) => {
+    renderCard({ desktop: "observe" }, { mac_window: { state } });
+    const d = await desk();
+    expect(within(d).getByRole("button", { name: MAC_WINDOW.openCompact })).toBeDisabled();
+    expect(within(d).getByText(DESKTOP.observeOnlyMacOS)).toBeInTheDocument();
+    expect(within(d).queryByText(MAC_WINDOW.watchLine)).toBeNull();
+  });
+
   // UXR-6: the view-only sentence says how to type and click: in the window, which has its own button now.
   it("on macOS 26 with a window available, the window button stands where the command was, and the watch line points to it", async () => {
     renderCard({ desktop: "observe" }, { mac_window: { state: "open" } });

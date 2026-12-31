@@ -198,33 +198,32 @@ describe("EntraEditor", () => {
     });
   });
 
-  it("lets a row hold its minted tokens on a runner, and in the sandbox only once it may hold them", async () => {
-    let latest: GitProvider | undefined;
-    render(<Harness initial={entraRow({ token_mode: "minted_pat" })} onLatest={(r) => (latest = r)} />);
-    expect(screen.getByRole("switch", { name: E.RUNNER_TOGGLE })).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByRole("switch", { name: E.SANDBOX_TOGGLE })).toBeDisabled();
-    await userEvent.click(screen.getByRole("switch", { name: E.RUNNER_TOGGLE }));
-    expect(latest?.entra?.runner_resident).toBe(true);
-    await userEvent.click(screen.getByRole("switch", { name: E.SANDBOX_TOGGLE }));
-    expect(latest?.entra?.runner_resident_sandbox).toBe(true);
-    // Off takes the sandbox switch with it: the server refuses the sandbox without the runner.
-    await userEvent.click(screen.getByRole("switch", { name: E.RUNNER_TOGGLE }));
-    expect(latest?.entra?.runner_resident).toBeUndefined();
-    expect(latest?.entra?.runner_resident_sandbox).toBeUndefined();
-    expect(screen.getByRole("switch", { name: E.SANDBOX_TOGGLE })).toBeDisabled();
-  });
-
-  it("turning the runner and sandbox switches on and off again leaves the row as it was", async () => {
+  it("lets a row hold its minted tokens on a runner, and offers no way to put them in the sandbox", async () => {
     let latest: GitProvider | undefined;
     const row = entraRow({ token_mode: "minted_pat" });
     render(<Harness initial={row} onLatest={(r) => (latest = r)} />);
+    expect(screen.getByRole("switch", { name: E.RUNNER_TOGGLE })).toHaveAttribute("aria-checked", "false");
     await userEvent.click(screen.getByRole("switch", { name: E.RUNNER_TOGGLE }));
-    await userEvent.click(screen.getByRole("switch", { name: E.SANDBOX_TOGGLE }));
-    await userEvent.click(screen.getByRole("switch", { name: E.SANDBOX_TOGGLE }));
-    expect(latest?.entra?.runner_resident_sandbox).toBeUndefined();
+    expect(latest?.entra?.runner_resident).toBe(true);
+    expect(screen.queryByRole("switch", { name: E.SANDBOX_TOGGLE })).not.toBeInTheDocument();
+    // On then off leaves the row as it was.
     await userEvent.click(screen.getByRole("switch", { name: E.RUNNER_TOGGLE }));
-    expect(latest?.entra).toEqual(row.entra);
     expect(JSON.stringify(latest?.entra)).toBe(JSON.stringify(row.entra));
+  });
+
+  it("a sandbox choice stored on can be turned off, alone or with the runner's", async () => {
+    let latest: GitProvider | undefined;
+    const stored = entraRow({ token_mode: "minted_pat", runner_resident: true, runner_resident_sandbox: true });
+    const { unmount } = render(<Harness initial={stored} onLatest={(r) => (latest = r)} />);
+    await userEvent.click(screen.getByRole("switch", { name: E.SANDBOX_TOGGLE }));
+    expect(latest?.entra?.runner_resident).toBe(true);
+    expect(latest?.entra?.runner_resident_sandbox).toBeUndefined();
+    expect(screen.queryByRole("switch", { name: E.SANDBOX_TOGGLE })).not.toBeInTheDocument();
+    unmount();
+    render(<Harness initial={stored} onLatest={(r) => (latest = r)} />);
+    await userEvent.click(screen.getByRole("switch", { name: E.RUNNER_TOGGLE }));
+    expect(latest?.entra?.runner_resident).toBeUndefined();
+    expect(latest?.entra?.runner_resident_sandbox).toBeUndefined();
   });
 
   it.each(["own_pat", "bearer"] as const)("offers no runner switch on a %s row: the server ignores them there", (token_mode) => {

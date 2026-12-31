@@ -1,6 +1,6 @@
 # Wardyn Published Threat Model
 
-**Version:** v2 (tracks the shipped codebase; last reviewed at v0.12.2). Published alongside the codebase.
+**Version:** v2 (tracks the shipped codebase; last reviewed at v0.12.3). Published alongside the codebase.
 
 This document states what Wardyn defends, what it does not, and for each load-bearing control the bypass class that defeats it. Report a claim the code does not support under [SECURITY.md](../SECURITY.md).
 
@@ -2170,13 +2170,13 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
     - But while it is on, a compromised control plane reads the org chart.
     - And per-search audit is deliberately ABSENT (one row per keystroke would log every name an admin looked up), so the audit trail records connector failures, not who was searched for.
 
-32. **The one-line installer trusts the release ORIGIN: the compose definition has no digest, and every other check it makes is same-origin.**
+32. **The one-line installer trusts the release ORIGIN: every check it makes is same-origin.**
     <details><summary>Details</summary>
 
-    - [`install.sh`](../install.sh) pulls [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml) from the release tag on `raw.githubusercontent.com` and writes it into `${WARDYN_HOME}` unverified.
-    - And that file decides which images run, which ports publish on which interface, whether `WARDYN_LOCAL_MODE` is on, and what is bind-mounted.
-    - An earlier wording of this residual said everything else the installer places *is* verified.
-    - That overclaimed, in three places:
+    - [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml) decides which images run, which ports publish on which interface, whether `WARDYN_LOCAL_MODE` is on, and what is bind-mounted.
+    - From 0.12.3 it is a release asset: [`install.sh`](../install.sh) hashes it against that release's `SHA256SUMS` and refuses it before anything is replaced. A moved or altered tag no longer changes it.
+    - Installing a release before 0.12.3 still takes it from the release tag on `raw.githubusercontent.com`, unverified, and the installer says so: those releases have no such asset.
+    - What remains:
       - The CLI binary is hash-checked, and fail-closed (`install_cli` computes `sha256_hex` and dies on a mismatch rather than installing it) — but against a `SHA256SUMS` fetched from the SAME `releases/download/${VERSION}` base as the binary.
         - That defeats a corrupted or swapped asset, not a tampered release, which would serve a matching list.
         - `install_cli` never fetches `SHA256SUMS.sig` or `SHA256SUMS.pem`: the `cosign verify-blob` in [`docs/VERIFY.md`](../docs/VERIFY.md#5-verify-the-release-assets) §5 is the OPERATOR's manual step, and the installer runs no cosign at all.
@@ -2195,11 +2195,11 @@ These hold for a pod a platform creates in a governed namespace ([B13b](#b13b--p
         - That path now runs `cosign verify` + `cosign verify-attestation --type cyclonedx` against the release-workflow identity itself when `cosign` is on PATH, REFUSES an image that fails and falls back to building from source.
         - And it names the gap out loud when `cosign` is absent instead of announcing "cosign-signed, SBOM-attested" as it used to.
         - `WARDYN_BUILD_LOCAL=1` removes the pull, and with it this residual.
-    - **The optional image build adds one more unverified input.** If the operator answers yes to the closing offer, `offer_claude_image` fetches the release tag's source archive from `github.com/<repo>/archive/refs/tags/<tag>.tar.gz` over TLS, checks nothing beyond TLS and the presence of the Dockerfile, and runs `docker build` on it. That matches the compose file's rule, not the CLI's, because the archive is not a signed release asset. The image it builds is local and unsigned, and the archive is deleted after the build.
+    - **The optional image build adds one more unverified input.** If the operator answers yes to the closing offer, `offer_claude_image` fetches the release tag's source archive from `github.com/<repo>/archive/refs/tags/<tag>.tar.gz` over TLS, checks nothing beyond TLS and the presence of the Dockerfile, and runs `docker build` on it. The CLI and the compose file are hashed; this archive is not, because it is not a signed release asset. The image it builds is local and unsigned, and the archive is deleted after the build.
     - Accepted for 0.7 on one honest ground, stated as what it is: `curl … | sh` is a decision to trust this project's release origin for one command, and this installer does not pretend to be more than that.
     - What it fetches stays on disk, except the optional build's source archive — `${WARDYN_HOME}/docker-compose.yaml` is short plain YAML, and [`docs/VERIFY.md`](../docs/VERIFY.md#6-what-the-one-line-installer-checks--and-what-it-leaves-to-you) says plainly which checks are the operator's to run against it afterwards.
-    - The fix is a `SHA256SUMS` row for the compose file plus a signature check the installer performs itself.
-    - `TestInstallSh_ComposeFetchIsVerified` and T6 of [`scripts/test-install-sh-trust.sh`](../scripts/test-install-sh-trust.sh) pin this accepted-risk state today and flip to enforcing the fix the moment `WARDYN_EXPECT_COMPOSE_DIGEST=1` is set (#463).
+    - The rest of the fix is a signature check the installer performs itself.
+    - `TestInstallSh_ComposeFetchIsVerified` and T6 of [`scripts/test-install-sh-trust.sh`](../scripts/test-install-sh-trust.sh) pin the compose check.
 
     </details>
 

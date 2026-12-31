@@ -1,11 +1,12 @@
 # Runner offline enforcement
 
-A local runner retains agents and their files after losing its organisation connection. The one exception is a Docker-hosted Linux VM whose audit spool fills: the runner ends it ([Linux VM sandboxes](operations/linux-vm-sandboxes.md#when-the-organisation-is-unreachable)). Its authenticated lease uses the organisation clock and local elapsed time. At the token lapse or run end, the runner stops the proxy and retries failed containment. Reconnecting does not extend an existing deadline. Revocation is latched locally and refuses further work.
+A local runner retains agents and their files after losing its organisation connection. The one exception is a Docker-hosted Linux VM whose audit spool fills: the runner ends it ([Linux VM sandboxes](operations/linux-vm-sandboxes.md#when-the-organisation-is-unreachable)). Its authenticated lease uses the organisation clock and local elapsed time. When a run's outage allowance runs out (60 minutes unless set otherwise), its proxy pauses the run's network, and brings it back by itself after a reconnect within 24 hours of the token's expiry ([outage terms](POLICIES.md#outage--outagecontrols)). The runner stops the proxy at the run's end, when a strict run's allowance runs out, or when a recovery is no longer possible, and retries failed containment. For a proxy from before 0.11.0, that is when the token lapses. Reconnecting does not extend an existing deadline. Revocation is latched locally and refuses further work.
 
 | Event | Runner | Organisation |
 |---|---|---|
 | Link lost | Keeps its agents and files; the lease runs on the organisation clock and local elapsed time | A connection drop alone has no teardown effect |
-| Token lapses or the run ends offline | Stops the proxy and retries failed containment on every pass of its 1-second loop | Records late containment when the stop-proxy action's first exact result arrives |
+| Outage allowance runs out | The proxy pauses the run's network and keeps the agent; under strict terms the runner stops the proxy | Holds the run for its proxy to recover its token; ends a strict run |
+| Recovery is no longer possible, or the run ends offline | Stops the proxy and retries failed containment on every pass of its 1-second loop | Records late containment when the stop-proxy action's first exact result arrives |
 | Spool full, container run | Holds a new request up to 5 seconds, then refuses it with a retryable 503 | Reports the refusal count first on replay |
 | Spool full, Docker-hosted Linux VM | Asks the guest to power down, keeps the stopped VM and removes its proxy; a Kubernetes VM is not covered | Receives the spooled decisions on reconnect |
 | Reconnect | Replays its decision spool; a deadline is not extended | Verifies the runner's claim, owner, revocation and run binding, then commits audit rows and receipts together |
@@ -117,8 +118,8 @@ the idle clock, mint credentials, or revive a run.
 
 Reconnect STATE cannot restore credentials or lifecycle state. The org rejects
 stale execution assertions and missing live sandboxes before READY. A fresh
-connection drop alone has no teardown effect; database token lapse enters the
-existing kept-loss path, including for headless local runs. Missing or omitted
+connection drop alone has no teardown effect; a token lapse that the run's proxy cannot recover
+from enters the existing kept-loss path, including for headless local runs. Missing or omitted
 already-kept sandboxes do not create a permanent reconnect loop, while pending
 containment actions continue to block admission independently.
 

@@ -86,6 +86,7 @@ func productionRunnerHooks(ctx context.Context, identity runneridentity.Identity
 	if relay.sources, err = parseRelaySources(os.Getenv(envRelaySources)); err != nil {
 		return runnerRuntime{}, err
 	}
+	warnOpenRelay(ctx, eng, relay.sources)
 	relay.modelPorts = modelPorts
 	// The decision sink before the runtime: its startup containment stops the runs' proxies, and one
 	// still running delivers what it holds while it stops only if the sink already listens.

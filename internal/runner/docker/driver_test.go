@@ -1567,8 +1567,8 @@ func TestEnsureImage_ReportsPullingOnlyWhenAbsent(t *testing.T) {
 		}
 	})
 
-	// A nil callback is the driver-level caller (the conformance suite,
-	// cmd/wardyn-runner): no control plane, nothing to write to, no panic.
+	// A nil callback is the driver-level caller (the conformance suite): no
+	// control plane, nothing to write to, no panic.
 	t.Run("nil callback", func(t *testing.T) {
 		f := newFakeDocker()
 		d := newTestDriver(f)

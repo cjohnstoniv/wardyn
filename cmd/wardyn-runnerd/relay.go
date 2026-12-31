@@ -74,6 +74,16 @@ type localRelay struct {
 // envRelaySources is the opt-in source list for the Docker local relay (off when unset).
 const envRelaySources = "WARDYN_RELAY_ALLOWED_SOURCES"
 
+// warnOpenRelay says, once at start, that a native engine's relay accepts every container on this computer: it
+// listens on the bridge gateway and no source list narrows it. A VM-backed engine gets no warning, since a list
+// there cannot tell a run's proxy from any other process.
+func warnOpenRelay(ctx context.Context, eng dockerEngine, sources []netip.Prefix) {
+	if eng.native && sources == nil {
+		slog.WarnContext(ctx, "the run relay accepts a connection from any container on this computer; set "+envRelaySources+
+			" to the subnets your runs' proxies dial from (docker network inspect) to narrow it")
+	}
+}
+
 // parseRelaySources reads envRelaySources' comma-separated prefixes (a bare address is its own /32 or /128). An
 // IPv4-mapped IPv6 prefix or address is read as the IPv4 one it maps, as admitsSource reads a source. An empty value
 // (unset) is no list; any other value that names no prefix, such as only spaces or commas, is refused, since an

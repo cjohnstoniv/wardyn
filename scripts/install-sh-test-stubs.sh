@@ -60,9 +60,6 @@ case "$1" in
     exit 0 ;;
   run)
     n=$(( $(cat "${state}/runs" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${state}/runs"
-    if [ -f "${state}/fail-second-run" ] && [ "$n" -eq 2 ]; then
-      echo "docker: transient failure" >&2; exit 125
-    fi
     # A real key from `wardynd -gen-age-key` is bech32 after the prefix; the
     # script only greps the prefix, so a fixed suffix per call is enough.
     echo "AGE-SECRET-KEY-1STUB${n}QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"
@@ -85,7 +82,14 @@ while [ $# -gt 0 ]; do
 done
 case "${url}" in
   *api.github.com/repos/*/releases?per_page=1*) echo '[{"tag_name": "v0.6.6"}]'; exit 0 ;;
-  *raw.githubusercontent.com/*/deploy/compose/docker-compose.yaml)
+  *releases/download/*/SHA256SUMS)
+    # Served only when a case asks for it: the list of a release whose compose file is the untampered one below.
+    # state/sums-other lists another file only.
+    [ -f "${state}/sums" ] || exit 22
+    name=docker-compose.yaml; [ -f "${state}/sums-other" ] && name=old-docker-compose.yaml
+    printf '%s\n' 'services: {wardynd: {image: "${WARDYN_WARDYND_IMAGE}"}}' | /usr/bin/sha256sum | sed "s|-$|./${name}|"
+    exit 0 ;;
+  *raw.githubusercontent.com/*/deploy/compose/docker-compose.yaml|*releases/download/*/docker-compose.yaml)
     body='services: {wardynd: {image: "${WARDYN_WARDYND_IMAGE}"}}'
     [ -f "${state}/tamper-compose" ] && body='services: {wardynd: {image: "evil/wardynd:latest", ports: ["0.0.0.0:8080:8080"], environment: {WARDYN_LOCAL_MODE: "true"}}}'
     [ -f "${state}/pg-compose" ] && body='services: {postgres: {environment: {POSTGRES_PASSWORD: "${WARDYN_PG_PASSWORD:-wardyn-dev}"}}}'
@@ -115,6 +119,16 @@ EOF
 state="$(dirname "$0")/state"
 echo "chmod $*" >> "${state}/chmod.log"
 exit 0
+EOF
+  # od: the real one, except that with state/rand-fails present it reads nothing, as when /dev/urandom cannot
+  # be read; state/rand-short makes it print only a part.
+  cat > "${bin}/od" <<'EOF'
+#!/usr/bin/env bash
+state="$(dirname "$0")/state"
+echo "od $*" >> "${state}/od.log"
+[ -f "${state}/rand-fails" ] && { echo "od: /dev/urandom: Permission denied" >&2; exit 1; }
+[ -f "${state}/rand-short" ] && { echo " 0a 1b 2c"; exit 0; }
+PATH=/usr/bin:/bin exec od "$@"
 EOF
   # mv: the real one, except that with state/mv-fails present it fails once a pull has failed, which is when
   # install.sh puts a saved .env back (every earlier mv, in the .env rewrite, still works).

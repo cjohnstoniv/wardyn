@@ -28,17 +28,23 @@ LABEL org.opencontainers.image.title="agent-harnesses" \
 USER root
 
 # Same build-only ARGs and the same Codex pin as deploy/images/codex-cli/Dockerfile
-# (scripts/test-image-recipes.py fails if the two defaults differ). Bump them
+# (scripts/test-image-recipes.py fails if the version or a hash differs). Bump them
 # together with the THIRD-PARTY-TERMS.md row.
 ARG NPM_REGISTRY=
 ARG CODEX_INSTALL=npm
 ARG CODEX_VERSION=0.149.1
+# sha256 of that version's registry tarballs: the launcher, then the per-architecture package that
+# carries the binary. A bump moves the version and all three.
+ARG CODEX_SHA256=1616304fd7883b46d8887cf336496e2ae0cdf9a637b7bdf8824baa98c22c5b7b
+ARG CODEX_SHA256_AMD64=734f865ed62d8be68796e7913651bbc69ad7c63a8c01ee28524ad69b4c9ab401
+ARG CODEX_SHA256_ARM64=81f6deb8a444e0b661bef85d5de894509efad76fc1dec4e82267659e145ff131
 # A staged binary built for the other arch (see stage-agent-binary.sh --arch) is refused by its ELF
 # machine type (byte 18: 0x3e amd64, 0xb7 arm64), as claude-code's is. Anything else (not ELF, such as
 # a launcher script, or another machine type) installs as before.
 ARG TARGETARCH
 # npm bounds each registry request and its one retry (60 s, 5 s apart) inside the 180 s attempt; the fetch
-# log (--loglevel=http) and each attempt's duration aid diagnosis when an install still fails.
+# log (--loglevel=http) and each attempt's duration aid diagnosis when a download still fails. npm pack
+# only downloads; both files are checked, then installed offline into the layout npm itself makes.
 COPY deploy/images/README.md deploy/images/codex-cli/codex-bin* /codex-stage/
 RUN set -eu; \
     if [ "$CODEX_INSTALL" = "native" ]; then \
@@ -49,19 +55,31 @@ RUN set -eu; \
         install -m 0755 /codex-stage/codex-bin /usr/local/bin/codex; \
         echo "installed host-staged native codex"; \
     else \
+        case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+            amd64) plat=linux-x64; plat_sum="$CODEX_SHA256_AMD64";; \
+            arm64) plat=linux-arm64; plat_sum="$CODEX_SHA256_ARM64";; \
+            *) echo "unsupported arch '${TARGETARCH:-unknown}' for codex" >&2; exit 1;; \
+        esac; \
         if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
         if [ -n "${HTTP_PROXY:-}" ]; then npm config set proxy "${HTTP_PROXY:-}"; fi; \
         if [ -n "${HTTPS_PROXY:-}" ]; then npm config set https-proxy "${HTTPS_PROXY:-}"; fi; \
         for i in 1 2 3; do \
-            t0=$(date +%s); \
-            timeout -k 10 180 npm install -g "@openai/codex@$CODEX_VERSION" --loglevel=http \
+            t0="$(date +%s)"; \
+            timeout -k 10 180 npm pack --pack-destination /tmp "@openai/codex@$CODEX_VERSION" "@openai/codex@$CODEX_VERSION-$plat" --loglevel=http \
                 --fetch-timeout=60000 --fetch-retries=1 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=5000 \
-                && { echo "codex install attempt $i: ok after $(($(date +%s) - t0)) s"; break; }; \
-            rc=$?; echo "codex install attempt $i: exit $rc after $(($(date +%s) - t0)) s" >&2; \
+                && { echo "codex download attempt $i: ok after $(($(date +%s) - t0)) s"; break; }; \
+            rc=$?; echo "codex download attempt $i: exit $rc after $(($(date +%s) - t0)) s" >&2; \
             [ "$i" -lt 3 ] || exit 1; sleep $((i*5)); \
         done; \
+        echo "$CODEX_SHA256  /tmp/openai-codex-$CODEX_VERSION.tgz" | sha256sum --strict -c -; \
+        echo "$plat_sum  /tmp/openai-codex-$CODEX_VERSION-$plat.tgz" | sha256sum --strict -c -; \
+        npm install -g --offline --ignore-scripts --omit=optional "/tmp/openai-codex-$CODEX_VERSION.tgz"; \
+        dir="$(npm root -g)/@openai/codex/node_modules/@openai/codex-$plat"; \
+        mkdir -p "$dir"; \
+        tar -xzf "/tmp/openai-codex-$CODEX_VERSION-$plat.tgz" -C "$dir" --strip-components=1; \
+        rm -f "/tmp/openai-codex-$CODEX_VERSION.tgz" "/tmp/openai-codex-$CODEX_VERSION-$plat.tgz"; \
         npm config delete proxy https-proxy; \
-        echo "installed codex $CODEX_VERSION via npm"; \
+        echo "installed codex $CODEX_VERSION via npm, checksum-verified"; \
     fi
 
 # ── Azure CLI (az) (the Azure CLI component, cli.kind azure) ─────────────────

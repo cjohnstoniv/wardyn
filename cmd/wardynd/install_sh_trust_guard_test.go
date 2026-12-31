@@ -11,15 +11,8 @@
 //
 //	nice -n 10 GOMAXPROCS=8 go test -p 4 ./cmd/wardynd -run 'TestInstallSh|TestComposeDefault' -count=1
 //
-// H1/H2 (the admin token) and H6 (the .env mode) are FIXED — these now pin the
-// fix. H3 (the compose fetch has no digest) is an accepted risk for 0.7,
-// published in docs/VERIFY.md and threatmodel/THREAT-MODEL.md §5.
-// TestInstallSh_ComposeFetchIsVerified never skips (#463: a permanently-skipped
-// test proves nothing, forever): by default it PINS today's accepted-risk
-// state — no digest check — and fails the moment install.sh starts verifying
-// the fetch without WARDYN_EXPECT_COMPOSE_DIGEST=1 also being set to
-// acknowledge the change. Set WARDYN_EXPECT_COMPOSE_DIGEST=1 once a digest
-// exists to flip the assertion and pin the fixed state instead.
+// H1/H2 (the admin token), H3 (the compose fetch) and H6 (the .env mode) are
+// FIXED — these pin the fixes.
 
 package main
 
@@ -72,38 +65,25 @@ func readInstallSh(t *testing.T) string {
 	return installShCode(rawInstallSh(t))
 }
 
-// adminTokenComplaints returns every way `code` fails to close H1/H2 — the two
-// independent ways an admin-token mint can yield a value that is not a secret.
-// Pure so the counterfactual below can feed it a mutated script.
+// adminTokenComplaints returns every way `code` fails to mint the age key and
+// the admin token closed. Pure so the counterfactual below can feed it a
+// mutated script.
 func adminTokenComplaints(code string) []string {
 	var out []string
-	tokLine := regexp.MustCompile(`(?m)^\s*TOKEN=\$\(.*$`).FindString(code)
-	if tokLine == "" {
-		return []string{"install.sh no longer derives TOKEN=$(...) — update this guard to the new derivation"}
+	if !regexp.MustCompile(`(?m)^\s*TOKEN=\$\(rand_hex\)$`).MatchString(code) ||
+		!regexp.MustCompile(`(?m)^rand_hex\(\) \{ od [^|]*-N 24 [^|]*/dev/urandom \|`).MatchString(code) {
+		out = append(out, "install.sh no longer reads the admin token's 24 bytes from /dev/urandom (TOKEN=$(rand_hex)) — update this guard to the new derivation")
 	}
-	if strings.Contains(tokLine, "sha256sum") && !strings.Contains(tokLine, "shasum") {
-		out = append(out, "install.sh's admin-token line depends on `sha256sum` with no `shasum` fallback (sha256_hex, which install_cli's SHA256SUMS check uses, has one): on macOS TOKEN is empty and compose falls through to demo-admin-token\n  "+strings.TrimSpace(tokLine))
+	// POSIX sh has no pipefail, so a failed read is a short TOKEN, not an error.
+	if !regexp.MustCompile(`\[\s+"\$\{#TOKEN\}" -eq 48\s+\]\s*\|\|\s*die`).MatchString(code) {
+		out = append(out, "install.sh has no `[ \"${#TOKEN}\" -eq 48 ] || die` guard: a failed read of /dev/urandom yields an empty TOKEN and compose substitutes ${WARDYN_ADMIN_TOKEN:-demo-admin-token}")
 	}
-	// H1: no hashing binary at all on a mac. sha256_hex's else-branch is the
-	// ONLY line that runs there, so it is pinned as a COMMAND — until T2 of
-	// scripts/test-install-sh-trust.sh was given a real mac-shaped PATH nothing
-	// executed it, and the branch could have been deleted with every gate green.
-	if !regexp.MustCompile(`(?m)^\s*shasum -a 256\b`).MatchString(code) {
-		out = append(out, "install.sh has no `shasum -a 256` fallback anywhere: macOS ships no GNU coreutils, so every hashing site — the admin-token mint and install_cli's SHA256SUMS check — silently produces nothing there")
-	}
-	// H2: the MINT, not the hash. This is the assertion that closes it, and it
-	// has to name the raw `docker run … -gen-age-key` output: TOKEN is a sha256
-	// OUTPUT and is never empty (sha256("") is a 64-hex constant), so a
-	// non-empty check on TOKEN cannot detect a failed mint — it was green with
-	// mint_age_key's own guard deleted and sha256("")[0:48] installed as this
-	// box's admin credential.
 	if !regexp.MustCompile(`\[\s+-n\s+"\$\{?minted\}?"\s+\]\s*\|\|\s*die`).MatchString(code) {
-		out = append(out, "install.sh's mint_age_key has no `[ -n \"$minted\" ] || die` guard on the raw `docker run … -gen-age-key` output: POSIX sh has no pipefail, so `set -e` cannot see the docker failure, and the empty stdin it leaves is hashed into sha256(\"\")[0:48] — a public constant — and installed as the admin token")
+		out = append(out, "install.sh's mint_age_key has no `[ -n \"$minted\" ] || die` guard on the `docker run … -gen-age-key` output: `set -e` cannot see a docker failure inside a pipeline, so .env would carry an empty store key")
 	}
-	// The TOKEN non-empty guard is a SEPARATE, weaker check: it catches "no
-	// hashing binary produced anything at all", not a failed mint.
-	if !regexp.MustCompile(`\[\s+-n\s+"\$\{?TOKEN\}?"\s+\]\s*\|\|\s*die`).MatchString(code) {
-		out = append(out, "install.sh has no `[ -n \"$TOKEN\" ] || die` guard: with no hashing binary on PATH the derivation yields an empty TOKEN and compose substitutes ${WARDYN_ADMIN_TOKEN:-demo-admin-token}")
+	// macOS ships no GNU coreutils, so this else-branch of sha256_hex is what hashes a download there.
+	if !regexp.MustCompile(`(?m)^\s*shasum -a 256\b`).MatchString(code) {
+		out = append(out, "install.sh has no `shasum -a 256` fallback: on macOS every check against SHA256SUMS fails")
 	}
 	return out
 }
@@ -125,25 +105,9 @@ func envUnderRestrictiveUmask(code string) string {
 	return ""
 }
 
-// The admin token was `docker run … -gen-age-key | sha256sum | cut -c1-48`.
-// Two independent failures both yielded a token that is not a secret, and
-// neither is caught by `set -eu` because POSIX sh has no pipefail:
-//   - `sha256sum` absent (macOS ships shasum, not GNU coreutils; install_cli's
-//     SHA256SUMS check already knew that) -> TOKEN="" -> the compose file's
-//     `${WARDYN_ADMIN_TOKEN:-demo-admin-token}` substitutes the published token;
-//   - the second `docker run` failing -> sha256("") -> a public constant.
-//
-// Both are closed by install.sh's mint_admin_token: sha256_hex carries the
-// shasum fallback for BOTH hashing sites, and mint_age_key checks the mint on
-// its own line before anything hashes it.
-//
-// The `shasum -a 256` requirement below is deliberately literal. sha256_hex's
-// else-branch is the ONLY line that runs on a mac, and until T2 of
-// scripts/test-install-sh-trust.sh was given a real mac-shaped PATH nothing
-// executed it — the branch could have been deleted and every gate stayed green.
-// A derivation that needs no hashing binary at all (a `-gen-admin-token` flag,
-// say) is still welcome; it just has to update this guard on the way in, which
-// is the point of pinning it.
+// The admin token is 24 bytes of /dev/urandom in hex, checked for its length:
+// an empty one makes the compose file's `${WARDYN_ADMIN_TOKEN:-demo-admin-token}`
+// substitute the published token.
 func TestInstallSh_AdminTokenDerivationFailsClosed(t *testing.T) {
 	for _, c := range adminTokenComplaints(readInstallSh(t)) {
 		t.Error(c)
@@ -188,6 +152,11 @@ func TestInstallShGuards_AreNotSatisfiedByComments(t *testing.T) {
 			fails: func(code string) bool { return envUnderRestrictiveUmask(code) != "" },
 		},
 		{
+			name:  "admin token length guard deleted",
+			cut:   regexp.MustCompile(`(?m)^\s*\[ "\$\{#TOKEN\}" -eq 48 \] \|\| die .*\n`),
+			fails: func(code string) bool { return len(adminTokenComplaints(code)) > 0 },
+		},
+		{
 			name:  "mint_age_key non-empty guard deleted",
 			cut:   regexp.MustCompile(`(?m)^\s*\[ -n "\$minted" \] \|\| die .*\n`),
 			fails: func(code string) bool { return len(adminTokenComplaints(code)) > 0 },
@@ -215,39 +184,26 @@ func TestInstallShGuards_AreNotSatisfiedByComments(t *testing.T) {
 	}
 }
 
-// The compose definition — the file that decides which image runs, which
-// ports publish on which interface, whether WARDYN_LOCAL_MODE is on, and what
-// gets bind-mounted (the docker socket) — is fetched from a MUTABLE tag ref
-// over raw.githubusercontent and is not among the cosign-signed release assets
-// (release.yml's checksums + cosign-sign-blob steps). For 0.7 that is a
-// PUBLISHED accepted risk — docs/VERIFY.md "6. What the one-line installer
-// checks — and what it leaves to you" and threatmodel/THREAT-MODEL.md §5
-// residual 32. This test never skips (#463): by default it PINS that
-// unverified state, and fails if install.sh starts verifying the fetch
-// without WARDYN_EXPECT_COMPOSE_DIGEST=1 also flipping the assertion — so a
-// silent fix here can't go unnoticed, and a silent regression can't either.
+// The compose definition decides which image runs, which ports publish on
+// which interface, whether WARDYN_LOCAL_MODE is on, and what gets bind-mounted
+// (the docker socket). It is a release asset, and install.sh must refuse it on
+// a hash that differs from SHA256SUMS before it replaces the live file. T6 of
+// scripts/test-install-sh-trust.sh runs the refusals.
 func TestInstallSh_ComposeFetchIsVerified(t *testing.T) {
 	src := readInstallSh(t)
-	fetch := strings.Index(src, "deploy/compose/docker-compose.yaml")
-	if fetch < 0 {
-		t.Fatal("install.sh no longer fetches deploy/compose/docker-compose.yaml — update this guard")
-	}
-	after := src[fetch:]
-	// Go's regexp caps a repeat count at 1000, so the window is cut in code:
-	// the checksum must sit within 1200 bytes of the compose fetch, and its
-	// fail-closed die within 400 bytes of the checksum.
-	if len(after) > 1600 {
-		after = after[:1600]
-	}
-	verified := regexp.MustCompile(`docker-compose\.yaml[\s\S]*?(SHA256SUMS|sha256sum|shasum)[\s\S]{0,400}die "`).MatchString(after)
-	if os.Getenv("WARDYN_EXPECT_COMPOSE_DIGEST") == "1" {
-		if !verified {
-			t.Errorf("install.sh fetches the compose file and never checks it against SHA256SUMS/a digest with a fail-closed die")
+	last := -1
+	for _, step := range []string{
+		`fetch "${RELEASE_BASE}/docker-compose.yaml"`,
+		`listed_hash docker-compose.yaml`,
+		`[ -n "${want}" ] || die "`,
+		`[ "${want}" = "${got}" ] || die "checksum mismatch for docker-compose.yaml`,
+		`mv -f "${NEW_DIR}/docker-compose.yaml" docker-compose.yaml`,
+	} {
+		i := strings.Index(src, step)
+		if i <= last {
+			t.Fatalf("install.sh must fetch the compose asset, look up its hash, refuse a missing or different one, then replace the live file, in that order: %q is at %d, the step before it at %d", step, i, last)
 		}
-		return
-	}
-	if verified {
-		t.Errorf("install.sh now verifies the compose fetch against a digest — set WARDYN_EXPECT_COMPOSE_DIGEST=1 to pin the fixed state, and update docs/VERIFY.md + THREAT-MODEL §5 residual 32")
+		last = i
 	}
 }
 

@@ -77,8 +77,13 @@ func gitVerb(args []string) string {
 
 // gitIn runs git in dir with exactly env.
 func gitIn(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	return gitFed(ctx, dir, env, nil, args...)
+}
+
+// gitFed is gitIn with stdin as git's input.
+func gitFed(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = env
+	cmd.Env, cmd.Stdin = env, stdin
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
@@ -479,7 +484,9 @@ const (
 // A send that took <branch> for the sandbox's reads HEAD again first and
 // fails if it moved: a newer send writes HEAD, then <branch>.
 // Otherwise, before HEAD or a branch is written, an index that differs from
-// HEAD ends the send: it may hold staged work, which idx would drop. A send
+// HEAD ends the send: it may hold staged work, which idx would drop. The check
+// and idx are separate git commands, so what the sandbox stages between them
+// is unstaged. A send
 // cut after it moved the branch leaves such an index too; git reset in the
 // sandbox clears both.
 // HEAD is otherwise written only when it is on another branch; if that branch
@@ -526,8 +533,10 @@ func sendGitScript(dir, bundle, branch string, sha256 bool) string {
 		"s= && if { h=$(git rev-parse -q --verify 'HEAD^{commit}') && { ! git merge-base --is-ancestor \"$h\" \"$t\" || ! git symbolic-ref -q HEAD >/dev/null; }; } || " +
 		"{ p=$(git symbolic-ref -q HEAD) && [ \"$p\" != " + ref + " ] && o=$(git rev-parse -q --verify " + ref + ") && ! git merge-base --is-ancestor \"$o\" \"$t\" && s=$p; }; then " +
 		"{ [ -z \"$s\" ] || [ \"$(git symbolic-ref -q HEAD)\" = \"$s\" ]; } && git update-ref " + laptop + " \"$t\" && { [ -e .git/index ] || [ -z \"$h\" ] || idx; } && out=existing; " +
-		"else if [ -e .git/index ] && ! git diff --cached --quiet --ignore-submodules=none; then echo " + cliutil.ShellQuote(gitStaged) + " >&2; exit 1; fi; " +
-		"p=$(git symbolic-ref -q HEAD) && { [ \"$p\" = " + ref + " ] || { git symbolic-ref HEAD " + ref + " && " +
+		// git diff answers 1 for a difference; any other failure is git's own, not staged changes.
+		"else r=0; [ ! -e .git/index ] || git diff --cached --quiet --ignore-submodules=none || r=$?; " +
+		"if [ \"$r\" = 1 ]; then echo " + cliutil.ShellQuote(gitStaged) + " >&2; exit 1; fi; " +
+		"[ \"$r\" = 0 ] && p=$(git symbolic-ref -q HEAD) && { [ \"$p\" = " + ref + " ] || { git symbolic-ref HEAD " + ref + " && " +
 		"{ [ \"$(git rev-parse -q --verify \"$p\" || :)\" = \"$h\" ] || { git symbolic-ref HEAD \"$p\" && idx; false; }; }; }; } && " +
 		"o=$(git rev-parse -q --verify " + ref + " || :) && " +
 		"{ [ -z \"$o\" ] || git merge-base --is-ancestor \"$o\" \"$t\"; } && git update-ref " + ref + " \"$t\" \"$o\" && " +
@@ -594,11 +603,11 @@ func PullCommits(ctx context.Context, w io.Writer, sy *Syncer, c *ssh.Client, ru
 		return err
 	}
 	branch := reviewBranch(runID)
-	old, tip, kept, err := keepDivergedTip(ctx, root, tmp.Name(), branch)
+	old, tip, kept, keptAt, err := keepDivergedTip(ctx, root, tmp.Name(), branch)
 	if err != nil {
 		return err
 	}
-	if err := publishReviewTip(ctx, root, tmp.Name(), branch, old, tip); err != nil {
+	if err := publishReviewTip(ctx, root, tmp.Name(), branch, old, tip, kept, keptAt); err != nil {
 		return err
 	}
 	if kept != "" {
@@ -610,18 +619,19 @@ func PullCommits(ctx context.Context, w io.Writer, sy *Syncer, c *ssh.Client, ru
 
 // keepDivergedTip fetches the bundle's objects and, when its head does not contain branch's tip, keeps that tip on a
 // branch of its own, so publishReviewTip never drops a commit made on the review branch here. It returns the tip branch
-// has ("" when there is no branch), the bundle's head, and the name the old tip is kept under ("" when it needs none).
-func keepDivergedTip(ctx context.Context, root, bundle, branch string) (old, tip, kept string, err error) {
+// has ("" when there is no branch), the bundle's head, the name the old tip is kept under ("" when it needs none) and
+// the commit that kept branch was at when it was chosen.
+func keepDivergedTip(ctx context.Context, root, bundle, branch string) (old, tip, kept, keptAt string, err error) {
 	// for-each-ref, unlike rev-parse --verify, tells a missing branch (no output) from a failed read.
 	if old, err = laptopGit(ctx, root, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch); err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	if _, err = laptopGit(ctx, root, pullCommitsFetch(bundle, "HEAD")...); err != nil { // the objects, no ref
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	heads, err := laptopGit(ctx, root, "bundle", "list-heads", bundle, "HEAD")
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	tip, _, _ = strings.Cut(heads, " ")
 	contains := func(of, commit string) bool {
@@ -629,7 +639,7 @@ func keepDivergedTip(ctx context.Context, root, bundle, branch string) (old, tip
 		return err == nil
 	}
 	if old == "" || contains(tip, old) {
-		return old, tip, "", nil
+		return old, tip, "", "", nil
 	}
 	// A kept branch is only ever created, never moved: one of that name may hold commits of its own.
 	for i := 1; ; i++ {
@@ -637,23 +647,34 @@ func keepDivergedTip(ctx context.Context, root, bundle, branch string) (old, tip
 		if i > 1 {
 			kept += fmt.Sprintf("-%d", i)
 		}
-		if _, err = laptopGit(ctx, root, "update-ref", "refs/heads/"+kept, old, ""); err == nil || contains("refs/heads/"+kept, old) {
-			return old, tip, kept, nil
+		ref := "refs/heads/" + kept
+		if _, err = laptopGit(ctx, root, "update-ref", ref, old, ""); err == nil {
+			return old, tip, kept, old, nil
+		}
+		if at, atErr := laptopGit(ctx, root, "rev-parse", "-q", "--verify", ref); atErr == nil && contains(at, old) {
+			return old, tip, kept, at, nil
 		}
 		if i == maxConflictCopies {
-			return "", "", "", err
+			return "", "", "", "", err
 		}
 	}
 }
 
-// publishReviewTip moves branch to tip, only while it is still at old ("": still not there).
-func publishReviewTip(ctx context.Context, root, bundle, branch, old, tip string) error {
+// publishReviewTip moves branch to tip, only while it is still at old ("": still not there) and, when kept names the
+// branch holding old, only while that one is still at keptAt.
+func publishReviewTip(ctx context.Context, root, bundle, branch, old, tip, kept, keptAt string) error {
 	ref := "refs/heads/" + branch
 	// update-ref would move a checked-out branch under its work tree. git's fetch refuses one, also on a dry run.
 	if _, err := laptopGit(ctx, root, "fetch", "--dry-run", "-q", "--no-tags", "--no-recurse-submodules", bundle, "+HEAD:"+ref); err != nil {
 		return err
 	}
-	_, err := laptopGit(ctx, root, "update-ref", ref, tip, old)
+	if kept == "" {
+		_, err := laptopGit(ctx, root, "update-ref", ref, tip, old)
+		return err
+	}
+	// One transaction: both hold, or nothing moves.
+	moves := fmt.Sprintf("verify refs/heads/%s %s\nupdate %s %s %s\n", kept, keptAt, ref, tip, old)
+	_, err := gitFed(ctx, root, laptopEnv(), strings.NewReader(moves), "update-ref", "--stdin")
 	return err
 }
 

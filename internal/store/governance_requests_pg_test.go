@@ -169,7 +169,7 @@ func TestGovernanceRequestReads(t *testing.T) {
 	if got, err := store.LastAppliedGovernanceChangeQ(ctx, pool, types.GovernanceTargetElevation, key); err != nil || got != nil {
 		t.Errorf("last applied before any = %+v, %v; want nil", got, err)
 	}
-	list, err := st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.Page{})
+	list, err := st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.GovernanceRequestCaller{}, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestGovernanceRequestReads(t *testing.T) {
 	if err != nil || got == nil || got.ID != saved.ID {
 		t.Errorf("last applied = %+v, %v; want %s", got, err, saved.ID)
 	}
-	if list, err = st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.Page{}); err != nil {
+	if list, err = st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.GovernanceRequestCaller{}, store.Page{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range list {
@@ -247,7 +247,7 @@ func TestPendingReadsReachPastTheBound(t *testing.T) {
 	if n := count(pending, "lapsed-", "") + count(pending, "at-", ""); n != 0 {
 		t.Errorf("the pending changes list holds %d changes past their expiry", n)
 	}
-	requests, err := st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.Page{})
+	requests, err := st.ListGovernanceRequests(ctx, []string{types.GovernanceTargetElevation}, time.Now().UTC().Add(-24*time.Hour), store.GovernanceRequestCaller{}, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +262,50 @@ func TestPendingReadsReachPastTheBound(t *testing.T) {
 	}
 	if n := count(requests, "stale-", ""); n != 0 {
 		t.Errorf("a request that lapsed two days ago is listed %d times", n)
+	}
+}
+
+// TestListGovernanceRequestsKeepsTheCallersOwnInsideTheBound: more recently decided requests of other people than the
+// bound do not push the caller's own older one out, by principal or by email.
+func TestListGovernanceRequestsKeepsTheCallersOwnInsideTheBound(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	prefix := "own-" + uuid.NewString() + "-"
+	kind := prefix + "kind" // of its own: the rows below would fill every other test's read
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM governance_changes WHERE target_key LIKE $1`, prefix+"%")
+	})
+	const seed = `INSERT INTO governance_changes (id, target_kind, op, target_key, payload, diff, base_hash, deployment_hash,
+		proposed_by, proposed_by_email, proposed_at, expires_at, state, decided_at)
+		SELECT gen_random_uuid(), $1::text, 'update', $2::text || g::text, '{}', '{}', '"b"', '"d"', $2::text || 'by', $3::text,
+			now() - interval '2 hours', now() + interval '1 hour', 'rejected', now() - $4::int * interval '1 minute'
+		FROM generate_series(1, $5::int) g`
+	for _, s := range []struct {
+		key, email string
+		decided, n int
+	}{
+		{"mine-", "Own@example.com", 60, 1},
+		{"other-", "", 1, store.GovernanceRecentRequestsMax},
+	} {
+		if _, err := pool.Exec(ctx, seed, kind, prefix+s.key, s.email, s.decided, s.n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, caller := range []store.GovernanceRequestCaller{{Principal: prefix + "mine-by"}, {Principal: "x", Email: "own@example.com"}} {
+		list, err := st.ListGovernanceRequests(ctx, []string{kind}, time.Now().UTC().Add(-24*time.Hour), caller, store.Page{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine := 0
+		for _, c := range list {
+			if c.TargetKey == prefix+"mine-1" {
+				mine++
+			}
+		}
+		if mine != 1 {
+			t.Errorf("%+v reads their own request %d times in %d rows, want once", caller, mine, len(list))
+		}
 	}
 }
 
@@ -286,13 +330,13 @@ func TestListGovernanceRequestsPagesInAStableOrder(t *testing.T) {
 	}
 	kinds := []string{types.GovernanceTargetElevation}
 	since := time.Now().UTC().Add(-24 * time.Hour)
-	all, err := st.ListGovernanceRequests(ctx, kinds, since, store.Page{})
+	all, err := st.ListGovernanceRequests(ctx, kinds, since, store.GovernanceRequestCaller{}, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var walked []types.GovernanceChange
 	for offset := 0; ; offset += 3 {
-		page, err := st.ListGovernanceRequests(ctx, kinds, since, store.Page{Limit: 3, Offset: offset})
+		page, err := st.ListGovernanceRequests(ctx, kinds, since, store.GovernanceRequestCaller{}, store.Page{Limit: 3, Offset: offset})
 		if err != nil {
 			t.Fatal(err)
 		}

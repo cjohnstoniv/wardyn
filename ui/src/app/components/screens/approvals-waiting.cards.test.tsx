@@ -25,6 +25,8 @@ let mockKnows = true;
 let mockPending: ApprovalRequest[] = [];
 // When set, the next PENDING read is held until this promise settles.
 let mockPendingGate: Promise<void> | null = null;
+// The rows the last PENDING read answered with.
+let servedPending: ApprovalRequest[] = [];
 let mockWaiting: ApprovalRequest[] = [];
 let mockTruncated = false;
 let mockDecided: Partial<Record<string, ApprovalRequest[]>> = {};
@@ -37,6 +39,7 @@ vi.mock("../../lib/api/approvals", () => ({
       if (state !== "PENDING") return mockDecided[state] ?? [];
       // The rows as they stood when the read was asked for; a held read answers with those once it is released.
       const rows = mockPending;
+      servedPending = rows;
       const gate = mockPendingGate;
       mockPendingGate = null;
       if (gate) await gate;
@@ -194,10 +197,16 @@ describe("Pending cards — who decides", () => {
 
   describe("a cap that changes under an open Approve dialog", () => {
     const pollOnce = () => act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    // The page draws Pending until it knows the Waiting on you tab applies, so a request in both lists has two cards
+    // in turn: a click before the switch lands on the one about to go.
+    const waitingShown = () => screen.findByRole("tab", { name: /^waiting on you/i, selected: true });
+    // The tab is drawn once its own list has been read; an open dialog hides it from the accessibility tree.
+    const waitingRead = () => screen.findByRole("tab", { name: /^waiting on you/i, hidden: true });
     async function openFor(host: string, url = "/approvals") {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       approveMock.mockResolvedValue({});
       renderScreen({ url });
+      if (url.includes("tab=waiting")) await waitingShown();
       await screen.findByText(`Reach ${host}.example.com`);
       await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
       const dialog = await screen.findByRole("dialog");
@@ -242,6 +251,7 @@ const expectGone = () => {
       mockPending = [others("b1", { max_scope: "run" })];
       mockWaiting = [others("b1", { max_scope: "run" })];
       await openFor("b1");
+      await waitingRead();
       mockWaiting = [others("b1", { max_scope: "once" })];
       await pollOnce();
       await expectOnceKeptReason();
@@ -295,13 +305,19 @@ const expectGone = () => {
       mockWaiting = [others("b1", { max_scope: "once" })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       renderScreen();
+      await waitingRead();
       await screen.findByText("Reach b1.example.com");
       await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
       const dialog = await screen.findByRole("dialog");
       mockPending = [others("b1")];
       await pollOnce();
+      // The Pending read saw the uncapped row, and the Waiting one still caps the dialog.
+      expect(servedPending).toBe(mockPending);
       expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeDisabled();
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      mockWaiting = [others("b1")];
+      await pollOnce();
+      expect(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ })).toBeEnabled();
     });
 
     it("cannot be submitted when the request is in neither list any more", async () => {
@@ -353,6 +369,7 @@ const expectGone = () => {
       mockWaiting = [others("b1", { max_scope: "once" })];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       renderScreen();
+      await waitingRead();
       await screen.findByText("Reach b1.example.com");
       await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
       const dialog = await screen.findByRole("dialog");
@@ -445,6 +462,7 @@ const expectGone = () => {
       mockWaiting = [kube()];
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       renderScreen({ url: "/approvals?tab=waiting" });
+      await waitingShown();
       await screen.findByRole("button", { name: /^approve once/i });
       // The Waiting on you answer without the body is taken, and the click lands before the card has re-rendered.
       let release: () => void = () => {};

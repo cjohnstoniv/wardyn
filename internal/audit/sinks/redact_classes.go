@@ -35,8 +35,10 @@ var redactClasses = map[string]fieldClass{
 		// A drive mount names the member's home: data.drive is the home, data.object the share path or managed
 		// object that ends in it (a username under a sub or email_local template or a home_override).
 		// A suspension's person.deprovision row lists the other principals its form named as also_named.
+		// An export's row keeps the filter it was asked for, whose target may be a person or a host.
 		scoped: func(action, k string) bool {
-			return action == "run.drive.mount" && (k == "drive" || k == "object") || action == "person.deprovision" && k == "also_named"
+			return action == "run.drive.mount" && (k == "drive" || k == "object") || action == "person.deprovision" && k == "also_named" ||
+				action == "audit.export" && k == "target"
 		},
 		column: func(ev types.AuditEvent, col string) bool {
 			switch col {
@@ -53,7 +55,9 @@ var redactClasses = map[string]fieldClass{
 	"hostname": {
 		exact:    []string{"host", "hosts", "domain", "domains", "endpoint", "endpoint_override"},
 		suffixes: []string{"_host", "_hosts", "_domain", "_domains", "_url", "_urls"},
-		scoped:   func(action, k string) bool { return action == "run.dns.query" && k == "name" },
+		scoped: func(action, k string) bool {
+			return action == "run.dns.query" && k == "name" || action == "audit.export" && k == "target"
+		},
 		column: func(ev types.AuditEvent, col string) bool {
 			return col == colTarget && hostTargetAction(ev.Action)
 		},

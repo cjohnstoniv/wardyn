@@ -44,7 +44,7 @@ Supporting evidence a reviewer can check independently:
 
 - Every commit to date is from the maintainer, apart from dependency-update commits authored by the Dependabot bot and one DCO-signed outside contribution (`229ffe478`).
 - `git shortlog -sne` lists that person under more than one address (a GitHub `noreply` address plus personal ones, from different machines);
-  - [`AUTHORS`](AUTHORS) lists the canonical identity, and it is [`AUTHORS`](AUTHORS) — not the shortlog — that defines "The Wardyn Authors" in the copyright notice.
+  - [`AUTHORS`](AUTHORS) lists the maintainer's canonical identity. "The Wardyn Authors" in the copyright notice means the maintainers it lists and every other contributor.
 - [`GOVERNANCE.md`](GOVERNANCE.md) is candid that the bus factor is one.
 
 ## Developer Certificate of Origin

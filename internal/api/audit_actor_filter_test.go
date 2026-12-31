@@ -6,11 +6,13 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -64,3 +66,15 @@ func TestParseAuditFilterForTranslatesAPersonToTheirSubject(t *testing.T) {
 }
 
 type storeFilter struct{ actor, alt string }
+
+// An export's own row names no person a sealing deployment could not seal: a subject, or that there was none.
+func TestAuditExportAsked_NamesNobodyWhenSealing(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/audit/export?actor=alice@corp.example&target=bob&action=run.create", nil)
+	f := store.AuditFilter{Actor: "alice@corp.example", Target: "bob", TargetAlt: "subject:0f0e"}
+	for sealing, actor := range map[bool]string{false: "alice@corp.example", true: "unresolved"} {
+		asked, target := auditExportAsked(r, f, sealing)
+		if want := map[string]string{"actor": actor, "target": "subject:0f0e", "action": "run.create"}; !maps.Equal(asked, want) || target != "events" {
+			t.Errorf("sealing %v: recorded %v on %s, want %v on events", sealing, asked, target, want)
+		}
+	}
+}
