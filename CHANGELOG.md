@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.12.3] — 2026-12-31
+
 ### Before you upgrade
 
 - **A folder-only runner no longer sends a hidden folder, `~/Library` on a Mac, or a whole home folder.** A saved choice such as `~/.dotfiles` or `~/.config/nvim` is refused. A folder inside a hidden one can still be shared: start the runner with the hidden folder as a `--folder-root`. That shares every folder in it, so `~/.config` also shares `~/.config/autostart`. The hidden folder itself is never sent. End runs that use such a folder with **Both ways** before you upgrade the runner: their changes would not come back.
