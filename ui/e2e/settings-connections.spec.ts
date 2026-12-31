@@ -133,12 +133,18 @@ test.describe("Settings — the corp-proxy landing and its BYPASS verdict", () =
     await page
       .getByPlaceholder(/artifactory\.corp\.internal/i)
       .fill("https://artifactory.corp.internal/api/npm/npm-remote");
-    await page.getByRole("button", { name: /\+ add redirect/i }).click();
-
+    // Other spec files write this same site-config, on the one backend. A save of theirs between this page's read and
+    // its own gets this one refused: the page reads again and keeps what was typed, so Add is pressed again. A verdict
+    // is likewise dropped when the saved settings changed under its test.
     const row = page.getByTitle(/^https:\/\/registry\.npmjs\.org →/);
-    await expect(row).toBeVisible();
-    await row.getByRole("button", { name: /^test$/i }).click();
-    await expect(row.getByText("Redirect not enforced")).toBeVisible();
+    await expect(async () => {
+      if (!(await row.isVisible())) await page.getByRole("button", { name: /\+ add redirect/i }).click({ timeout: 1_000 });
+      await expect(row).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
+    await expect(async () => {
+      await row.getByRole("button", { name: /^test$/i }).click({ timeout: 2_000 });
+      await expect(row.getByText("Redirect not enforced")).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
   });
 });
 
